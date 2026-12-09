@@ -1,0 +1,6 @@
+{
+  "name": "Aura Ciné",
+  "description": "Navigateur vidéo cinéma Android intégrant le moteur audio spatial et vision temps réel Aura Ciné (sans saccades, qualité 100 % préservée).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

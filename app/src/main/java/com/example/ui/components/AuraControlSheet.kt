@@ -1,0 +1,819 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.AuraCalMode
+import com.example.data.AuraSoundLook
+import com.example.data.AuraSpaceMode
+import com.example.data.AuraUiState
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AuraControlSheet(
+    uiState: AuraUiState,
+    onDismiss: () -> Unit,
+    onToggleMaster: (Boolean) -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
+    onToggleSiteBypass: () -> Unit,
+    onSelectSpace: (AuraSpaceMode) -> Unit,
+    onSelectSoundLook: (AuraSoundLook) -> Unit,
+    onSelectCalMode: (AuraCalMode) -> Unit,
+    onQuickToggleAB: () -> Unit,
+    onSelectAbRef: (AuraCalMode) -> Unit,
+    onToggleAbMatch: (Boolean) -> Unit,
+    onToggleAbLock: (Boolean) -> Unit,
+    onToggleTabS8UltraCal: (Boolean) -> Unit,
+    onCalVoiceBodyChange: (Float) -> Unit,
+    onCalSighDetailChange: (Float) -> Unit,
+    onCalPlaneSepChange: (Float) -> Unit,
+    onCalAmbClarityChange: (Float) -> Unit,
+    onCalSubImpactChange: (Float) -> Unit,
+    onResetCalCustom: () -> Unit,
+    onVoiceChange: (Float) -> Unit,
+    onImmersionChange: (Float) -> Unit,
+    onBassChange: (Float) -> Unit,
+    onPunchChange: (Float) -> Unit,
+    onRoomChange: (Float) -> Unit,
+    onDistChange: (Float) -> Unit,
+    onToggleCinema: (Boolean) -> Unit,
+    onToggleLoudness: (Boolean) -> Unit,
+    onToggleReliefStrong: (Boolean) -> Unit,
+    onToggleDolbyEnv: (Boolean) -> Unit,
+    onToggleDolbyFit: (Boolean) -> Unit,
+    onToggleDolbySteer: (Boolean) -> Unit,
+    onToggleHeightSound: (Boolean) -> Unit,
+    onTogglePathOn: (Boolean) -> Unit,
+    onTuneGainChange: (Float) -> Unit,
+    onTuneBurstChange: (Float) -> Unit,
+    onTuneEnvDbChange: (Float) -> Unit,
+    onSelectEnhance: (Int) -> Unit,
+    onSelectBright: (Int) -> Unit,
+    onToggleDesktopMode: (Boolean) -> Unit,
+    onOpenStream: (String) -> Unit,
+    onPauseVideos: () -> Unit,
+    onResetDefaults: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val settings = uiState.settings
+    val telemetry = uiState.telemetry
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colorScheme.surface,
+        contentColor = colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colorScheme.primaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = null,
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = stringResource(R.string.sheet_title),
+                            style = typography.headlineSmall,
+                            color = colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (uiState.currentHost.isNotBlank()) uiState.currentHost else "Prêt pour la lecture",
+                            style = typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onResetDefaults,
+                    modifier = Modifier.testTag("reset_defaults_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.RestartAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.sheet_reset_defaults))
+                }
+            }
+
+            // Master + Per-site bypass card
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.sheet_master_label),
+                                style = typography.titleMedium,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.sheet_master_sub),
+                                style = typography.bodySmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = settings.enabled,
+                            onCheckedChange = onToggleMaster,
+                            modifier = Modifier.testTag("aura_master_switch")
+                        )
+                    }
+
+                    if (uiState.currentHost.isNotBlank()) {
+                        HorizontalDivider(color = colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.sheet_site_bypass),
+                                    style = typography.bodyMedium,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = uiState.currentHost,
+                                    style = typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = uiState.isCurrentHostBlocked,
+                                onCheckedChange = { onToggleSiteBypass() },
+                                modifier = Modifier.testTag("site_bypass_switch")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = if (settings.adBlockEnabled) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.sheet_adblock_label),
+                                    style = typography.bodyMedium,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (settings.adBlockEnabled && telemetry.blockedAdsCount > 0) {
+                                        stringResource(R.string.sheet_adblock_count, telemetry.blockedAdsCount)
+                                    } else {
+                                        stringResource(R.string.sheet_adblock_sub)
+                                    },
+                                    style = typography.labelSmall,
+                                    color = if (settings.adBlockEnabled && telemetry.blockedAdsCount > 0) {
+                                        colorScheme.tertiary
+                                    } else {
+                                        colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = settings.adBlockEnabled,
+                            onCheckedChange = onToggleAdBlock,
+                            modifier = Modifier.testTag("adblock_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DesktopWindows,
+                                contentDescription = null,
+                                tint = colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.toggle_desktop),
+                                style = typography.bodyMedium,
+                                color = colorScheme.onSurface
+                            )
+                        }
+                        Switch(
+                            checked = settings.desktopMode,
+                            onCheckedChange = onToggleDesktopMode,
+                            modifier = Modifier.testTag("desktop_mode_switch")
+                        )
+                    }
+                }
+            }
+
+            // Live Telemetry Card
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (telemetry.isExternalOutput) {
+                                    Icons.Filled.Headphones
+                                } else {
+                                    Icons.Filled.Speaker
+                                },
+                                contentDescription = null,
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = (if (telemetry.isExternalOutput) stringResource(R.string.output_external) else stringResource(R.string.output_speakers)) +
+                                    " · " +
+                                    (if (telemetry.isLandscape) stringResource(R.string.orientation_landscape) else stringResource(R.string.orientation_portrait)),
+                                style = typography.titleSmall,
+                                color = colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${telemetry.volumeDb.roundToInt()} dB" +
+                                (telemetry.latencyMs?.let { " · ${it} ms" } ?: ""),
+                            style = typography.labelSmall,
+                            color = colorScheme.primary
+                        )
+                    }
+
+                    if (telemetry.eqSummary.isNotBlank()) {
+                        Text(
+                            text = telemetry.eqSummary,
+                            style = typography.labelSmall,
+                            color = colorScheme.secondary
+                        )
+                    }
+                    if (telemetry.sourceSummary.isNotBlank()) {
+                        Text(
+                            text = "Source : ${telemetry.sourceSummary}",
+                            style = typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (telemetry.drmDetected) {
+                        Text(
+                            text = "Flux DRM détecté : lecture vidéo native conservée sans altération.",
+                            style = typography.bodySmall,
+                            color = colorScheme.primary
+                        )
+                    }
+                    if (telemetry.isPlaying) {
+                        OutlinedButton(
+                            onClick = onPauseVideos,
+                            contentPadding = ButtonDefaults.ContentPadding,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pause_videos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PauseCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.pause_videos))
+                        }
+                    }
+                }
+            }
+
+            // Espace sonore
+            SectionHeader(title = stringResource(R.string.sheet_section_space))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val modes = listOf(
+                    AuraSpaceMode.DOLBY to stringResource(R.string.space_dolby),
+                    AuraSpaceMode.AURA to stringResource(R.string.space_aura),
+                    AuraSpaceMode.STEREO to stringResource(R.string.space_stereo),
+                )
+                modes.forEach { (mode, label) ->
+                    val selected = settings.space == mode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectSpace(mode) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colorScheme.primaryContainer,
+                            selectedLabelColor = colorScheme.primary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("space_${mode.wireValue}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TogglePill(
+                    label = stringResource(R.string.toggle_cinema),
+                    checked = settings.cinema,
+                    onCheckedChange = onToggleCinema,
+                    testTag = "toggle_cinema",
+                    modifier = Modifier.weight(1f)
+                )
+                TogglePill(
+                    label = stringResource(R.string.toggle_loudness),
+                    checked = settings.loud,
+                    onCheckedChange = onToggleLoudness,
+                    testTag = "toggle_loudness",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Audio Sliders
+            SectionHeader(title = stringResource(R.string.sheet_section_audio))
+            AuraSliderRow(
+                label = stringResource(R.string.slider_voice),
+                value = settings.voice,
+                valueText = "${(settings.voice * 100).roundToInt()} %",
+                onValueChange = onVoiceChange,
+                testTag = "slider_voice",
+            )
+            AuraSliderRow(
+                label = stringResource(R.string.slider_immersion),
+                value = settings.immersion,
+                valueText = "${(settings.immersion * 100).roundToInt()} %",
+                onValueChange = onImmersionChange,
+                testTag = "slider_immersion",
+            )
+            AuraSliderRow(
+                label = stringResource(R.string.slider_bass),
+                value = settings.bass,
+                valueText = "${(settings.bass * 100).roundToInt()} %",
+                onValueChange = onBassChange,
+                testTag = "slider_bass",
+            )
+            AuraSliderRow(
+                label = stringResource(R.string.slider_punch),
+                value = settings.punch,
+                valueText = "${(settings.punch * 100).roundToInt()} %",
+                onValueChange = onPunchChange,
+                testTag = "slider_punch",
+            )
+            AuraSliderRow(
+                label = stringResource(R.string.slider_room),
+                value = settings.room,
+                valueText = "${(settings.room * 100).roundToInt()} %",
+                onValueChange = onRoomChange,
+                testTag = "slider_room",
+            )
+            AuraSliderRow(
+                label = stringResource(R.string.slider_dist),
+                value = settings.dist,
+                valueRange = 0.30f..1.10f,
+                valueText = "${(settings.dist * 100).roundToInt()} cm",
+                onValueChange = onDistChange,
+                testTag = "slider_dist",
+            )
+
+            // Pro DSP section (Étalonnage sonore, Dolby/StereoMotion & réglages fins)
+            AuraDspProSection(
+                settings = settings,
+                isExternalOutput = telemetry.isExternalOutput,
+                abGainDb = telemetry.abGainDb,
+                abScene = telemetry.abScene,
+                onQuickToggleAB = onQuickToggleAB,
+                onSelectAbRef = onSelectAbRef,
+                onToggleAbMatch = onToggleAbMatch,
+                onToggleAbLock = onToggleAbLock,
+                onToggleTabS8UltraCal = onToggleTabS8UltraCal,
+                onSelectSoundLook = onSelectSoundLook,
+                onSelectCalMode = onSelectCalMode,
+                onCalVoiceBodyChange = onCalVoiceBodyChange,
+                onCalSighDetailChange = onCalSighDetailChange,
+                onCalPlaneSepChange = onCalPlaneSepChange,
+                onCalAmbClarityChange = onCalAmbClarityChange,
+                onCalSubImpactChange = onCalSubImpactChange,
+                onResetCalCustom = onResetCalCustom,
+                onToggleReliefStrong = onToggleReliefStrong,
+                onToggleDolbyEnv = onToggleDolbyEnv,
+                onToggleDolbyFit = onToggleDolbyFit,
+                onToggleDolbySteer = onToggleDolbySteer,
+                onToggleHeightSound = onToggleHeightSound,
+                onTogglePathOn = onTogglePathOn,
+                onTuneGainChange = onTuneGainChange,
+                onTuneBurstChange = onTuneBurstChange,
+                onTuneEnvDbChange = onTuneEnvDbChange,
+            )
+
+            // Video Enhance & Brightness
+            SectionHeader(title = stringResource(R.string.sheet_section_video))
+            Text(
+                text = stringResource(R.string.enhance_label),
+                style = typography.bodyMedium,
+                color = colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    0 to stringResource(R.string.enhance_off),
+                    1 to stringResource(R.string.enhance_subtle),
+                    2 to stringResource(R.string.enhance_vivid),
+                ).forEach { (level, label) ->
+                    FilterChip(
+                        selected = settings.enhance == level,
+                        onClick = { onSelectEnhance(level) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colorScheme.primaryContainer,
+                            selectedLabelColor = colorScheme.primary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("enhance_$level")
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.bright_label),
+                style = typography.bodyMedium,
+                color = colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    0 to stringResource(R.string.bright_normal),
+                    1 to stringResource(R.string.bright_high),
+                    2 to stringResource(R.string.bright_max),
+                ).forEach { (level, label) ->
+                    FilterChip(
+                        selected = settings.bright == level,
+                        onClick = { onSelectBright(level) },
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colorScheme.primaryContainer,
+                            selectedLabelColor = colorScheme.primary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("bright_$level")
+                    )
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.sheet_overlay_note),
+                        style = typography.bodySmall,
+                        color = colorScheme.onSurface
+                    )
+                }
+            }
+
+            // Detected Streams
+            if (uiState.detectedStreams.isNotEmpty()) {
+                SectionHeader(title = stringResource(R.string.sheet_section_streams))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    uiState.detectedStreams.forEach { stream ->
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Movie,
+                                        contentDescription = null,
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "${stream.kind} · ${stream.host}",
+                                            style = typography.titleSmall,
+                                            color = colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stream.url,
+                                            style = typography.labelSmall,
+                                            color = colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { onOpenStream(stream.url) }) {
+                                    Text(stringResource(R.string.open_stream))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live diagnostic events
+            if (telemetry.events.isNotEmpty()) {
+                SectionHeader(title = stringResource(R.string.sheet_section_diag))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        telemetry.events.take(8).forEach { line ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(colorScheme.secondary)
+                                )
+                                Text(
+                                    text = line,
+                                    style = typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+private fun TogglePill(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = colorScheme.surfaceVariant,
+        border = BorderStroke(
+            1.dp,
+            if (checked) colorScheme.primary.copy(alpha = 0.5f) else colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(testTag)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuraSliderRow(
+    label: String,
+    value: Float,
+    valueText: String,
+    onValueChange: (Float) -> Unit,
+    testTag: String,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colorScheme.onSurface
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.primary
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = colorScheme.primary,
+                activeTrackColor = colorScheme.primary,
+                inactiveTrackColor = colorScheme.surfaceContainerHighest,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+        )
+    }
+}

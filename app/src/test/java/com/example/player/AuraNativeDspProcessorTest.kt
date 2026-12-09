@@ -1,0 +1,455 @@
+package com.example.player
+
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.util.UnstableApi
+import com.example.data.AuraCalMode
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+@OptIn(UnstableApi::class)
+class AuraNativeDspProcessorTest {
+
+    private val sampleRate = 48_000
+
+    private fun runProcessorFloat(
+        config: AuraNativeDspProcessor.DspConfig,
+        interleavedStereo: FloatArray,
+    ): FloatArray {
+        val processor = AuraNativeDspProcessor()
+        processor.updateConfig(config)
+        val format = AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT)
+        processor.configure(format)
+        processor.flush()
+
+        val blockFrames = 512
+        val totalFrames = interleavedStereo.size / 2
+        val output = FloatArray(interleavedStereo.size)
+        var outOffset = 0
+
+        var framePos = 0
+        while (framePos < totalFrames) {
+            val count = minOf(blockFrames, totalFrames - framePos)
+            val inBuf = ByteBuffer.allocate(count * 2 * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until count * 2) {
+                inBuf.putFloat(interleavedStereo[framePos * 2 + i])
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            while (outBuf.remaining() >= 4 && outOffset < output.size) {
+                output[outOffset++] = outBuf.float
+            }
+            framePos += count
+        }
+        return output
+    }
+
+    private fun runProcessorPcm16(
+        config: AuraNativeDspProcessor.DspConfig,
+        interleavedStereo: ShortArray,
+    ): ShortArray {
+        val processor = AuraNativeDspProcessor()
+        processor.updateConfig(config)
+        val format = AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_16BIT)
+        processor.configure(format)
+        processor.flush()
+
+        val inBuf = ByteBuffer.allocate(interleavedStereo.size * 2).order(ByteOrder.nativeOrder())
+        for (s in interleavedStereo) inBuf.putShort(s)
+        inBuf.flip()
+        processor.queueInput(inBuf)
+
+        val outBuf = processor.output
+        val result = ShortArray(interleavedStereo.size)
+        for (i in result.indices) {
+            result[i] = outBuf.short
+        }
+        return result
+    }
+
+    private fun generateComplexScene(seconds: Double): FloatArray {
+        val frames = (sampleRate * seconds).toInt()
+        val buf = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            // Speech-like formants in center + wide stereo ambient harmonics + low-end pulse
+            val voice = 0.14 * sin(2 * PI * 210 * t) +
+                0.09 * sin(2 * PI * 980 * t) +
+                0.05 * sin(2 * PI * 2450 * t)
+            val ambL = 0.08 * sin(2 * PI * 640 * t) + 0.05 * sin(2 * PI * 3200 * t)
+            val ambR = 0.08 * cos(2 * PI * 640 * t) - 0.05 * cos(2 * PI * 3200 * t)
+            val sub = 0.11 * sin(2 * PI * 95 * t)
+            buf[n * 2] = (voice + ambL + sub).toFloat()
+            buf[n * 2 + 1] = (voice + ambR + sub).toFloat()
+        }
+        return buf
+    }
+
+    private fun generateCalmThenImpact(seconds: Double): FloatArray {
+        val frames = (sampleRate * seconds).toInt()
+        val buf = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val inImpact = t in 2.0..2.45
+            val amp = if (inImpact) 0.48 else 0.035
+            val sigL = amp * (0.55 * sin(2 * PI * 85 * t) + 0.30 * sin(2 * PI * 1200 * t) + 0.15 * sin(2 * PI * 3800 * t))
+            val sigR = amp * (0.55 * sin(2 * PI * 85 * t) + 0.30 * cos(2 * PI * 1200 * t) - 0.15 * cos(2 * PI * 3800 * t))
+            buf[n * 2] = sigL.toFloat()
+            buf[n * 2 + 1] = sigR.toFloat()
+        }
+        return buf
+    }
+
+    private fun rmsDb(interleaved: FloatArray, startFrame: Int, endFrame: Int): Double {
+        var sumSq = 0.0
+        var count = 0
+        for (f in startFrame until endFrame) {
+            val l = interleaved[f * 2].toDouble()
+            val r = interleaved[f * 2 + 1].toDouble()
+            sumSq += 0.5 * (l * l + r * r)
+            count++
+        }
+        val rms = sqrt(sumSq / count.coerceAtLeast(1) + 1e-12)
+        return 20.0 * log10(rms)
+    }
+
+    private fun maxAbsDiff(a: FloatArray, b: FloatArray): Double {
+        var m = 0.0
+        for (i in a.indices) {
+            val d = abs(a[i].toDouble() - b[i].toDouble())
+            if (d > m) m = d
+        }
+        return m
+    }
+
+    @Test
+    fun masterBypassIsBitIdentical() {
+        val input = ShortArray(4096) { i -> ((sin(i * 0.09) * 14000.0).toInt()).toShort() }
+        val out = runProcessorPcm16(
+            AuraNativeDspProcessor.DspConfig(enabled = false),
+            input,
+        )
+        assertArrayEquals(input, out)
+    }
+
+    @Test
+    fun allFourModesProduceFiniteZeroNanAudio() {
+        val input = generateComplexScene(1.2)
+        val outputs = AuraCalMode.entries.associateWith { mode ->
+            runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(
+                    enabled = true,
+                    calMode = mode,
+                    tabS8UltraCalEnabled = true,
+                    isExternalOutput = false,
+                ),
+                input,
+            )
+        }
+        for ((mode, out) in outputs) {
+            for (sample in out) {
+                assertTrue("Mode $mode emitted non-finite sample", sample.isFinite())
+                assertTrue("Mode $mode exceeded safe ceiling", abs(sample) <= 1.0f)
+            }
+        }
+        assertTrue(
+            "Aura Next and v66 Pur should differ audibly",
+            maxAbsDiff(outputs[AuraCalMode.NEXT]!!, outputs[AuraCalMode.V66]!!) > 0.01,
+        )
+    }
+
+    @Test
+    fun tabS8UltraCalActiveOnSpeakersInNextAndStrictlyBypassedOnHeadphonesAndRefs() {
+        val input = generateComplexScene(1.0)
+
+        // 1. Active in Aura Next on built-in speakers -> measurable spectral difference
+        val nextS8uOn = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = true,
+                isExternalOutput = false,
+            ),
+            input,
+        )
+        val nextS8uOff = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            input,
+        )
+        val speakerDelta = maxAbsDiff(nextS8uOn, nextS8uOff)
+        assertTrue(
+            "Tab S8 Ultra 4-speaker EQ must shape output on built-in speakers in Aura Next (delta=$speakerDelta)",
+            speakerDelta > 0.015,
+        )
+
+        // 2. Strictly bypassed on headphones/Bluetooth (exact 0 difference)
+        val hpS8uOn = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = true,
+                isExternalOutput = true,
+            ),
+            input,
+        )
+        val hpS8uOff = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = true,
+            ),
+            input,
+        )
+        assertTrue(
+            "Tab S8 Ultra EQ must auto-bypass on headphones",
+            maxAbsDiff(hpS8uOn, hpS8uOff) < 1e-7,
+        )
+
+        // 3. Strictly bypassed in v66 Pur and Actuel reference modes
+        for (refMode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT)) {
+            val refOn = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(
+                    calMode = refMode,
+                    abMatchEnabled = false,
+                    tabS8UltraCalEnabled = true,
+                    isExternalOutput = false,
+                ),
+                input,
+            )
+            val refOff = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(
+                    calMode = refMode,
+                    abMatchEnabled = false,
+                    tabS8UltraCalEnabled = false,
+                    isExternalOutput = false,
+                ),
+                input,
+            )
+            assertTrue(
+                "Tab S8 Ultra EQ must NEVER alter reference mode $refMode",
+                maxAbsDiff(refOn, refOff) < 1e-7,
+            )
+        }
+    }
+
+    @Test
+    fun calmToImpactDynamicContrastIsPreservedInAuraNext() {
+        val input = generateCalmThenImpact(3.2)
+        val outNext = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = true,
+                tabS8UltraCalEnabled = true,
+                isExternalOutput = false,
+            ),
+            input,
+        )
+        val calmDb = rmsDb(outNext, (sampleRate * 0.6).toInt(), (sampleRate * 1.8).toInt())
+        val impactDb = rmsDb(outNext, (sampleRate * 2.05).toInt(), (sampleRate * 2.40).toInt())
+        val contrastDb = impactDb - calmDb
+        assertTrue(
+            "Calm-to-impact dynamic contrast should stay wide (>= 15 dB, got $contrastDb dB)",
+            contrastDb >= 15.0,
+        )
+    }
+
+    @Test
+    fun bs1770AbLoudnessMatcherAlignsNextToReference() {
+        val input = generateComplexScene(3.5)
+        val outNextMatched = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = true,
+                tabS8UltraCalEnabled = true,
+                isExternalOutput = false,
+            ),
+            input,
+        )
+        // Reference B level (1.06x input)
+        val refScaled = FloatArray(input.size) { i -> (input[i] * 1.06f) }
+        val start = (sampleRate * 2.0).toInt()
+        val end = (sampleRate * 3.4).toInt()
+        val nextRms = rmsDb(outNextMatched, start, end)
+        val refRms = rmsDb(refScaled, start, end)
+        val spreadDb = abs(nextRms - refRms)
+        assertTrue(
+            "BS.1770 A/B loudness spread should stay tight (< 1.5 dB, got $spreadDb dB)",
+            spreadDb < 1.5,
+        )
+    }
+
+    @Test
+    fun surgicalGraveVoixBoostsCenteredSpeechWithoutDegradingStereoMix() {
+        val frames = (sampleRate * 1.5).toInt()
+
+        // 1. Centered speech signal with chest (165 Hz) + warmth (330 Hz) + speech formants (620 Hz)
+        val speechInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s = 0.16 * sin(2 * PI * 165.0 * t) +
+                0.14 * sin(2 * PI * 330.0 * t) +
+                0.15 * sin(2 * PI * 620.0 * t)
+            speechInput[n * 2] = s.toFloat()
+            speechInput[n * 2 + 1] = s.toFloat()
+        }
+
+        val outBaseSpeech = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calVoiceBody = 1.00f,
+                abMatchEnabled = false,
+            ),
+            speechInput,
+        )
+        val outBoostSpeech = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calVoiceBody = 1.65f,
+                abMatchEnabled = false,
+            ),
+            speechInput,
+        )
+        val start = (sampleRate * 0.4).toInt()
+        val speechDeltaDb = rmsDb(outBoostSpeech, start, frames) - rmsDb(outBaseSpeech, start, frames)
+        assertTrue(
+            "Grave Voix 165% in Aura Next must enrich centered speech (delta=${speechDeltaDb} dB)",
+            speechDeltaDb > 0.35,
+        )
+
+        // 2. Wide decorrelated stereo non-vocal music/ambient mix -> strictly untouched (0.0 dB degradation)
+        val wideMusicInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val l = 0.18 * sin(2 * PI * 240.0 * t) + 0.12 * sin(2 * PI * 880.0 * t)
+            val r = -0.18 * sin(2 * PI * 240.0 * t) - 0.12 * sin(2 * PI * 880.0 * t)
+            wideMusicInput[n * 2] = l.toFloat()
+            wideMusicInput[n * 2 + 1] = r.toFloat()
+        }
+
+        val outBaseMusic = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calVoiceBody = 1.00f,
+                abMatchEnabled = false,
+            ),
+            wideMusicInput,
+        )
+        val outBoostMusic = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calVoiceBody = 1.65f,
+                abMatchEnabled = false,
+            ),
+            wideMusicInput,
+        )
+        val musicDiff = maxAbsDiff(outBaseMusic, outBoostMusic)
+        assertTrue(
+            "Grave Voix 165% must NOT alter wide stereo non-vocal mix (diff=$musicDiff)",
+            musicDiff < 1e-5,
+        )
+    }
+
+    @Test
+    fun stackedEffectsPreserveCrestFactorAndZAxisContrast() {
+        val frames = (sampleRate * 2.0).toInt()
+        val mixedScene = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val voice = 0.12 * (sin(2 * PI * 175.0 * t) + 0.7 * sin(2 * PI * 580.0 * t))
+            val ambL = 0.05 * sin(2 * PI * 720.0 * t)
+            val ambR = -0.05 * sin(2 * PI * 720.0 * t)
+            val hit = if ((n % (sampleRate / 2)) < 220) 0.48 * sin(2 * PI * 135.0 * t) else 0.0
+            mixedScene[n * 2] = (voice + ambL + hit).toFloat()
+            mixedScene[n * 2 + 1] = (voice + ambR + hit).toFloat()
+        }
+
+        val stackedOut = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calVoiceBody = 1.55f,
+                tabS8UltraCalEnabled = true,
+                abMatchEnabled = true,
+                isExternalOutput = false,
+            ),
+            mixedScene,
+        )
+        var peak = 0.0
+        var sumSq = 0.0
+        var count = 0
+        for (f in (sampleRate * 0.4).toInt() until frames) {
+            val l = abs(stackedOut[f * 2].toDouble())
+            val r = abs(stackedOut[f * 2 + 1].toDouble())
+            if (l > peak) peak = l
+            if (r > peak) peak = r
+            sumSq += 0.5 * (l * l + r * r)
+            count++
+        }
+        val rms = sqrt(sumSq / count.coerceAtLeast(1) + 1e-12)
+        val crestDb = 20.0 * log10(peak / rms)
+        assertTrue(
+            "Stacked Aura Next + Tab S8 Ultra + Grave Voix 155% must preserve dynamic Crest Factor (>= 10.5 dB, got $crestDb dB)",
+            crestDb >= 10.5,
+        )
+    }
+
+    @Test
+    fun v66PlusVocalSignatureBoostsPresenceAndProtectsSpeechOnTabS8Ultra() {
+        val frames = (sampleRate * 1.5).toInt()
+        // Centered dialogue signal rich in 520 Hz (speech trigger), 1450 Hz, 1800 Hz, and 2850 Hz articulation
+        val speechInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s = 0.14 * sin(2 * PI * 520.0 * t) +
+                0.12 * sin(2 * PI * 1450.0 * t) +
+                0.14 * sin(2 * PI * 1800.0 * t) +
+                0.10 * sin(2 * PI * 2850.0 * t)
+            speechInput[n * 2] = s.toFloat()
+            speechInput[n * 2 + 1] = s.toFloat()
+        }
+
+        val outNext = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                tabS8UltraCalEnabled = true,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            speechInput,
+        )
+        val outCurrent = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.CURRENT,
+                tabS8UltraCalEnabled = true,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            speechInput,
+        )
+        val start = (sampleRate * 0.4).toInt()
+        val nextSpeechDb = rmsDb(outNext, start, frames)
+        val currSpeechDb = rmsDb(outCurrent, start, frames)
+        assertTrue(
+            "Aura Next v66+ vocal signature should project centered speech more clearly than Actuel (next=$nextSpeechDb dB, curr=$currSpeechDb dB)",
+            nextSpeechDb > currSpeechDb + 0.35,
+        )
+    }
+}
+
