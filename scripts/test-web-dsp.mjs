@@ -833,6 +833,94 @@ test("16. Sound Look works in Cinema/Aura3D build() and keeps distinct character
   );
 });
 
+// 17. Vocal character preserved above bass & dense music + articulated bass punch vs sustained mud
+test("17. Voices retain expressive clarity over bass/music across Emotion & Concert looks while bass stays tight", () => {
+  const n = Math.floor(FS * 2.2);
+  const mixL = new Float32Array(n);
+  const mixR = new Float32Array(n);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.25 + 0.75 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 3.9 * t)), 2);
+    const f0 = 148 + 20 * Math.sin(2 * Math.PI * 3.0 * t);
+    ph += (2 * Math.PI * f0) / FS;
+    const voice =
+      0.16 *
+      syll *
+      (0.5 * Math.sin(ph) + 0.4 * Math.sin(2 * ph) + 0.32 * Math.sin(2 * Math.PI * 1850 * t) + 0.24 * Math.sin(2 * Math.PI * 2400 * t));
+    // Heavy 65 Hz sub sustain + stereo music bed
+    const subBed = 0.20 * Math.sin(2 * Math.PI * 65 * t);
+    const musL = 0.08 * Math.sin(2 * Math.PI * 420 * t);
+    const musR = -0.08 * Math.sin(2 * Math.PI * 420 * t);
+    mixL[i] = voice + subBed + musL;
+    mixR[i] = voice + subBed + musR;
+  }
+
+  // Verify EMOTION & CONCERT do NOT bury vocal formants compared to v66 Pur
+  const v66Ref = runWorklet({ inL: mixL, inR: mixR, calMode: "v66", speakerMode: 1, s8uCal: false, abMatch: false });
+  const measureVocalEdge = (res) => {
+    let e = 0;
+    // 1st-diff of mid weights upper vocal edge (1.8-2.4 kHz) strongly over 65 Hz sub
+    for (let i = Math.floor(0.5 * FS); i < n; i++) {
+      const mNow = 0.5 * (res.outL[i] + res.outR[i]);
+      const mPrev = 0.5 * (res.outL[i - 1] + res.outR[i - 1]);
+      const d = mNow - mPrev;
+      e += d * d;
+    }
+    return 10 * Math.log10(e / (n - Math.floor(0.5 * FS)) + 1e-12);
+  };
+  const v66Edge = measureVocalEdge(v66Ref);
+  for (const lookMode of [0, 3, 5]) {
+    const res = runWorklet({ inL: mixL, inR: mixR, calMode: "next", speakerMode: 1, s8uCal: true, abMatch: false, lookMode });
+    const edge = measureVocalEdge(res);
+    assert.ok(
+      edge > v66Edge + 0.4,
+      `Look ${lookMode} must keep expressive vocal clarity above heavy bass & music (> v66 +0.4 dB: got ${(edge - v66Edge).toFixed(2)} dB)`
+    );
+  }
+
+  // Verify transient kick articulation triggers strong bAtt without elevating steady drone bAtt
+  const nBass = Math.floor(FS * 1.0);
+  const kickL = new Float32Array(nBass);
+  const kickR = new Float32Array(nBass);
+  for (let i = 0; i < nBass; i++) {
+    const t = i / FS;
+    const isHit = t >= 0.45 && t < 0.52;
+    const amp = isHit ? 0.55 * Math.exp(-(t - 0.45) / 0.025) : 0.08;
+    const s = amp * Math.sin(2 * Math.PI * 72 * t);
+    kickL[i] = s;
+    kickR[i] = s;
+  }
+  const Cls = loadWorkletClass();
+  const p = new Cls();
+  p.port.onmessage({ data: { cal: { mode: "next" }, s8uCal: true, landscape: true } });
+  const params = {
+    immersion: new Float32Array([0.75]),
+    voice: new Float32Array([0.6]),
+    bloom: new Float32Array([0.7]),
+    reflections: new Float32Array([0.14]),
+    subBody: new Float32Array([0.28]),
+    speakerMode: new Float32Array([1]),
+    dolby20: new Float32Array([0]),
+    volNorm: new Float32Array([0.6]),
+    lookMode: new Float32Array([3]),
+  };
+  let steadyBAtt = 0;
+  let hitBAtt = 0;
+  for (let off = 0; off + 128 <= nBass; off += 128) {
+    const bOutL = new Float32Array(128);
+    const bOutR = new Float32Array(128);
+    p.process([[kickL.subarray(off, off + 128), kickR.subarray(off, off + 128)]], [[bOutL, bOutR]], params);
+    const t = off / FS;
+    if (t >= 0.25 && t <= 0.40) steadyBAtt = Math.max(steadyBAtt, p.bAtt);
+    if (t >= 0.45 && t <= 0.56) hitBAtt = Math.max(hitBAtt, p.bAtt);
+  }
+  assert.ok(
+    hitBAtt > 0.35 && hitBAtt > steadyBAtt * 2.5,
+    `Expected transient bass kick articulation (bAtt=${hitBAtt.toFixed(3)}) to strongly dominate steady bass sustain (${steadyBAtt.toFixed(3)})`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

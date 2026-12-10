@@ -143,47 +143,47 @@ class AuraNativeDspProcessor(
             sideClarityExtraDb = 0.0, domeAirExtraDb = 0.0,
             widthMul = 1.0, roomMul = 1.0, subMul = 1.0, punchMul = 1.0, midMul = 1.0,
             outLevelDb = 0.0, fdnCutHz = 3400.0, fdnFb = 0.145,
-            quadCap = 1.45, quadDevSpk = 0.52, quadDevHp = 0.14, stereoRoomFloor = 0.0, label = null,
+            quadCap = 1.38, quadDevSpk = 0.44, quadDevHp = 0.13, stereoRoomFloor = 0.0, label = null,
         )
         val LOOK_FANTASY = LookSpec(
-            chestExtraDb = 0.6, warmthExtraDb = 1.1, v66ClarityExtraDb = 0.4, presExtraDb = 0.6,
-            breathExtraDb = 2.4, airFreqHz = 6000.0, harshCutDb = -1.8,
+            chestExtraDb = 0.6, warmthExtraDb = 0.7, v66ClarityExtraDb = 1.0, presExtraDb = 1.4,
+            breathExtraDb = 2.4, airFreqHz = 6200.0, harshCutDb = -1.4,
             sideClarityExtraDb = 1.1, domeAirExtraDb = 2.2,
-            widthMul = 1.16, roomMul = 1.38, subMul = 1.24, punchMul = 1.16, midMul = 1.04,
+            widthMul = 1.16, roomMul = 1.38, subMul = 1.12, punchMul = 1.24, midMul = 1.05,
             outLevelDb = 0.0, fdnCutHz = 3600.0, fdnFb = 0.165,
-            quadCap = 1.55, quadDevSpk = 0.58, quadDevHp = 0.17, stereoRoomFloor = 0.025, label = "Fantasy",
+            quadCap = 1.42, quadDevSpk = 0.46, quadDevHp = 0.16, stereoRoomFloor = 0.025, label = "Fantasy",
         )
         val LOOK_ACTION = LookSpec(
-            chestExtraDb = 0.7, warmthExtraDb = 0.0, v66ClarityExtraDb = 0.9, presExtraDb = 1.6,
-            breathExtraDb = 1.4, airFreqHz = 4800.0, harshCutDb = -1.3,
+            chestExtraDb = 0.6, warmthExtraDb = -0.3, v66ClarityExtraDb = 1.2, presExtraDb = 2.0,
+            breathExtraDb = 1.4, airFreqHz = 4800.0, harshCutDb = -1.2,
             sideClarityExtraDb = 0.6, domeAirExtraDb = 0.5,
-            widthMul = 1.10, roomMul = 0.58, subMul = 1.42, punchMul = 1.62, midMul = 1.06,
+            widthMul = 1.10, roomMul = 0.58, subMul = 1.24, punchMul = 1.68, midMul = 1.07,
             outLevelDb = 0.0, fdnCutHz = 3100.0, fdnFb = 0.125,
-            quadCap = 1.65, quadDevSpk = 0.64, quadDevHp = 0.19, stereoRoomFloor = 0.0, label = "Action",
+            quadCap = 1.50, quadDevSpk = 0.52, quadDevHp = 0.18, stereoRoomFloor = 0.0, label = "Action",
         )
         val LOOK_EMOTION = LookSpec(
-            chestExtraDb = 1.6, warmthExtraDb = 1.3, v66ClarityExtraDb = 0.65, presExtraDb = 0.70,
-            breathExtraDb = 2.2, airFreqHz = 6200.0, harshCutDb = -3.4,
+            chestExtraDb = 1.5, warmthExtraDb = 0.75, v66ClarityExtraDb = 1.45, presExtraDb = 1.45,
+            breathExtraDb = 2.4, airFreqHz = 6300.0, harshCutDb = -3.7,
             sideClarityExtraDb = 1.2, domeAirExtraDb = 2.0,
-            widthMul = 1.24, roomMul = 1.52, subMul = 1.52, punchMul = 1.38, midMul = 1.10,
+            widthMul = 1.24, roomMul = 1.50, subMul = 1.20, punchMul = 1.44, midMul = 1.10,
             outLevelDb = 0.0, fdnCutHz = 2650.0, fdnFb = 0.175,
-            quadCap = 1.70, quadDevSpk = 0.68, quadDevHp = 0.22, stereoRoomFloor = 0.04, label = "Émotion",
+            quadCap = 1.48, quadDevSpk = 0.48, quadDevHp = 0.19, stereoRoomFloor = 0.04, label = "Émotion",
         )
         val LOOK_VOICE = LookSpec(
-            chestExtraDb = 1.4, warmthExtraDb = 1.2, v66ClarityExtraDb = 1.1, presExtraDb = 2.2,
-            breathExtraDb = -0.6, airFreqHz = 5200.0, harshCutDb = -2.6,
+            chestExtraDb = 1.3, warmthExtraDb = 0.8, v66ClarityExtraDb = 1.5, presExtraDb = 2.5,
+            breathExtraDb = -0.4, airFreqHz = 5200.0, harshCutDb = -2.4,
             sideClarityExtraDb = -1.2, domeAirExtraDb = -1.5,
-            widthMul = 0.70, roomMul = 0.22, subMul = 0.45, punchMul = 0.45, midMul = 1.10,
+            widthMul = 0.70, roomMul = 0.22, subMul = 0.42, punchMul = 0.45, midMul = 1.11,
             outLevelDb = -1.6, fdnCutHz = 2400.0, fdnFb = 0.09,
-            quadCap = 0.90, quadDevSpk = 0.24, quadDevHp = 0.08, stereoRoomFloor = 0.0, label = "Voix/Nuit",
+            quadCap = 0.85, quadDevSpk = 0.20, quadDevHp = 0.07, stereoRoomFloor = 0.0, label = "Voix/Nuit",
         )
         val LOOK_CONCERT = LookSpec(
-            chestExtraDb = 0.8, warmthExtraDb = 0.9, v66ClarityExtraDb = -0.5, presExtraDb = -0.4,
-            breathExtraDb = 1.8, airFreqHz = 5800.0, harshCutDb = -1.1,
+            chestExtraDb = 0.8, warmthExtraDb = 0.5, v66ClarityExtraDb = 0.6, presExtraDb = 0.9,
+            breathExtraDb = 2.0, airFreqHz = 5800.0, harshCutDb = -1.0,
             sideClarityExtraDb = 1.5, domeAirExtraDb = 1.9,
-            widthMul = 1.22, roomMul = 1.44, subMul = 1.18, punchMul = 0.94, midMul = 0.98,
+            widthMul = 1.22, roomMul = 1.44, subMul = 1.08, punchMul = 1.06, midMul = 1.03,
             outLevelDb = 0.0, fdnCutHz = 3500.0, fdnFb = 0.165,
-            quadCap = 1.50, quadDevSpk = 0.56, quadDevHp = 0.16, stereoRoomFloor = 0.03, label = "Concert",
+            quadCap = 1.40, quadDevSpk = 0.44, quadDevHp = 0.15, stereoRoomFloor = 0.03, label = "Concert",
         )
 
         fun lookSpec(look: AuraSoundLook): LookSpec = when (look) {
@@ -499,6 +499,9 @@ class AuraNativeDspProcessor(
     private var centerPurityEnv = 0.0
     private var vocGateSmooth = 0.0
     private var impactBoost = 1.0
+    private var subArticFast = 0.0
+    private var subArticSlow = 0.0
+    private var subArticEnv = 0.0
     private var gainShareSmooth = 1.0
     private var lastAppliedChestBoostDb = Double.NaN
     private var lastAppliedWarmthBoostDb = Double.NaN
@@ -700,7 +703,7 @@ class AuraNativeDspProcessor(
         // Dedicated Tab S8 Ultra 4-Speaker calibration:
         // Punch/Warmth/Air on final L/R, while 1450/2850 Hz cuts act on Side to keep center dialogue crystal clear
         s8uHpf.setHighPass(fs, 66.0, 0.7071)
-        s8uLowPunch.setPeaking(fs, 112.0, 1.05, 1.6)
+        s8uLowPunch.setPeaking(fs, 96.0, 1.15, 1.05)
         s8uWarmMid.setPeaking(fs, 520.0, 1.15, 0.6)
         s8uAirLift.setPeaking(fs, 3900.0, 1.25, 0.9)
         sideS8uBoxCut.setPeaking(fs, 1450.0, 1.25, -1.6)
@@ -758,7 +761,7 @@ class AuraNativeDspProcessor(
         dcPrevInR = 0.0; dcPrevOutR = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         speechEnv = 0.0; midEnvSlow = 0.0; centerPurityEnv = 0.0; vocGateSmooth = 0.0
-        impactBoost = 1.0; gainShareSmooth = 1.0
+        impactBoost = 1.0; subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0; gainShareSmooth = 1.0
         lastAppliedChestBoostDb = Double.NaN
         lastAppliedWarmthBoostDb = Double.NaN
         inPkFast = 0.0; inPwrSlow = 1e-9; outPkFast = 0.0; outPwrSlow = 1e-9; tpMax = 0.0
@@ -816,9 +819,9 @@ class AuraNativeDspProcessor(
         val voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
         val baseChestGainDb = ((1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0) + lk.chestExtraDb)
             .coerceIn(-2.0, 6.4)
-        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + lk.v66ClarityExtraDb).coerceIn(-1.5, 4.5) else 0.0
+        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + lk.v66ClarityExtraDb).coerceIn(-1.5, 5.2) else 0.0
         val presenceGainDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + lk.presExtraDb)
-            .coerceIn(-2.0, 7.6)
+            .coerceIn(-2.0, 8.2)
         val breathGainDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + lk.breathExtraDb)
             .coerceIn(-2.5, 6.4)
 
@@ -837,7 +840,7 @@ class AuraNativeDspProcessor(
         midV66Clarity.setPeaking(fs, 1800.0, 0.82, v66ClarityDb)
         midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
         midBreathAir.setHighShelf(fs, lk.airFreqHz, breathGainDb)
-        midEmoHarshGuard.setPeaking(fs, 3300.0, 1.05, lk.harshCutDb)
+        midEmoHarshGuard.setPeaking(fs, 3350.0, 1.55, lk.harshCutDb)
 
         sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
         sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
@@ -970,6 +973,10 @@ class AuraNativeDspProcessor(
         val slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         val speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
         val impactRelease = 1.0 - exp(-1.0 / (sampleRateHz * 0.014))
+        val subFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0022))
+        val subFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
+        val subSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.068))
+        val subArticDec = exp(-1.0 / (sampleRateHz * 0.055))
         val shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
         val shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
         val kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
@@ -1173,19 +1180,25 @@ class AuraNativeDspProcessor(
             }
             xtcW = (xtcW + 1) and xtcMask
 
-            // 6. Sub-bass strictly < 105 Hz + Quadrature Bass Harmonics (46/74 Hz -> 126 Hz)
+            // 6. Sub-bass strictly < 105 Hz + Transient-Locked Quadrature Bass Harmonics (46/74 Hz -> 126 Hz)
             val subCleanL = subLowPass.processL(sigL)
             val subCleanR = subLowPass.processR(sigR)
-            val subBodyL = subCleanL * subBoost * impactBoost
-            val subBodyR = subCleanR * subBoost * impactBoost
+            val lowM = 0.5 * (subCleanL + subCleanR)
             val quadHarm = if (isNextOrCustom && subBoost > 1e-4) {
-                val lowM = 0.5 * (subCleanL + subCleanR)
+                val absSubM = abs(lowM)
+                subArticFast += (if (absSubM > subArticFast) subFastAtk else subFastRel) * (absSubM - subArticFast)
+                subArticSlow += subSlowA * (absSubM - subArticSlow)
+                val subSurge = ((subArticFast / (subArticSlow + 0.0025) - 1.08) / 0.44).coerceIn(0.0, 1.0) *
+                    ((subArticFast - 0.004) / 0.012).coerceIn(0.0, 1.0) *
+                    riserVeto * (1.0 - 0.82 * vocGateSmooth)
+                subArticEnv = if (subSurge > subArticEnv) subSurge else subArticEnv * subArticDec
+
                 val b1x = quadBp1.process(lowM)
                 val b1y = apB1 * b1x + apB1X - apB1 * apB1Y
                 apB1X = b1x; apB1Y = b1y
                 val r1sq = b1x * b1x + b1y * b1y
                 val r1 = sqrt(r1sq + 1e-12)
-                val g1n = r1 / (r1 + 0.0018)
+                val g1n = r1 / (r1 + 0.0045)
                 val h1_2 = g1n * (b1x * b1x - b1y * b1y) / r1
                 val h1_3 = g1n * b1x * (b1x * b1x - 3.0 * b1y * b1y) / (r1sq + 1e-12)
 
@@ -1194,18 +1207,24 @@ class AuraNativeDspProcessor(
                 apB2X = b2x; apB2Y = b2y
                 val r2sq = b2x * b2x + b2y * b2y
                 val r2 = sqrt(r2sq + 1e-12)
-                val g2n = r2 / (r2 + 0.0018)
+                val g2n = r2 / (r2 + 0.0045)
                 val h2_2 = g2n * (b2x * b2x - b2y * b2y) / r2
                 val h2_3 = g2n * b2x * (b2x * b2x - 3.0 * b2y * b2y) / (r2sq + 1e-12)
 
-                // Invert 74 Hz band harmonic polarity so 46 Hz & 74 Hz sum constructively across 55–68 Hz
-                val rawHarm = quadHarmBp.process(0.86 * h1_2 + 0.30 * h1_3 - 0.68 * h2_2 - 0.16 * h2_3)
+                // Phase-coherent fundamental lock + constructive 2nd & 3rd missing-fundamental harmonics
+                val phaseLock = 0.16 * (g1n * b1x + g2n * b2x)
+                val rawHarm = quadHarmBp.process(0.76 * h1_2 + 0.38 * h1_3 - 0.56 * h2_2 - 0.22 * h2_3 + phaseLock)
                 val subScale = (subBoost / 0.24).coerceIn(0.28, lk.quadCap)
                 val devScale = if (!cfg.isExternalOutput) lk.quadDevSpk else lk.quadDevHp
-                rawHarm * subScale * devScale * riserVeto * (1.0 - 0.85 * vocGateSmooth) * (0.65 + 0.35 * impactBoost)
+                val subDyn = (0.58 + 0.72 * subArticEnv + 0.42 * (impactBoost - 1.0).coerceAtLeast(0.0)).coerceIn(0.45, 1.60)
+                rawHarm * subScale * devScale * riserVeto * (1.0 - 0.85 * vocGateSmooth) * subDyn
             } else {
                 0.0
             }
+            val subSustDuck = if (isNextOrCustom) (1.0 - 0.42 * vocGateSmooth * (1.0 - 0.65 * subArticEnv)) else 1.0
+            val spkSubTrim = if (isNextOrCustom && !cfg.isExternalOutput) (0.72 + 0.42 * subArticEnv) else 1.0
+            val subBodyL = subCleanL * subBoost * impactBoost * subSustDuck * spkSubTrim
+            val subBodyR = subCleanR * subBoost * impactBoost * subSustDuck * spkSubTrim
 
             // Binaural 3-Profile Headphone HRTF Crossfeed + Concha
             var hrtfAddL = 0.0
@@ -1539,7 +1558,7 @@ class AuraNativeDspProcessor(
 
             // Protect harmonic speech formants in C while cleanly unmasking dense background (R = P + A)
             val spForm = smoothStep(0.18, 0.62, spK) * wv
-            val gc = 1.0 + 0.16 * effPlaneSep * spForm * dlgEff
+            val gc = 1.0 + 0.24 * effPlaneSep * spForm * dlgEff
             val gMidNoiseRecess = (1.0 - planeRecess * (1.0 - spK) * af) * (1.0 - 0.55 * bDk * (1.0 - spForm))
             val gRem = (1.0 - 0.65 * bDk) * ((1.0 - af) + af * ambKeep)
 

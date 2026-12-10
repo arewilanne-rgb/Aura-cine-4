@@ -43,11 +43,11 @@ this.s8uC=new Float64Array(30);this.s8uSL=new Float64Array(24);this.s8uSR=new Fl
 {const mkPk=(idx,fc,q,db)=>{const w=2*Math.PI*Math.min(fc,fs*.44)/fs,cs=Math.cos(w),A=Math.pow(10,db/40),al=Math.sin(w)/(2*q),a0=1+al/A,o=idx*5;this.s8uC[o]=(1+al*A)/a0;this.s8uC[o+1]=-2*cs/a0;this.s8uC[o+2]=(1-al*A)/a0;this.s8uC[o+3]=-2*cs/a0;this.s8uC[o+4]=(1-al/A)/a0;};
 const wHp=2*Math.PI*Math.min(68,fs*.44)/fs,cHp=Math.cos(wHp),aHp=Math.sin(wHp)/(2*.7071067811865476),a0Hp=1+aHp;
 this.s8uC[0]=(1+cHp)/(2*a0Hp);this.s8uC[1]=-(1+cHp)/a0Hp;this.s8uC[2]=this.s8uC[0];this.s8uC[3]=-2*cHp/a0Hp;this.s8uC[4]=(1-aHp)/a0Hp;
-mkPk(1,112,1.15,1.6);mkPk(2,520,1.20,0.6);mkPk(3,1450,2.20,-1.4);mkPk(4,2850,2.00,-1.3);mkPk(5,3900,1.50,0.9);}
+mkPk(1,96,1.25,1.0);mkPk(2,520,1.20,0.6);mkPk(3,1450,2.20,-1.4);mkPk(4,2850,2.00,-1.3);mkPk(5,3900,1.50,0.9);}
 // 27 biquads Float64 propres (calibrage exact v66 + biquad 23 Rear Blauert R + biquad 24 Coffre Vocal Pectoral 162 Hz + biquads 25-26 Conque HRTF Casque L/R 2750 Hz) :
 this.bqC=new Float64Array(135);this.bqS=new Float64Array(108);
 const Q2=.7071067811865476,QB1=.541196100146197,QB2=1.3065629648763766;
-[[0,250,Q2],[1,1500,Q2],[1,1500,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,62,QB1],[0,62,QB2],[0,62,QB1],[0,62,QB2],[2,46,1.55],[2,74,1.75],[2,126,.72],[2,108,.85],[2,760,.75],[2,1150,.90],[1,95,Q2],[2,152,1.10],[2,1150,.90],[2,162,.95],[2,2750,1.35],[2,2750,1.35]].forEach((a,i)=>this.setF(i,a[0],a[1],a[2],fs));
+[[0,250,Q2],[1,1500,Q2],[1,1500,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,62,QB1],[0,62,QB2],[0,62,QB1],[0,62,QB2],[2,46,1.55],[2,74,1.75],[2,126,.72],[2,108,.85],[2,760,.75],[2,1150,.90],[1,95,Q2],[2,116,1.15],[2,1150,.90],[2,162,.95],[2,2750,1.35],[2,2750,1.35]].forEach((a,i)=>this.setF(i,a[0],a[1],a[2],fs));
 // Déphaseurs 90° exacts (harmoniques en quadrature zéro DC, zéro IMD)
 this.apB1=mkAp(46);this.apB1X=0;this.apB1Y=0;
 this.apB2=mkAp(74);this.apB2X=0;this.apB2Y=0;
@@ -534,7 +534,7 @@ else if(this.scMusic>=this.scDlg&&this.scMusic>.26)this.scName="music";
 else this.scName="dialogue";
 const scInt=nx*this.scIntime,scMus=nx*this.scMusic,scAct=nx*this.scAction,lvNext=nx*sigFloorGate*lowVol,d20Syn=nx*d20;
 // Retenue du fond calme pré-impact (Aura Next / Sur-Mesure) : préserve un vrai silence d'attente avant les frappes, relâche en ~8 ms sur impact/voix
-const shotW=Math.max(0,this.ctrlShot),dlgAny=isNext?dlgEffNext:Math.max(this.dlgConf,.65*this.dlgFast),conGuard=1-.78*wCon;
+const shotW=Math.max(0,this.ctrlShot),dlgAny=isNext?dlgEffNext:Math.max(this.dlgConf,.65*this.dlgFast),conGuard=1-.34*wCon;
 const impactNow=Math.min(1,1.85*this.tdA+1.85*this.bAtt+1.65*pAttAny);
 const calmTgt=nx*sigFloorGate*(1-this.ss(-19.5,-10.5,totDb))*(1-impactNow)*(1-.88*dlgAny)*(1-.68*this.singScore)*(1-.58*Math.min(1,2.4*swPos+1.5*this.swellEdge))*(1-.45*wCon);
 this.calmBed+=(calmTgt<this.calmBed?.62:.12)*(calmTgt-this.calmBed);
@@ -568,24 +568,24 @@ const macroBreath=1+actD*sigFloorGate*climaxGuard*((.12+.24*emoU+.06*wFan+.05*wC
 // Verrou 1 : Gating vocal strict (0.0 sur musique/décor stéréo large sans dialogue centré, ~1.0 sur parole centrée)
 const cVoiceBase=isV66?.72:1.0;
 const vBassDelta=isNext?(cVoice-1.0):0;
-const vocStrictGate=sigFloorGate*dlgAny*this.centerLock*this.ss(.34,.68,mPurity)*(1-.85*this.singScore)*(1-.72*scMus);
+const vocStrictGate=sigFloorGate*dlgAny*this.centerLock*this.ss(.34,.68,mPurity)*(1-.85*this.singScore)*(1-.36*scMus);
 this.vocStrictGate=vocStrictGate;
 const cVoiceVoc=isV66?.72:Math.max(.45,1.0+vBassDelta*vocStrictGate);
 const vBassBoost=Math.max(0,vBassDelta)*vocStrictGate;
 // 1. Centre Direct (C - Premier Plan) : présence analogique 1800 Hz v66 + bouclier vocal Tab S8 Ultra (1450/2850 Hz) + coffre 110–450 Hz isolés sur C
 const vocDrive=isNext?Math.max(dlgEffNext,.34*this.tuneSing):Math.max(this.dlgConf,.62*this.dlgFast,.32*this.tuneSing);
-const vocBase=(isNext?3.7:3.6)+1.8*wEmo+2.0*wAct+1.0*wFan+2.2*wVoi;
-const vocDb=actD*conGuard*Math.min(isNext?6.5:6.8,vocBase*(1+(isNext?.18:.42)*lowVol)+(isNext?.40:.65)*modL)*Math.min(isNext?1.36:1.38,vScale)*(1-(isNext?.10:.14)*this.vfDom)*vocDrive;
+const vocBase=(isNext?4.2:3.6)+1.9*wEmo+2.1*wAct+1.3*wFan+2.4*wVoi;
+const vocDb=actD*conGuard*Math.min(isNext?7.0:6.8,vocBase*(1+(isNext?.26:.42)*lowVol)+(isNext?.45:.65)*modL)*Math.min(isNext?1.36:1.38,vScale)*(1-(isNext?.10:.14)*this.vfDom)*vocDrive;
 const gVocLift=vocDb>.05?Math.exp(.11512925*vocDb)-1:0;
 const gChest=actD*cVoiceVoc*(1+1.35*vBassBoost)*conGuard*(((isNext?.24:.19)+.32*wEmo+.14*wVoi+.12*wAct+(isNext?.06:.12)*lowVol+(isNext?.08:.09)*intimate)*(1+.12*scInt)+.04*lvNext)*dlgAny*Math.min(1.36,vScale);
 const gVocSub=nx*actD*cVoiceVoc*(1+1.55*vBassBoost)*conGuard*sigFloorGate*(.22+.24*wEmo+.10*wVoi+.04*lowVol+.06*intimate)*dlgAny*this.centerLock*Math.min(1.36,vScale);
 const gLowMid=nx*actD*conGuard*sigFloorGate*Math.max(-.18,(.12+.92*vBassDelta)*vocStrictGate)*Math.min(1.35,vScale);
-const gPres=actD*vScale*conGuard*((isNext?.22:.17)+.20*wAct+.12*wVoi+.16*wEmo+(isNext?.06:.10)*lowVol)*dlgAny;
+const gPres=actD*vScale*conGuard*((isNext?.28:.17)+.22*wAct+.16*wVoi+.18*wEmo+.10*wFan+.08*wCon+(isNext?.08:.10)*lowVol)*dlgAny;
 const s8uActiveNow=(isNext&&this.s8uCalEnabled&&this.spkMix>.5)?(this.isLandscape?1:.82):0;
 const centerCohGate=nx*actD*sigFloorGate*this.centerLock*this.ss(.32,.68,mPurity);
 const v66VocGate=centerCohGate*Math.max(dlgAny,this.ss(.05,.20,this.syllMod)*this.ss(2.0,8.5,snrVoc),.65*vGate);
-const gV66PresMul=v66VocGate*(.20+.12*Math.min(1.35,vScale))*conGuard;
-const gS8uShieldMul=s8uActiveNow*Math.max(v66VocGate,.88*centerCohGate*vGate);
+const gV66PresMul=v66VocGate*(.22+.12*Math.min(1.35,vScale))*conGuard;
+const gS8uShieldMul=s8uActiveNow*Math.max(v66VocGate,.94*centerCohGate*vGate);
 const gAirC=actD*sigFloorGate*(.14+.14*wFan+.22*wEmo+.08*wCon+(isNext?.05:.10)*lowVol+.06*intimate)*(1-.88*this.cSibCut)*(1-.45*calmBed);
 // 2. Espace Dolby Atmos & Diffus Ambiance (A - Arrière-Plan) : Synergie anti-doublon Dolby + Dôme 3D vertical + fond calme pré-impact maîtrisé
 const speechBlockD20=Math.min(1,Math.max((isNext?.90:.80)*this.dlgFast*(1-.85*this.tuneSing),isNext?dlgEffNext:this.dlgConf));
@@ -706,9 +706,9 @@ this.tTriode=actD*(cVoiceBase+.45*vBassDelta*vocStrictGate)*sigFloorGate*(1-.55*
 // Bus Grave : v66 exact en mode 0/1 ; Aura Next = réglage séparé Attack (cImpAtk) & Body (cImpBody)
 const subScale=Math.min(1.55,subAmt/.18)*cSub,lowBassGain=isNext?(1+(.12+.14*wEmo+.06*wVoi)*lowVol):(1+(.32+.16*wEmo+.14*wVoi)*lowVol);
 const calmBasMul=1-.55*calmBed;
-this.tHarmBass=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.66:.88)+.88*wEmo+.38*wAct+.26*wFan-.42*wVoi-.20*wCon)*(1+(isNext?.28:.28)*emoU)*(1-(isNext?.58:.36)*this.dlgConf);
-this.tBassBody=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.36:.46)+.56*wEmo+.20*wAct+.16*wFan-.22*wVoi+(isNext?0:.14*vocChestLock))*(1+(isNext?.28:.30)*emoU)*(1-(isNext?.56:.32)*this.dlgConf*(1-.6*wAct));
-this.tBassPunch=actD*sigFloorGate*spk*subScale*cImpAtk*lowBassGain*(1+(isNext?.32:.16)*scAct)*(.66+.56*wAct+.62*wEmo+.22*wFan-.25*wVoi)*(1-.54*this.dlgConf*(1-.45*wAct)+(isNext?0:.22*vocChestLock));
+this.tHarmBass=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.56:.88)+.48*wEmo+.26*wAct+.18*wFan-.42*wVoi-.16*wCon)*(1+(isNext?.22:.28)*emoU)*(1-(isNext?.64:.36)*this.dlgConf);
+this.tBassBody=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.28:.46)+.32*wEmo+.16*wAct+.12*wFan-.24*wVoi+(isNext?0:.14*vocChestLock))*(1+(isNext?.22:.30)*emoU)*(1-(isNext?.60:.32)*this.dlgConf*(1-.5*wAct));
+this.tBassPunch=actD*sigFloorGate*spk*subScale*cImpAtk*lowBassGain*(1+(isNext?.34:.16)*scAct)*(.68+.58*wAct+.44*wEmo+.20*wFan-.28*wVoi)*(1-.52*this.dlgConf*(1-.45*wAct)+(isNext?0:.22*vocChestLock));
 this.tVocLowChest=nx*actD*sigFloorGate*cVoiceVoc*(1+1.50*vBassBoost)*conGuard*Math.min(1.38,vScale)*(.22+.22*wEmo+.10*wVoi+.05*lowVol+.06*intimate)*dlgAny*this.centerLock;
 this.tHpSub=actD*sigFloorGate*(1-spk)*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*(.54+.95*wEmo+.38*wAct+.22*wFan+.14*wCon-.32*wVoi+(isNext?0:.14*vocChestLock))*(1+.48*emoU)*(1-(isNext?.44:.18)*this.dlgConf);
 const hrtfXfMul=isNext?(this.hrtfProfile===1?1.25:this.hrtfProfile===2?1.38:1.08)*(1+.12*wEmo):1;
@@ -842,13 +842,13 @@ this.loEL+=aLoPan*(lowL0*lowL0-this.loEL);this.loER+=aLoPan*(lowR0*lowR0-this.lo
 const rLoL=Math.sqrt(this.loEL+1e-12),rLoR=Math.sqrt(this.loER+1e-12),panLow=(rLoL-rLoR)/(rLoL+rLoR+1e-9);
 const lowM=.5*(lowL0+lowR0);
 const b1x=this.bq(15,lowM);let b1y=apB1*b1x+this.apB1X-apB1*this.apB1Y;if(b1y>-1e-24&&b1y<1e-24)b1y=0;this.apB1X=b1x;this.apB1Y=b1y;
-const r1sq=b1x*b1x+b1y*b1y,r1=Math.sqrt(r1sq+1e-10),g1n=r1/(r1+.0015);
+const r1sq=b1x*b1x+b1y*b1y,r1=Math.sqrt(r1sq+1e-10),g1n=r1/(r1+(isNextP?.0045:.0015));
 const h1_2=g1n*(b1x*b1x-b1y*b1y)/r1,h1_3=g1n*b1x*(b1x*b1x-3*b1y*b1y)/(r1sq+1e-10);
 const b2x=this.bq(16,lowM);let b2y=apB2*b2x+this.apB2X-apB2*this.apB2Y;if(b2y>-1e-24&&b2y<1e-24)b2y=0;this.apB2X=b2x;this.apB2Y=b2y;
-const r2sq=b2x*b2x+b2y*b2y,r2=Math.sqrt(r2sq+1e-10),g2n=r2/(r2+.0015);
+const r2sq=b2x*b2x+b2y*b2y,r2=Math.sqrt(r2sq+1e-10),g2n=r2/(r2+(isNextP?.0045:.0015));
 const h2_2=g2n*(b2x*b2x-b2y*b2y)/r2,h2_3=g2n*b2x*(b2x*b2x-3*b2y*b2y)/(r2sq+1e-10);
 // Verrouillage de phase fondamentale en Aura Next : préserve le pitch et la polarité de l'onde grave originale
-const phaseLock=isNextP?(.16*(g1n*b1x+g2n*b2x)):0;
+const phaseLock=isNextP?(.22*(g1n*b1x+g2n*b2x)):0;
 const spkMix=this.spkMix,hpMix=1-spkMix;
 const bassBody=this.bq(18,lowM),bassPunch=this.bq(22,lowM),hpSubSig=hpMix>1e-4?this.bq(21,lowM):0;
 const aBass=r1+r2+.55*(bassBody<0?-bassBody:bassBody);
@@ -873,15 +873,15 @@ const eCBas=isNextP?eC*Math.max(this.scMusic,this.singScore,this.cSwell>0?Math.m
 const artEnv=isNextP
 ?(1+bGate*((3.35-.18*eCBas)*this.bAtt-.78*(1-eCBas)*(1-.50*this.bWave)+.26*eCBas+.28*this.bWave))
 :(1+bGate*((2.05-.20*eC)*this.bAtt-.36*(1-eC)+.26*eC));
-const harmClean=this.bq(17,(.86+.20*eCBas)*h1_2+.34*h1_3+(.68+.16*eCBas)*h2_2+.18*h2_3+phaseLock)*artEnv;
+const harmClean=this.bq(17,(.78+.18*eCBas)*h1_2+.42*h1_3+(.56+.14*eCBas)*h2_2+.22*h2_3+phaseLock)*artEnv;
 const spkLoL=spkMix>1e-4?this.bq(12,this.bq(11,lowL0)):0,spkLoR=spkMix>1e-4?this.bq(14,this.bq(13,lowR0)):0;
 const vocChestIn=spkMix*.5*(spkLoL+spkLoR)+hpMix*lowM;
 const vocLowChestSig=isNextP&&this.gVocLowChest>1e-4?this.gVocLowChest*this.bq(24,vocChestIn):0;
 const subAddSpk=spkMix>1e-4?(isNextP
-?(this.gHarmBass*harmClean+this.gBassBody*(.12+.36*eCBas+.34*this.bWave+2.10*this.bAtt)*bassBody+this.gBassPunch*(.02+3.75*bGate*this.bAtt)*bassPunch)
+?(this.gHarmBass*harmClean+this.gBassBody*(.08+.24*eCBas+.22*this.bWave+2.35*this.bAtt)*bassBody+this.gBassPunch*(.02+3.95*bGate*this.bAtt)*bassPunch)
 :(this.gHarmBass*harmClean+this.gBassBody*(.82+.34*eC+.78*this.bAtt)*bassBody+this.gBassPunch*(.16+2.05*bGate*this.bAtt)*bassPunch)):0;
 const subAddHp=hpMix>1e-4?(isNextP
-?(this.gHpSub*(.32+.44*eCBas+.36*this.bWave+1.25*this.bAtt)*hpSubSig+this.gBassBody*(.10+.24*eCBas+.68*this.bAtt)*bassBody+this.gHarmBass*.14*harmClean)
+?(this.gHpSub*(.30+.40*eCBas+.34*this.bWave+1.35*this.bAtt)*hpSubSig+this.gBassBody*(.08+.20*eCBas+.72*this.bAtt)*bassBody+this.gHarmBass*.16*harmClean)
 :(this.gHpSub*(1+.36*eC+.35*this.bAtt)*hpSubSig+this.gBassBody*(.34+.18*eC)*bassBody+this.gHarmBass*.16*harmClean)):0;
 const subCeil=isNextP?(.64+.30*bImpact):.68;
 const subAdd=this.fastTanh((spkMix*subAddSpk+hpMix*subAddHp)/subCeil)*subCeil;

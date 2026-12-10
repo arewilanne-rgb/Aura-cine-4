@@ -1704,14 +1704,14 @@ pico.instantiate_detection_memory = function(size)
   })(), tuneEnvOverride = null, tuneOverride = null;
   function sendTune(t) { var e2 = effectiveTune(t); motionControls.forEach(function (e) { if (e.userTune) e.userTune(e2); }); }
 
-  // 20.1 : étalonnage sonore.
+  // 20.1 : étalonnage sonore (voix expressives devant un grave tendu et articulé).
   var LOOKS = {
-    none:    {name:"Aucun", gain:1, burst:1, env:0, warm:0, harsh:0, pres:0, air:0, bass:0},
-    fantasy: {name:"C-drama / Fantasy", gain:1.24, burst:1.18, env:2.2, warm:1.1, harsh:-1.6, pres:0.6, air:2.7, bass:2.2},
-    action:  {name:"Action", gain:1.42, burst:1.70, env:1.5, warm:0.0, harsh:-1.3, pres:1.0, air:1.6, bass:2.6},
-    emotion: {name:"Émotion", gain:1.36, burst:1.34, env:3.8, warm:2.7, harsh:-3.2, pres:2.0, air:3.5, bass:4.2},
-    voice:   {name:"Voix / Nuit", gain:0.78, burst:0.65, env:0.4, warm:1.1, harsh:-2.2, pres:1.3, air:0.6, bass:-0.6},
-    concert: {name:"Concert / OST", gain:1.08, burst:0.98, env:1.9, warm:0.9, harsh:-0.9, pres:0.3, air:1.6, bass:1.8}
+    none:    {name:"Aucun", gain:1, burst:1, env:0, warm:0, harsh:0, pres:0.4, air:0, bass:0},
+    fantasy: {name:"C-drama / Fantasy", gain:1.24, burst:1.18, env:2.2, warm:0.7, harsh:-1.3, pres:1.6, air:2.5, bass:0.7},
+    action:  {name:"Action", gain:1.38, burst:1.72, env:1.5, warm:0.0, harsh:-1.1, pres:2.0, air:1.6, bass:1.1},
+    emotion: {name:"Émotion", gain:1.34, burst:1.34, env:3.6, warm:1.3, harsh:-2.4, pres:2.5, air:3.1, bass:1.3},
+    voice:   {name:"Voix / Nuit", gain:0.80, burst:0.65, env:0.4, warm:0.9, harsh:-1.8, pres:2.4, air:0.7, bass:-1.6},
+    concert: {name:"Concert / OST", gain:1.10, burst:0.98, env:1.9, warm:0.6, harsh:-0.8, pres:0.9, air:1.7, bass:0.6}
   };
   var lookName = (function () {
     try { var v = window.localStorage.getItem("auracine.look"); if (LOOKS[v]) return v; } catch (e) {}
@@ -1746,8 +1746,8 @@ pico.instantiate_detection_memory = function(size)
   function lookStage(ac) {
     var split = ac.createChannelSplitter(2), merge = ac.createChannelMerger(2), mid = ac.createGain(), side = ac.createGain();
     route(ac, split, 0, 0.5, mid); route(ac, split, 1, 0.5, mid); route(ac, split, 0, 0.5, side); route(ac, split, 1, -0.5, side);
-    var warm = filt(ac, "lowshelf", 250), harsh = filt(ac, "peaking", 3200), pres = filt(ac, "peaking", 2500), air = filt(ac, "highshelf", 7000);
-    harsh.Q.value = 1; pres.Q.value = 0.9; [warm, harsh, pres, air].forEach(function (f) { f.gain.value = 0; });
+    var warm = filt(ac, "lowshelf", 165), harsh = filt(ac, "peaking", 3500), pres = filt(ac, "peaking", 1950), air = filt(ac, "highshelf", 7000);
+    harsh.Q.value = 1.75; pres.Q.value = 0.85; [warm, harsh, pres, air].forEach(function (f) { f.gain.value = 0; });
     mid.connect(warm); warm.connect(harsh); harsh.connect(pres); side.connect(air);
     pres.connect(merge, 0, 0); air.connect(merge, 0, 0);
     var neg = gain(ac, -1); pres.connect(merge, 0, 1); air.connect(neg); neg.connect(merge, 0, 1);

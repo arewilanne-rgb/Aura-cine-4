@@ -778,6 +778,69 @@ class AuraNativeDspProcessorTest {
         assertTrue("FANTASY vs ACTION must have distinct timbres (diff=$fanActionDiff)", fanActionDiff > 0.02)
         assertTrue("CONCERT vs ACTION must have distinct timbres (diff=$conActionDiff)", conActionDiff > 0.02)
     }
+
+    @Test
+    fun vocalCharacterStaysClearOverHeavyBassAcrossLooks() {
+        val frames = (sampleRate * 1.6).toInt()
+        // Centered expressive vocal formants (175, 1800, 2350 Hz) competing against heavy 62 Hz sub + stereo music
+        val mixedScene = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val voice = 0.14 * sin(2 * PI * 175.0 * t) +
+                0.12 * sin(2 * PI * 1800.0 * t) +
+                0.10 * sin(2 * PI * 2350.0 * t)
+            val heavySub = 0.22 * sin(2 * PI * 62.0 * t)
+            val musicL = 0.08 * sin(2 * PI * 420.0 * t)
+            val musicR = -0.08 * sin(2 * PI * 420.0 * t)
+            mixedScene[n * 2] = (voice + heavySub + musicL).toFloat()
+            mixedScene[n * 2 + 1] = (voice + heavySub + musicR).toFloat()
+        }
+
+        fun midVocalEdgeDb(buf: FloatArray): Double {
+            val start = (sampleRate * 0.45).toInt()
+            var sumSq = 0.0
+            for (n in start until frames) {
+                val mNow = 0.5 * (buf[n * 2] + buf[n * 2 + 1])
+                val mPrev = 0.5 * (buf[(n - 1) * 2] + buf[(n - 1) * 2 + 1])
+                val d = mNow - mPrev
+                sumSq += d * d
+            }
+            return 10.0 * log10(sumSq / (frames - start).coerceAtLeast(1) + 1e-12)
+        }
+
+        val outV66 = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.V66,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            mixedScene,
+        )
+        val v66EdgeDb = midVocalEdgeDb(outV66)
+
+        for (look in listOf(
+            com.example.data.AuraSoundLook.NONE,
+            com.example.data.AuraSoundLook.EMOTION,
+            com.example.data.AuraSoundLook.CONCERT,
+        )) {
+            val outLook = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(
+                    calMode = AuraCalMode.NEXT,
+                    look = look,
+                    bass = 0.85f,
+                    abMatchEnabled = false,
+                    tabS8UltraCalEnabled = true,
+                    isExternalOutput = false,
+                ),
+                mixedScene,
+            )
+            val edgeDb = midVocalEdgeDb(outLook)
+            assertTrue(
+                "Look $look must keep vocal character projected above heavy bass (> v66 + 0.4 dB: look=$edgeDb dB, v66=$v66EdgeDb dB)",
+                edgeDb > v66EdgeDb + 0.4,
+            )
+        }
+    }
 }
 
 

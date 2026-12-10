@@ -280,9 +280,9 @@
         wide.set(s.landscape && !s.external ? imm : 0, s.external ? Math.pow(10, 4 * imm / 20) : 1);
         wide.envelop(envDbNow);
         wide.rearCue(null);   // 19.8 : la couleur « derrière » est posée dans le worklet, hors des impacts
-        glide(ac, rumble.frequency, s.external ? 12 : 64);
-        glide(ac, bass.frequency, s.external ? 85 : 142); bass.Q.value = s.external ? 0.85 : 1.10;
-        glide(ac, bass.gain, 2.2 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0));
+        glide(ac, rumble.frequency, s.external ? 12 : 62);
+        glide(ac, bass.frequency, s.external ? 76 : 98); bass.Q.value = s.external ? 0.85 : 0.95;
+        glide(ac, bass.gain, 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0));
         look.set(on ? currentLook() : LOOKS.none);
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
@@ -293,7 +293,7 @@
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));
           var punchScale = 0.6 + 0.8 * Math.max(0, Math.min(1, s.punch === undefined ? 0.5 : +s.punch));
           var roomScale = 0.2 + 1.6 * Math.max(0, Math.min(1, s.room === undefined ? 0.5 : +s.room));
-          var lk = lookName === "concert" ? { id: 5, imm: 1.18, bloom: 0.78, refl: 0.19, voice: 0.48, sub: 1.08 } : lookName === "voice" ? { id: 4, imm: 0.58, bloom: 0.20, refl: 0.02, voice: 1.36, sub: 0.65 } : lookName === "emotion" ? { id: 3, imm: 1.42, bloom: 1.00, refl: 0.28, voice: 1.30, sub: 1.58 } : lookName === "action" ? { id: 2, imm: 1.16, bloom: 0.70, refl: 0.07, voice: 1.14, sub: 1.38 } : lookName === "fantasy" ? { id: 1, imm: 1.24, bloom: 0.86, refl: 0.25, voice: 1.12, sub: 1.26 } : { id: 0, imm: 1.08, bloom: 0.70, refl: 0.14, voice: 1.10, sub: 1.20 };
+          var lk = lookName === "concert" ? { id: 5, imm: 1.18, bloom: 0.78, refl: 0.19, voice: 0.90, sub: 1.02 } : lookName === "voice" ? { id: 4, imm: 0.58, bloom: 0.20, refl: 0.02, voice: 1.38, sub: 0.52 } : lookName === "emotion" ? { id: 3, imm: 1.40, bloom: 0.96, refl: 0.26, voice: 1.32, sub: 1.24 } : lookName === "action" ? { id: 2, imm: 1.16, bloom: 0.72, refl: 0.07, voice: 1.18, sub: 1.20 } : lookName === "fantasy" ? { id: 1, imm: 1.24, bloom: 0.84, refl: 0.24, voice: 1.18, sub: 1.12 } : { id: 0, imm: 1.08, bloom: 0.70, refl: 0.14, voice: 1.12, sub: 1.08 };
           var lp = immersionNode._lp || (immersionNode._lp = [-1,-1,-1,-1,-1,-1,-1,-1,-1]);
           var v0 = Math.max(0, Math.min(1.5, immVal * lk.imm)), v1 = Math.max(0, Math.min(1.44, voiceVal * lk.voice)), v2 = Math.max(0, Math.min(1, on ? lk.bloom * punchScale * Math.min(1, immVal * 1.4) : 0)), v3 = Math.max(0, Math.min(1, on ? lk.refl * roomScale * immVal : 0)), v4 = Math.max(0, Math.min(0.5, on ? (spk ? 0.24 : 0.20) * lk.sub * Math.max(0, Math.min(1, s.bass || 0)) : 0)), v8 = on ? lk.id : 0;
           var pImm = immersionNode.parameters.get("immersion"), pVoice = immersionNode.parameters.get("voice"), pBloom = immersionNode.parameters.get("bloom"), pRefl = immersionNode.parameters.get("reflections"), pSub = immersionNode.parameters.get("subBody"), pSpk = immersionNode.parameters.get("speakerMode"), pD20 = immersionNode.parameters.get("dolby20"), pVol = immersionNode.parameters.get("volNorm"), pLk = immersionNode.parameters.get("lookMode");
@@ -602,11 +602,11 @@
 
         var lkDef = on ? currentLook() : LOOKS.none;
         look.set(lkDef);
-        var lookVoiceScale = on ? (lookName === "voice" ? 1.24 : lookName === "concert" ? 0.62 : lookName === "action" ? 1.12 : lookName === "emotion" ? 1.18 : 1.0) : 1.0;
-        var lookRoomScale = on ? (lookName === "voice" ? 0.25 : lookName === "action" ? 0.65 : lookName === "emotion" ? 1.28 : lookName === "fantasy" ? 1.22 : lookName === "concert" ? 1.32 : 1.0) : 1.0;
-        var lookWideScale = on ? (lookName === "voice" ? 0.65 : lookName === "emotion" ? 1.22 : lookName === "concert" ? 1.16 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
-        var lookPunchScale = on ? (lookName === "voice" ? 0.55 : lookName === "action" ? 1.35 : lookName === "emotion" ? 1.22 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
-        var lookBassShift = on ? Math.max(-0.22, Math.min(0.45, (lkDef.bass || 0) * 0.10)) : 0;
+        var lookVoiceScale = on ? (lookName === "voice" ? 1.24 : lookName === "concert" ? 0.90 : lookName === "action" ? 1.14 : lookName === "emotion" ? 1.20 : 1.04) : 1.0;
+        var lookRoomScale = on ? (lookName === "voice" ? 0.25 : lookName === "action" ? 0.65 : lookName === "emotion" ? 1.25 : lookName === "fantasy" ? 1.20 : lookName === "concert" ? 1.28 : 1.0) : 1.0;
+        var lookWideScale = on ? (lookName === "voice" ? 0.65 : lookName === "emotion" ? 1.20 : lookName === "concert" ? 1.16 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
+        var lookPunchScale = on ? (lookName === "voice" ? 0.52 : lookName === "action" ? 1.36 : lookName === "emotion" ? 1.22 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
+        var lookBassShift = on ? Math.max(-0.22, Math.min(0.28, (lkDef.bass || 0) * 0.08)) : 0;
 
         var imm = on ? Math.max(0, Math.min(1.15, mix(s.immersion || 0, 1) * (lookName === "voice" ? 0.68 : 1.0))) : 0;
         // « Comparer sans Aura 3D » (pendant le réglage) : le même son d'essai, haut-parleurs nus
