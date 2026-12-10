@@ -28,6 +28,7 @@ class AuraNativeDspProcessorTest {
         interleavedStereo: FloatArray,
     ): FloatArray {
         val processor = AuraNativeDspProcessor()
+        processor.setSimulatedCpuLoadRatioForTest(0.0)
         processor.updateConfig(config)
         val format = AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT)
         processor.configure(format)
@@ -61,6 +62,7 @@ class AuraNativeDspProcessorTest {
         interleavedStereo: ShortArray,
     ): ShortArray {
         val processor = AuraNativeDspProcessor()
+        processor.setSimulatedCpuLoadRatioForTest(0.0)
         processor.updateConfig(config)
         val format = AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_16BIT)
         processor.configure(format)
@@ -1511,6 +1513,7 @@ class AuraNativeDspProcessorTest {
         // Part B: Harmonic voiced speech vs pure 60 Hz sub-bass vs unpitched centered noise
         fun runAndInspect(samples: FloatArray): Pair<Float, Float> {
             val proc = AuraNativeDspProcessor()
+            proc.setSimulatedCpuLoadRatioForTest(0.0)
             proc.updateConfig(cfg)
             proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
             proc.flush()
@@ -1799,6 +1802,7 @@ class AuraNativeDspProcessorTest {
 
         fun runWithSpkHalf(spkHalf: Float): Pair<FloatArray, AuraNativeDspProcessor> {
             val proc = AuraNativeDspProcessor()
+            proc.setSimulatedCpuLoadRatioForTest(0.0)
             proc.updateConfig(
                 AuraNativeDspProcessor.DspConfig(
                     enabled = true,
