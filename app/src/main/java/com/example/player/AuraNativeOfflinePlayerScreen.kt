@@ -101,6 +101,8 @@ import com.example.R
 import com.example.data.AuraCalMode
 import com.example.data.AuraUiState
 import com.example.data.LocalVideoItem
+import com.example.player.dsp.TelemetryCsvLogger
+import com.example.player.dsp.TelemetrySnapshot
 import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -117,6 +119,8 @@ fun AuraNativeOfflinePlayerScreen(
     onOpenStudio: () -> Unit,
     onSaveProgress: (videoId: String, positionMs: Long, durationMs: Long) -> Unit,
     onTelemetryUpdate: (isPlaying: Boolean, abGainDb: Float, abScene: String) -> Unit,
+    telemetryCsvLogger: TelemetryCsvLogger,
+    onTelemetrySnapshot: (isPlaying: Boolean, snapshot: TelemetrySnapshot) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -158,10 +162,16 @@ fun AuraNativeOfflinePlayerScreen(
         )
     }
 
-    val dspProcessor = remember {
-        AuraNativeDspProcessor { abGainDb, abScene ->
-            onTelemetryUpdate(isPlayingAtomic.get(), abGainDb, abScene)
-        }
+    val dspProcessor = remember(telemetryCsvLogger) {
+        AuraNativeDspProcessor(
+            onTelemetry = { abGainDb, abScene ->
+                onTelemetryUpdate(isPlayingAtomic.get(), abGainDb, abScene)
+            },
+            onTelemetrySnapshot = { snapshot ->
+                onTelemetrySnapshot(isPlayingAtomic.get(), snapshot)
+            },
+            telemetryCsvLogger = telemetryCsvLogger,
+        )
     }
 
     // Push live settings & audio device state to native DSP processor

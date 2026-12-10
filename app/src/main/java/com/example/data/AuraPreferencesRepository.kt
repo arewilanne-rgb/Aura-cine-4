@@ -31,6 +31,11 @@ class AuraPreferencesRepository(private val context: Context) {
         val SPACE = stringPreferencesKey("space")
         val LOOK = stringPreferencesKey("sound_look")
         val DIST = floatPreferencesKey("dist")
+        val SPK_HALF = floatPreferencesKey("spk_half_meters")
+        val HRTF_PROFILE = intPreferencesKey("hrtf_profile")
+        val IMPACT_ATTACK_MS = floatPreferencesKey("impact_attack_ms")
+        val IMPACT_BODY_MS = floatPreferencesKey("impact_body_ms")
+        val DEVICE_PROFILE = stringPreferencesKey("device_profile")
         val LOUD = booleanPreferencesKey("loud")
         val RELIEF_STRONG = booleanPreferencesKey("relief_strong")
         val DOLBY_ENV = booleanPreferencesKey("dolby_env")
@@ -72,6 +77,11 @@ class AuraPreferencesRepository(private val context: Context) {
             space = AuraSpaceMode.fromWire(prefs[Keys.SPACE]),
             look = AuraSoundLook.fromWire(prefs[Keys.LOOK]),
             dist = (prefs[Keys.DIST] ?: 0.55f).coerceIn(0.30f, 1.10f),
+            spkHalfMeters = (prefs[Keys.SPK_HALF] ?: 0f).let { if (it <= 0f) 0f else it.coerceIn(0.10f, 0.22f) },
+            hrtfProfile = (prefs[Keys.HRTF_PROFILE] ?: -1).coerceIn(-1, 2),
+            impactAttackMs = (prefs[Keys.IMPACT_ATTACK_MS] ?: 6.0f).coerceIn(3.0f, 10.0f),
+            impactBodyMs = (prefs[Keys.IMPACT_BODY_MS] ?: 75.0f).coerceIn(40.0f, 120.0f),
+            deviceProfile = AuraDeviceProfile.fromWire(prefs[Keys.DEVICE_PROFILE]),
             loud = prefs[Keys.LOUD] ?: true,
             reliefStrong = prefs[Keys.RELIEF_STRONG] ?: false,
             dolbyEnv = prefs[Keys.DOLBY_ENV] ?: true,
@@ -124,6 +134,11 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.SPACE] = settings.space.wireValue
             prefs[Keys.LOOK] = settings.look.wireValue
             prefs[Keys.DIST] = settings.dist
+            prefs[Keys.SPK_HALF] = settings.spkHalfMeters
+            prefs[Keys.HRTF_PROFILE] = settings.hrtfProfile
+            prefs[Keys.IMPACT_ATTACK_MS] = settings.impactAttackMs
+            prefs[Keys.IMPACT_BODY_MS] = settings.impactBodyMs
+            prefs[Keys.DEVICE_PROFILE] = settings.deviceProfile.wireValue
             prefs[Keys.LOUD] = settings.loud
             prefs[Keys.RELIEF_STRONG] = settings.reliefStrong
             prefs[Keys.DOLBY_ENV] = settings.dolbyEnv

@@ -1387,7 +1387,474 @@ class AuraNativeDspProcessorTest {
             maxStep < 0.08,
         )
     }
+
+    @Test
+    fun multiBandLr4HeadroomPreservesClimaxCrestUnderHalfDbAtFullImmersion() {
+        val frames = (sampleRate * 1.8).toInt()
+        val climax = FloatArray(frames * 2)
+        // Dynamic climax signal: rich cinema bed + crisp periodic brass/percussion transients (crest ~12 dB)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val cyclePos = (n % (sampleRate / 3)).toDouble() / sampleRate // hit every 333 ms
+            val hitEnv = if (cyclePos < 0.032) kotlin.math.exp(-cyclePos / 0.009) else 0.0
+            val bedMid = 0.045 * sin(2.0 * PI * 190.0 * t) + 0.035 * sin(2.0 * PI * 1450.0 * t)
+            val bedSide = 0.035 * sin(2.0 * PI * 620.0 * t) + 0.025 * sin(2.0 * PI * 5200.0 * t)
+            val hit = hitEnv * (
+                0.24 * sin(2.0 * PI * 75.0 * t) +
+                    0.22 * sin(2.0 * PI * 1250.0 * t) +
+                    0.18 * sin(2.0 * PI * 4800.0 * t)
+                )
+            climax[n * 2] = (bedMid + bedSide + hit).toFloat()
+            climax[n * 2 + 1] = (bedMid - bedSide + hit).toFloat()
+        }
+
+        val out = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.AURA,
+                immersion = 1.0f,
+                bass = 0.75f,
+                room = 0.75f,
+                punch = 0.75f,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            climax,
+        )
+
+        val start = (sampleRate * 0.45).toInt()
+        val end = (sampleRate * 1.75).toInt()
+        fun crestDb(buf: FloatArray): Double {
+            var peak = 1e-9
+            var sumSq = 0.0
+            val count = (end - start) * 2
+            for (n in start until end) {
+                val l = abs(buf[n * 2].toDouble())
+                val r = abs(buf[n * 2 + 1].toDouble())
+                if (l > peak) peak = l
+                if (r > peak) peak = r
+                sumSq += l * l + r * r
+            }
+            val rms = sqrt(sumSq / count.coerceAtLeast(1) + 1e-18)
+            return 20.0 * log10(peak / rms)
+        }
+
+        for (s in out) {
+            assertTrue("Climax output must remain finite and <= 1.0", s.isFinite() && abs(s) <= 1.0f)
+        }
+        val inCrest = crestDb(climax)
+        val outCrest = crestDb(out)
+        val crestDrop = inCrest - outCrest
+        assertTrue(
+            "3-band LR4 crest-adaptive headroom must keep climax crest drop < 0.5 dB at 100% immersion (in=$inCrest dB, out=$outCrest dB, drop=$crestDrop dB)",
+            crestDrop < 0.5,
+        )
+    }
+
+    @Test
+    fun barkSideDialoguePriorityDucksMidSideOnlyAndDistinguishesVoiceFromCenteredBass() {
+        val frames = (sampleRate * 1.5).toInt()
+        // Part A: Compare Side ducking inside 150 Hz–5 kHz voice band (900 Hz) vs >5 kHz air band (7500 Hz)
+        val sideOnly = FloatArray(frames * 2)
+        val sideWithVoice = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val sideMid900 = 0.11 * sin(2.0 * PI * 900.0 * t)
+            val sideAir7k5 = 0.11 * sin(2.0 * PI * 7500.0 * t)
+            val voice = 0.14 * sin(2.0 * PI * 180.0 * t) +
+                0.11 * sin(2.0 * PI * 360.0 * t) +
+                0.09 * sin(2.0 * PI * 540.0 * t) +
+                0.08 * sin(2.0 * PI * 1260.0 * t) +
+                0.07 * sin(2.0 * PI * 1800.0 * t)
+            sideOnly[n * 2] = (sideMid900 + sideAir7k5).toFloat()
+            sideOnly[n * 2 + 1] = -(sideMid900 + sideAir7k5).toFloat()
+            sideWithVoice[n * 2] = (voice + sideMid900 + sideAir7k5).toFloat()
+            sideWithVoice[n * 2 + 1] = (voice - sideMid900 - sideAir7k5).toFloat()
+        }
+
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            voice = 0.80f,
+            calPlaneSep = 1.35f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+        )
+        val outNoVoice = runProcessorFloat(cfg, sideOnly)
+        val outWithVoice = runProcessorFloat(cfg, sideWithVoice)
+
+        val start = (sampleRate * 0.5).toInt()
+        fun sideAmpAt(buf: FloatArray, freqHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (n in start until frames) {
+                val sd = 0.5 * (buf[n * 2] - buf[n * 2 + 1])
+                val a = 2.0 * PI * freqHz * n / sampleRate
+                c += sd * cos(a)
+                s += sd * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (frames - start)
+        }
+
+        val duck900Db = 20.0 * log10((sideAmpAt(outWithVoice, 900.0) + 1e-9) / (sideAmpAt(outNoVoice, 900.0) + 1e-9))
+        val duck7500Db = 20.0 * log10((sideAmpAt(outWithVoice, 7500.0) + 1e-9) / (sideAmpAt(outNoVoice, 7500.0) + 1e-9))
+        assertTrue(
+            "Bark Dialogue Priority must duck 900 Hz Side deeper than 7.5 kHz Side air (duck900=$duck900Db dB, duck7500=$duck7500Db dB)",
+            duck900Db < duck7500Db - 0.8 && duck900Db < -1.0,
+        )
+
+        // Part B: Harmonic voiced speech vs pure 60 Hz sub-bass vs unpitched centered noise
+        fun runAndInspect(samples: FloatArray): Pair<Float, Float> {
+            val proc = AuraNativeDspProcessor()
+            proc.updateConfig(cfg)
+            proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            proc.flush()
+            var pos = 0
+            while (pos < samples.size) {
+                val count = minOf(1024, samples.size - pos)
+                val buf = ByteBuffer.allocate(count * 4).order(ByteOrder.nativeOrder())
+                for (i in 0 until count) buf.putFloat(samples[pos + i])
+                buf.flip()
+                proc.queueInput(buf)
+                val outBuf = proc.output
+                outBuf.position(outBuf.limit())
+                pos += count
+            }
+            return proc.lastVocGate to proc.lastHarmonicity
+        }
+
+        val voicedBuf = FloatArray(frames * 2)
+        val subBuf = FloatArray(frames * 2)
+        val noiseBuf = FloatArray(frames * 2)
+        var rng = 123456789
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val v = (0.14 * sin(2.0 * PI * 180.0 * t) +
+                0.11 * sin(2.0 * PI * 360.0 * t) +
+                0.09 * sin(2.0 * PI * 540.0 * t) +
+                0.08 * sin(2.0 * PI * 900.0 * t) +
+                0.07 * sin(2.0 * PI * 1800.0 * t)).toFloat()
+            voicedBuf[n * 2] = v; voicedBuf[n * 2 + 1] = v
+
+            val sb = (0.30 * sin(2.0 * PI * 60.0 * t)).toFloat()
+            subBuf[n * 2] = sb; subBuf[n * 2 + 1] = sb
+
+            rng = rng * 1664525 + 1013904223
+            val white = ((rng ushr 8) and 0xFFFF) / 32768.0 - 1.0
+            val ns = (0.18 * white).toFloat()
+            noiseBuf[n * 2] = ns; noiseBuf[n * 2 + 1] = ns
+        }
+
+        val (voiceGate, voiceHarm) = runAndInspect(voicedBuf)
+        val (subGate, _) = runAndInspect(subBuf)
+        val (_, noiseHarm) = runAndInspect(noiseBuf)
+        assertTrue(
+            "Harmonic voiced speech must score higher harmonicity than unpitched noise (voice=$voiceHarm, noise=$noiseHarm)",
+            voiceHarm > noiseHarm + 0.15f,
+        )
+        assertTrue(
+            "Harmonic speech must open vocal gate while pure 60 Hz sub stays closed (voiceGate=$voiceGate, subGate=$subGate)",
+            voiceGate > 0.45f && subGate < 0.25f,
+        )
+    }
+
+    @Test
+    fun speakerChangeDetectorRespondsToPitchAndCentroidJump() {
+        val processor = AuraNativeDspProcessor()
+        processor.updateConfig(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            )
+        )
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val blockFrames = 512
+        val switchBlock = 60 // ~0.64 s
+        val totalBlocks = 120 // ~1.28 s
+        var sampleIdx = 0
+        var peakAfterSwitch = 0f
+
+        for (b in 0 until totalBlocks) {
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = sampleIdx.toDouble() / sampleRate
+                val s = if (b < switchBlock) {
+                    // Speaker A: deeper male fundamental 125 Hz + lower centroid
+                    0.18 * sin(2.0 * PI * 125.0 * t) +
+                        0.14 * sin(2.0 * PI * 250.0 * t) +
+                        0.10 * sin(2.0 * PI * 375.0 * t) +
+                        0.06 * sin(2.0 * PI * 500.0 * t)
+                } else {
+                    // Speaker B: brighter female fundamental 265 Hz + higher spectral centroid
+                    0.12 * sin(2.0 * PI * 265.0 * t) +
+                        0.13 * sin(2.0 * PI * 530.0 * t) +
+                        0.12 * sin(2.0 * PI * 1060.0 * t) +
+                        0.12 * sin(2.0 * PI * 2120.0 * t)
+                }
+                inBuf.putFloat(s.toFloat())
+                inBuf.putFloat(s.toFloat())
+                sampleIdx++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            outBuf.position(outBuf.limit())
+            if (b in switchBlock..(switchBlock + 28)) {
+                if (processor.lastSpeakerChangeScore > peakAfterSwitch) {
+                    peakAfterSwitch = processor.lastSpeakerChangeScore
+                }
+            }
+        }
+
+        assertTrue(
+            "Speaker-change detector must spike on F0/centroid speaker switch (peak=$peakAfterSwitch)",
+            peakAfterSwitch > 0.30f,
+        )
+    }
+
+    @Test
+    fun splitImpactAttackBodyAndHighFreqVerifierRejectLowSwells() {
+        val frames = (sampleRate * 1.4).toInt()
+        val hitFrame = (sampleRate * 0.50).toInt()
+        // Wideband percussive impact (85 Hz sub + 1200 Hz punch + 3600 Hz >2 kHz transient front)
+        val impactSignal = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val bed = 0.02 * sin(2.0 * PI * 400.0 * t)
+            val hit = if (n >= hitFrame) {
+                val dt = (n - hitFrame).toDouble() / sampleRate
+                val subEnv = kotlin.math.exp(-dt / 0.065)
+                val hfEnv = kotlin.math.exp(-dt / 0.014)
+                0.24 * subEnv * sin(2.0 * PI * 85.0 * t) +
+                    0.14 * hfEnv * sin(2.0 * PI * 1200.0 * t) +
+                    0.14 * hfEnv * sin(2.0 * PI * 3600.0 * t)
+            } else {
+                0.0
+            }
+            impactSignal[n * 2] = (bed + hit).toFloat()
+            impactSignal[n * 2 + 1] = (bed + hit).toFloat()
+        }
+
+        val base = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            punch = 0.90f,
+            bass = 0.70f,
+            reliefStrong = true,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+        )
+        val shortBody = runProcessorFloat(base.copy(impactAttackMs = 3.5f, impactBodyMs = 40f), impactSignal)
+        val longBody = runProcessorFloat(base.copy(impactAttackMs = 3.5f, impactBodyMs = 120f), impactSignal)
+        val slowAttack = runProcessorFloat(base.copy(impactAttackMs = 10.0f, impactBodyMs = 75f), impactSignal)
+        val fastAttack = runProcessorFloat(base.copy(impactAttackMs = 3.0f, impactBodyMs = 75f), impactSignal)
+
+        val tailStart = hitFrame + (sampleRate * 0.045).toInt()
+        val tailEnd = hitFrame + (sampleRate * 0.115).toInt()
+        val shortTailDb = rmsDb(shortBody, tailStart, tailEnd)
+        val longTailDb = rmsDb(longBody, tailStart, tailEnd)
+        assertTrue(
+            "Longer impactBodyMs (120 ms) must sustain fuller impact tail than 40 ms (long=$longTailDb dB vs short=$shortTailDb dB)",
+            longTailDb > shortTailDb + 0.10,
+        )
+
+        val attackStart = hitFrame
+        val attackEnd = hitFrame + (sampleRate * 0.020).toInt()
+        var attackDiff = 0.0
+        for (n in attackStart until attackEnd) {
+            val d = abs(fastAttack[n * 2] - slowAttack[n * 2]).toDouble()
+            if (d > attackDiff) attackDiff = d
+        }
+        assertTrue(
+            "Distinct impactAttackMs (3 ms vs 10 ms) must shape transient front measurably (diff=$attackDiff)",
+            attackDiff > 0.002,
+        )
+
+        // Pure low-frequency swell (72 Hz ramping smoothly over 260 ms, ZERO >2 kHz front)
+        val swellSignal = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val env = when {
+                t < 0.35 -> 0.03
+                t < 0.65 -> 0.03 + 0.25 * ((t - 0.35) / 0.30)
+                t < 0.90 -> 0.28
+                else -> 0.28 * kotlin.math.exp(-(t - 0.90) / 0.12)
+            }
+            val s = (env * sin(2.0 * PI * 72.0 * t)).toFloat()
+            swellSignal[n * 2] = s
+            swellSignal[n * 2 + 1] = s
+        }
+        val swellCalm = runProcessorFloat(base.copy(punch = 0.0f, reliefStrong = false), swellSignal)
+        val swellPunch = runProcessorFloat(base.copy(punch = 0.95f, reliefStrong = true), swellSignal)
+        val swellWindowStart = (sampleRate * 0.50).toInt()
+        val swellWindowEnd = (sampleRate * 0.85).toInt()
+        val swellDeltaDb = rmsDb(swellPunch, swellWindowStart, swellWindowEnd) -
+            rmsDb(swellCalm, swellWindowStart, swellWindowEnd)
+        assertTrue(
+            "Pure low-frequency swell without >2 kHz transient front must be rejected by impact verifier (delta=$swellDeltaDb dB)",
+            swellDeltaDb < 0.6,
+        )
+    }
+
+    @Test
+    fun cpuBudgetGuardDegradesProgressivelyWithoutClickAndDeviceProfilesDiffer() {
+        val processor = AuraNativeDspProcessor()
+        val base = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            space = com.example.data.AuraSpaceMode.AURA,
+            immersion = 0.80f,
+            room = 0.70f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = true,
+            isExternalOutput = false,
+        )
+        processor.updateConfig(base)
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val blockFrames = 512
+        var prevL = 0f
+        var prevR = 0f
+        var maxStep = 0.0
+        var highestTier = 0
+        var sampleIdx = 0
+
+        // Overload phase (> 70% CPU budget): must climb progressively through tiers 1 -> 2 -> 3
+        processor.setSimulatedCpuLoadRatioForTest(0.86)
+        for (b in 0 until 75) {
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = sampleIdx.toDouble() / sampleRate
+                val m = 0.16 * sin(2.0 * PI * 320.0 * t)
+                val sd = 0.12 * sin(2.0 * PI * 1150.0 * t)
+                inBuf.putFloat((m + sd).toFloat())
+                inBuf.putFloat((m - sd).toFloat())
+                sampleIdx++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            for (f in 0 until blockFrames) {
+                val l = outBuf.float
+                val r = outBuf.float
+                assertTrue("Sample must remain finite during CPU tier shift", l.isFinite() && r.isFinite() && abs(l) <= 1.0f && abs(r) <= 1.0f)
+                if (b >= 2) {
+                    val step = maxOf(abs(l - prevL).toDouble(), abs(r - prevR).toDouble())
+                    if (step > maxStep) maxStep = step
+                }
+                prevL = l; prevR = r
+            }
+            if (processor.lastQualityTier > highestTier) highestTier = processor.lastQualityTier
+        }
+        assertTrue("CPU overload >70% must degrade progressively to Tier 3 (highestTier=$highestTier)", highestTier == 3)
+        assertTrue("Crossfaded CPU tier degradation must stay click-free (maxStep=$maxStep)", maxStep < 0.08)
+
+        // Recovery phase (< 52% CPU budget): must climb back down smoothly to Tier 0
+        processor.setSimulatedCpuLoadRatioForTest(0.28)
+        for (b in 0 until 140) {
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = sampleIdx.toDouble() / sampleRate
+                val m = 0.16 * sin(2.0 * PI * 320.0 * t)
+                val sd = 0.12 * sin(2.0 * PI * 1150.0 * t)
+                inBuf.putFloat((m + sd).toFloat())
+                inBuf.putFloat((m - sd).toFloat())
+                sampleIdx++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            outBuf.position(outBuf.limit())
+        }
+        assertTrue(
+            "CPU guard must recover back to full quality Tier 0 once load stays below 52% (tier=${processor.lastQualityTier})",
+            processor.lastQualityTier == 0,
+        )
+
+        // DeviceProfile differentiation: Tab S8 Ultra vs Generic Tablet vs Headphones
+        val scene = generateComplexScene(1.2)
+        val outS8u = runProcessorFloat(base.copy(deviceProfile = com.example.data.AuraDeviceProfile.TAB_S8_ULTRA), scene)
+        val outGen = runProcessorFloat(base.copy(deviceProfile = com.example.data.AuraDeviceProfile.GENERIC_TABLET), scene)
+        val outHp = runProcessorFloat(base.copy(deviceProfile = com.example.data.AuraDeviceProfile.HEADPHONES), scene)
+        assertTrue("TAB_S8_ULTRA vs GENERIC_TABLET must apply distinct hardware calibration", maxAbsDiff(outS8u, outGen) > 0.008)
+        assertTrue("TAB_S8_ULTRA vs HEADPHONES must apply distinct speaker vs headphone chains", maxAbsDiff(outS8u, outHp) > 0.015)
+        assertTrue("GENERIC_TABLET vs HEADPHONES must differ cleanly", maxAbsDiff(outGen, outHp) > 0.015)
+    }
+
+    @Test
+    fun userSpkHalfCalibrationAdaptsXtcAndTelemetryCsvExportsValidRows() {
+        val scene = generateComplexScene(1.25)
+
+        fun runWithSpkHalf(spkHalf: Float): Pair<FloatArray, AuraNativeDspProcessor> {
+            val proc = AuraNativeDspProcessor()
+            proc.updateConfig(
+                AuraNativeDspProcessor.DspConfig(
+                    enabled = true,
+                    calMode = AuraCalMode.NEXT,
+                    space = com.example.data.AuraSpaceMode.AURA,
+                    immersion = 0.85f,
+                    dist = 0.55f,
+                    spkHalfMeters = spkHalf,
+                    abMatchEnabled = false,
+                    tabS8UltraCalEnabled = false,
+                    isExternalOutput = false,
+                )
+            )
+            proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            proc.flush()
+            val out = FloatArray(scene.size)
+            var outPos = 0
+            var pos = 0
+            while (pos < scene.size) {
+                val count = minOf(1024, scene.size - pos)
+                val inBuf = ByteBuffer.allocate(count * 4).order(ByteOrder.nativeOrder())
+                for (i in 0 until count) inBuf.putFloat(scene[pos + i])
+                inBuf.flip()
+                proc.queueInput(inBuf)
+                val outBuf = proc.output
+                while (outBuf.remaining() >= 4 && outPos < out.size) {
+                    out[outPos++] = outBuf.float
+                }
+                pos += count
+            }
+            return out to proc
+        }
+
+        val (outNarrow, procNarrow) = runWithSpkHalf(0.11f)
+        val (outWide, procWide) = runWithSpkHalf(0.21f)
+
+        assertTrue(
+            "Wider spkHalf (0.21 m) must produce longer physical XTC delay than narrow (0.11 m) (wide=${procWide.lastXtcUs} us, narrow=${procNarrow.lastXtcUs} us)",
+            procWide.lastXtcUs > procNarrow.lastXtcUs + 45f,
+        )
+        assertTrue(
+            "User spkHalf calibration must audibly adapt stereo XTC rendering",
+            maxAbsDiff(outNarrow, outWide) > 0.003,
+        )
+
+        val csv = procWide.exportTelemetryCsv()
+        val lines = csv.trim().lines()
+        assertTrue("CSV must contain header + at least 1 telemetry row (lines=${lines.size})", lines.size >= 2)
+        assertTrue(
+            "CSV header must match telemetry schema (got: ${lines.first()})",
+            lines.first() == com.example.player.dsp.TelemetryCsvLogger.CSV_HEADER,
+        )
+        val firstRowCols = lines[1].split(",")
+        assertTrue("CSV data row must have 15 columns (got ${firstRowCols.size})", firstRowCols.size == 15)
+        assertTrue("CSV timestamp_ms must be numeric", firstRowCols[0].toLongOrNull() != null)
+        assertTrue("CSV quality_tier must be numeric", firstRowCols[14].toIntOrNull() != null)
+    }
 }
+
 
 
 

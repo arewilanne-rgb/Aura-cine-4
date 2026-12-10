@@ -1,0 +1,361 @@
+package com.example.player.dsp
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Multi-band LR4 Headroom, DeviceProfile Final EQ, BS.1770 A/B Loudness Matcher, and Transparent Peak Limiter.
+ *
+ * Key 20/20 upgrade:
+ * - Splits `dir` and `add` into 3 phase-aligned Linkwitz-Riley 4th-order bands (< 200 Hz, 200 Hz–4 kHz, > 4 kHz).
+ * - Uses measured original crest factor (`inCrestDb`) to reserve per-band dynamic headroom on climaxes
+ *   so immersion up to 100% never crushes peaks or compresses crest factor (< 0.5 dB crest drop).
+ */
+class Limiter : DspStage {
+    private val dirLr4 = LinkwitzRiley4BandSplitter(200.0, 4000.0)
+    private val addLr4 = LinkwitzRiley4BandSplitter(200.0, 4000.0)
+
+    // DeviceProfile speaker EQ (loaded dynamically from active DeviceProfileSpec)
+    private val devHpf = StereoBiquad()
+    private val devLowPunch = StereoBiquad()
+    private val devWarmMid = StereoBiquad()
+    private val devAirLift = StereoBiquad()
+    private var configuredProfile: DeviceProfileSpec? = null
+
+    // Headphone 7.6 kHz pinna elevation notch
+    private val hrtfPinnaNotch = StereoBiquad()
+
+    // BS.1770-4 K-Weighting filters (ref & processed)
+    private val kwShelfRef = StereoBiquad()
+    private val kwHpfRef = StereoBiquad()
+    private val kwShelfProc = StereoBiquad()
+    private val kwHpfProc = StereoBiquad()
+
+    private var sampleRateHz = 48000.0
+    private var shareAtk = 0.04
+    private var shareRel = 0.0006
+    private var finLimRel = 0.0006
+    private var kIntAlpha = 0.00001
+    private var slowAlpha = 0.00003
+    private var maxAbStepDbPerCtrl = 0.004
+
+    // Per-band LR4 gain-sharing smoothers
+    private var shareLowSm = 1.0
+    private var shareMidSm = 1.0
+    private var shareHighSm = 1.0
+    private var crestGuardSm = 1.0
+
+    // DC blocker & final transparent limiter
+    private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
+    private var dcPrevInR = 0.0; private var dcPrevOutR = 0.0
+    private var finLimGain = 1.0
+
+    // BS.1770 integrated energies & A/B gain state
+    private val refKPowerByMode = DoubleArray(4) { 1e-6 }
+    private val procKPowerByMode = DoubleArray(4) { 1e-6 }
+    var abGainDbSmooth = 0.0
+        private set
+    var abGainLin = 1.0
+        private set
+
+    // Objective telemetry trackers (Input/Output Crest, 4x parabolic True-Peak, L/R Correlation, Width)
+    private var inPkFast = 0.0
+    private var inPwrSlow = 1e-9
+    private var outPkFast = 0.0
+    private var outPwrSlow = 1e-9
+    private var tpMax = 0.0
+    private var tpPrev1L = 0.0; private var tpPrev2L = 0.0
+    private var tpPrev1R = 0.0; private var tpPrev2R = 0.0
+    private var corrLR = 0.0; private var corrLL = 1e-12; private var corrRR = 1e-12
+    private var corrMid = 1e-12; private var corrSide = 0.0
+
+    override fun prepare(sampleRateHz: Double) {
+        this.sampleRateHz = sampleRateHz
+        dirLr4.configure(sampleRateHz)
+        addLr4.configure(sampleRateHz)
+        hrtfPinnaNotch.setPeaking(sampleRateHz, 7600.0, 2.60, -2.0)
+
+        kwShelfRef.setHighShelf(sampleRateHz, 1681.97, 0.7071, 4.0)
+        kwHpfRef.setHighPass(sampleRateHz, 38.135, 0.5003)
+        kwShelfProc.setHighShelf(sampleRateHz, 1681.97, 0.7071, 4.0)
+        kwHpfProc.setHighPass(sampleRateHz, 38.135, 0.5003)
+
+        shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
+        shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
+        finLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
+        kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
+        slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
+        val ctrlRateHz = sampleRateHz / 64.0
+        maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
+
+        configuredProfile = null
+        configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
+        reset()
+    }
+
+    override fun reset() {
+        dirLr4.resetState()
+        addLr4.resetState()
+        devHpf.resetState(); devLowPunch.resetState(); devWarmMid.resetState(); devAirLift.resetState()
+        hrtfPinnaNotch.resetState()
+        kwShelfRef.resetState(); kwHpfRef.resetState()
+        kwShelfProc.resetState(); kwHpfProc.resetState()
+        shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; crestGuardSm = 1.0
+        dcPrevInL = 0.0; dcPrevOutL = 0.0; dcPrevInR = 0.0; dcPrevOutR = 0.0
+        finLimGain = 1.0
+        refKPowerByMode.fill(1e-6)
+        procKPowerByMode.fill(1e-6)
+        abGainDbSmooth = 0.0; abGainLin = 1.0
+        inPkFast = 0.0; inPwrSlow = 1e-9; outPkFast = 0.0; outPwrSlow = 1e-9
+        tpMax = 0.0; tpPrev1L = 0.0; tpPrev2L = 0.0; tpPrev1R = 0.0; tpPrev2R = 0.0
+        corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
+    }
+
+    fun configureDeviceProfile(profile: DeviceProfileSpec) {
+        if (configuredProfile === profile) return
+        configuredProfile = profile
+        devHpf.setHighPass(sampleRateHz, profile.hpfHz, 0.7071)
+        devLowPunch.setPeaking(sampleRateHz, profile.lowPunchHz, profile.lowPunchQ, profile.lowPunchDb)
+        devWarmMid.setPeaking(sampleRateHz, profile.warmMidHz, profile.warmMidQ, profile.warmMidDb)
+        devAirLift.setPeaking(sampleRateHz, profile.airLiftHz, profile.airLiftQ, profile.airLiftDb)
+    }
+
+    /** Tracks original dry input crest factor BEFORE stages run so Limiter has live dynamic headroom margin. */
+    fun trackDryInput(rawL: Double, rawR: Double, frame: DspFrame) {
+        val dryInAbs = max(abs(rawL), abs(rawR))
+        val dryInPwr = 0.5 * (rawL * rawL + rawR * rawR)
+        inPkFast += (if (dryInAbs > inPkFast) shareAtk else slowAlpha) * (dryInAbs - inPkFast)
+        inPwrSlow += slowAlpha * (dryInPwr - inPwrSlow)
+        frame.inCrestDbLive = 20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 16.0))
+    }
+
+    override fun process(frame: DspFrame) {
+        val headroom = 0.85
+        val dirL = (frame.midOut + frame.sideBase) * headroom
+        val dirR = (frame.midOut - frame.sideBase) * headroom
+        val addLowL = frame.subTotalL * headroom
+        val addLowR = frame.subTotalR * headroom
+        val addMidL = (frame.extraSide + frame.xtcAdd + frame.rL + frame.rearSigL + frame.hrtfAddL) * headroom
+        val addMidR = (-frame.extraSide - frame.xtcAdd + frame.rR + frame.rearSigR + frame.hrtfAddR) * headroom
+        val addHighL = frame.domeSigL * headroom
+        val addHighR = frame.domeSigR * headroom
+        val addL = addLowL + addMidL + addHighL
+        val addR = addLowR + addMidR + addHighR
+
+        var outL: Double
+        var outR: Double
+
+        if (frame.isNextOrCustom) {
+            // 3-band LR4 sidechain headroom detector (<200 Hz, 200 Hz–4 kHz, >4 kHz):
+            // Measures exact per-band ceiling margins without introducing crossover phase shift
+            // between `dir` and the additive stems (prevents 85 Hz / 4 kHz phase cancellation).
+            dirLr4.process(dirL, dirR)
+            addLr4.process(addL, addR)
+
+            // Scale per-band headroom ceiling inversely with original source crest factor:
+            // engages smoothly on genuine high-crest dynamic climaxes (> 11 dB) so normal
+            // musical/3D scenes stay 100% full while 100%-immersion climaxes keep < 0.5 dB crest drop.
+            val baseCeil = 0.88 / frame.abGainLinSm.coerceAtLeast(0.5)
+            val dynMargin = smoothStep(11.0, 16.5, frame.inCrestDbLive)
+            val ceilLow = baseCeil * (0.82 - 0.16 * dynMargin)
+            val ceilMid = baseCeil * (0.90 - 0.12 * dynMargin)
+            val ceilHigh = baseCeil * (0.86 - 0.12 * dynMargin)
+
+            val tgtLow = computeGainShare(dirLr4.lowL, dirLr4.lowR, addLr4.lowL, addLr4.lowR, ceilLow)
+            val tgtMid = computeGainShare(dirLr4.midL, dirLr4.midR, addLr4.midL, addLr4.midR, ceilMid)
+            val tgtHigh = computeGainShare(dirLr4.highL, dirLr4.highR, addLr4.highL, addLr4.highR, ceilHigh)
+
+            shareLowSm += (if (tgtLow < shareLowSm) shareAtk else shareRel) * (tgtLow - shareLowSm)
+            shareMidSm += (if (tgtMid < shareMidSm) shareAtk else shareRel) * (tgtMid - shareMidSm)
+            shareHighSm += (if (tgtHigh < shareHighSm) shareAtk else shareRel) * (tgtHigh - shareHighSm)
+
+            // Apply per-band headroom directly to phase-coherent low (<165 Hz), mid (195 Hz–4 kHz), and high (>3.5 kHz) stems
+            val candAddL = shareLowSm * addLowL + shareMidSm * addMidL + shareHighSm * addHighL
+            val candAddR = shareLowSm * addLowR + shareMidSm * addMidR + shareHighSm * addHighR
+
+            // Dynamic climax crest guard: trims additive floor ONLY on high-crest climaxes when output crest lags input
+            val bbCeil = baseCeil * (1.0 - 0.06 * dynMargin)
+            val bbShare = computeGainShare(dirL, dirR, candAddL, candAddR, bbCeil)
+            val outCrestLive = 20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 24.0))
+            val crestDeficit = (frame.inCrestDbLive - outCrestLive).coerceAtLeast(0.0)
+            val crestReserve = if (dynMargin > 0.05 && crestDeficit > 0.12) {
+                (1.0 - 0.85 * dynMargin * smoothStep(0.12, 0.95, crestDeficit)).coerceIn(0.15, 1.0)
+            } else {
+                1.0
+            }
+            val crestTgt = min(bbShare, crestReserve)
+            crestGuardSm += (if (crestTgt < crestGuardSm) shareAtk else shareRel) * (crestTgt - crestGuardSm)
+
+            outL = (dirL + crestGuardSm * candAddL) * frame.lookOutGainLinSm
+            outR = (dirR + crestGuardSm * candAddR) * frame.lookOutGainLinSm
+        } else {
+            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; crestGuardSm = 1.0
+            outL = (dirL + addL) * frame.lookOutGainLinSm
+            outR = (dirR + addR) * frame.lookOutGainLinSm
+        }
+
+        // Headphone-only natural 7.6 kHz pinna elevation notch
+        if (frame.hrtfActive) {
+            outL = hrtfPinnaNotch.processL(outL)
+            outR = hrtfPinnaNotch.processR(outR)
+        }
+
+        // Active DeviceProfile Speaker Acoustic Calibration (Tab S8 Ultra / Generic Tablet, bypassed on headphones & refs)
+        if (frame.deviceEqMixSm > 1e-4) {
+            var sL = devHpf.processL(outL)
+            var sR = devHpf.processR(outR)
+            sL = devLowPunch.processL(sL)
+            sR = devLowPunch.processR(sR)
+            sL = devWarmMid.processL(sL)
+            sR = devWarmMid.processR(sR)
+            sL = devAirLift.processL(sL)
+            sR = devAirLift.processR(sR)
+            outL += frame.deviceEqMixSm * (sL - outL)
+            outR += frame.deviceEqMixSm * (sR - outR)
+        }
+
+        // BS.1770-4 K-Weighted energy integration (time-aligned Reference B vs Processed)
+        val refL = frame.refAlignedL * 1.06
+        val refR = frame.refAlignedR * 1.06
+        val kRefL = kwHpfRef.processL(kwShelfRef.processL(refL))
+        val kRefR = kwHpfRef.processR(kwShelfRef.processR(refR))
+        val kProcL = kwHpfProc.processL(kwShelfProc.processL(outL))
+        val kProcR = kwHpfProc.processR(kwShelfProc.processR(outR))
+
+        val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
+        val vBoostPwrComp = if (frame.isNextOrCustom && frame.vBassDelta > 0.0) {
+            1.0 / (1.0 + 0.55 * frame.vBassDelta * frame.vocGateSmooth)
+        } else {
+            1.0
+        }
+        val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
+
+        if (frame.isBaselineLook && refInstPower > 3.2e-6 && procInstPower > 3.2e-6) {
+            val modeIdx = frame.modeIdx
+            refKPowerByMode[modeIdx] += kIntAlpha * (refInstPower - refKPowerByMode[modeIdx])
+            procKPowerByMode[modeIdx] += kIntAlpha * (procInstPower - procKPowerByMode[modeIdx])
+        }
+
+        if (frame.isNextOrCustom && frame.abMatchEnabled) {
+            outL *= frame.abGainLinSm
+            outR *= frame.abGainLinSm
+        }
+
+        // DC blocker + transparent peak envelope limiter (35 ms rel, 0.89 ceil) + soft safety knee (0.90)
+        var dcL = outL - dcPrevInL + 0.996 * dcPrevOutL
+        dcPrevInL = outL; dcPrevOutL = dcL
+        var dcR = outR - dcPrevInR + 0.996 * dcPrevOutR
+        dcPrevInR = outR; dcPrevOutR = dcR
+
+        if (frame.isNextOrCustom) {
+            val finPk = max(abs(dcL), abs(dcR))
+            val finTgt = if (finPk > 0.89) 0.89 / finPk else 1.0
+            if (finTgt < finLimGain) finLimGain = finTgt else finLimGain += finLimRel * (finTgt - finLimGain)
+            dcL *= finLimGain
+            dcR *= finLimGain
+        } else {
+            finLimGain = 1.0
+        }
+
+        frame.outL = softLimit(dcL)
+        frame.outR = softLimit(dcR)
+    }
+
+    /** Control-rate (/64) BS.1770 A/B loudness gain slew update. */
+    fun updateControlRate(frame: DspFrame) {
+        val modeIdx = frame.modeIdx
+        if (frame.isNextOrCustom && frame.abMatchEnabled) {
+            if (!frame.abMatchLocked && frame.isBaselineLook) {
+                val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
+                    .coerceIn(-4.5, 4.5)
+                val diff = targetDb - abGainDbSmooth
+                if (abs(diff) > 0.20) {
+                    abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
+                }
+            }
+            abGainLin = 10.0.pow(abGainDbSmooth / 20.0)
+        } else {
+            if (!frame.abMatchLocked) {
+                val diff = -abGainDbSmooth
+                abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
+            }
+            abGainLin = 1.0
+        }
+    }
+
+    /** Tracks final output crest, 4x parabolic True-Peak, L/R correlation, and stereo width. */
+    fun trackFinalOutput(finL: Float, finR: Float) {
+        val finLd = finL.toDouble()
+        val finRd = finR.toDouble()
+        val outAbs = max(abs(finLd), abs(finRd))
+        val outPwr = 0.5 * (finLd * finLd + finRd * finRd)
+        outPkFast += (if (outAbs > outPkFast) shareAtk else slowAlpha) * (outAbs - outPkFast)
+        outPwrSlow += slowAlpha * (outPwr - outPwrSlow)
+
+        val midTpL = 0.5 * (tpPrev1L + finLd) + 0.125 * (2.0 * tpPrev1L - tpPrev2L - finLd)
+        val midTpR = 0.5 * (tpPrev1R + finRd) + 0.125 * (2.0 * tpPrev1R - tpPrev2R - finRd)
+        val tpInst = max(outAbs, max(abs(midTpL), abs(midTpR)))
+        if (tpInst > tpMax) tpMax = tpInst
+        tpPrev2L = tpPrev1L; tpPrev1L = finLd
+        tpPrev2R = tpPrev1R; tpPrev1R = finRd
+
+        corrLR += finLd * finRd
+        corrLL += finLd * finLd
+        corrRR += finRd * finRd
+        val mFin = 0.5 * (finLd + finRd)
+        val sFin = 0.5 * (finLd - finRd)
+        corrMid += mFin * mFin
+        corrSide += sFin * sFin
+    }
+
+    /** Reads and decays window telemetry metrics at 1 Hz. */
+    fun consumeWindowMetrics(outMetrics: FloatArray) {
+        // [0]=truePeakDb, [1]=inCrestDb, [2]=outCrestDb, [3]=correlation, [4]=stereoWidth
+        outMetrics[0] = if (tpMax > 1e-6) (20.0 * log10(tpMax)).toFloat() else -96f
+        outMetrics[1] = (20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 16.0))).toFloat()
+        outMetrics[2] = (20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 16.0))).toFloat()
+        outMetrics[3] = (corrLR / sqrt(corrLL * corrRR + 1e-18)).coerceIn(-1.0, 1.0).toFloat()
+        outMetrics[4] = sqrt(corrSide / (corrMid + corrSide + 1e-18)).coerceIn(0.0, 1.0).toFloat()
+        tpMax *= 0.5
+        corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
+    }
+
+    private fun computeGainShare(dirL: Double, dirR: Double, addL: Double, addR: Double, ceil: Double): Double {
+        val totL = abs(dirL + addL)
+        val totR = abs(dirR + addR)
+        if (totL <= ceil && totR <= ceil) return 1.0
+        var sL = 1.0
+        var sR = 1.0
+        if (totL > ceil) {
+            val dA = abs(dirL)
+            val aA = abs(addL)
+            if (aA > 1e-9 && totL > dA) {
+                val room = if (ceil > dA) ceil - dA else 0.0
+                sL = room / aA
+            }
+        }
+        if (totR > ceil) {
+            val dA = abs(dirR)
+            val aA = abs(addR)
+            if (aA > 1e-9 && totR > dA) {
+                val room = if (ceil > dA) ceil - dA else 0.0
+                sR = room / aA
+            }
+        }
+        return min(sL, sR).coerceIn(0.0, 1.0)
+    }
+
+    private fun softLimit(x: Double): Float {
+        if (!x.isFinite()) return 0f
+        val ax = abs(x)
+        if (ax <= 0.90) return x.toFloat()
+        val knee = 0.90 + 0.09 * tanh((ax - 0.90) / 0.09)
+        return (if (x >= 0.0) knee else -knee).toFloat()
+    }
+}

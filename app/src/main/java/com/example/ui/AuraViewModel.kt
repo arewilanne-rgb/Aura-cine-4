@@ -12,6 +12,7 @@ import com.example.browser.DeviceAudioProbe
 import com.example.browser.DeviceAudioSnapshot
 import com.example.browser.LocalMediaEntry
 import com.example.data.AuraCalMode
+import com.example.data.AuraDeviceProfile
 import com.example.data.AuraPreferencesRepository
 import com.example.data.AuraSettings
 import com.example.data.AuraSoundLook
@@ -22,6 +23,8 @@ import com.example.data.DetectedStream
 import com.example.data.HomeTab
 import com.example.data.LocalVideoItem
 import com.example.data.SiteFavorite
+import com.example.player.dsp.TelemetryCsvLogger
+import com.example.player.dsp.TelemetrySnapshot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +44,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AuraPreferencesRepository(application)
     val deviceProbe = DeviceAudioProbe(application)
     val localMediaServer = AuraLocalMediaServer(application)
+    val telemetryCsvLogger = TelemetryCsvLogger()
 
     private val _uiState = MutableStateFlow(AuraUiState())
     val uiState: StateFlow<AuraUiState> = _uiState.asStateFlow()
@@ -286,6 +290,31 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    fun onNativeTelemetrySnapshot(isPlaying: Boolean, snapshot: TelemetrySnapshot) {
+        val sampleCount = telemetryCsvLogger.size()
+        _uiState.update { state ->
+            state.copy(
+                telemetry = state.telemetry.copy(
+                    isPlaying = isPlaying,
+                    abGainDb = snapshot.abGainDb.coerceIn(-6f, 6f),
+                    abScene = snapshot.scene,
+                    cpuLoadPct = snapshot.cpuLoadPct,
+                    qualityTier = snapshot.qualityTier,
+                    crestInDb = snapshot.crestInDb,
+                    crestOutDb = snapshot.crestOutDb,
+                    crestDropDb = snapshot.crestDropDb,
+                    harmonicity = snapshot.harmonicity,
+                    speakerChangeScore = snapshot.speakerChange,
+                    truePeakDb = snapshot.truePeakDb,
+                    xtcUs = snapshot.xtcUs,
+                    csvSampleCount = sampleCount,
+                )
+            )
+        }
+    }
+
+    fun exportTelemetryCsv(): String = telemetryCsvLogger.toCsv()
 
     fun removeLocalVideo(id: String) {
         localMediaServer.remove(id)
@@ -699,6 +728,23 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun setPunch(value: Float) = updateSettings { it.copy(punch = value.coerceIn(0f, 1f)) }
     fun setRoom(value: Float) = updateSettings { it.copy(room = value.coerceIn(0f, 1f)) }
     fun setDist(value: Float) = updateSettings { it.copy(dist = value.coerceIn(0.30f, 1.10f)) }
+    fun setSpkHalfMeters(value: Float) = updateSettings {
+        it.copy(spkHalfMeters = if (value <= 0f) 0f else value.coerceIn(0.10f, 0.22f))
+    }
+    fun setHrtfProfile(profile: Int) = updateSettings { it.copy(hrtfProfile = profile.coerceIn(-1, 2)) }
+    fun saveCalibration(dist: Float, spkHalfMeters: Float, hrtfProfile: Int) {
+        val updated = _uiState.value.settings.copy(
+            dist = dist.coerceIn(0.30f, 1.10f),
+            spkHalfMeters = if (spkHalfMeters <= 0f) 0f else spkHalfMeters.coerceIn(0.10f, 0.22f),
+            hrtfProfile = hrtfProfile.coerceIn(-1, 2),
+        )
+        _uiState.update { it.copy(settings = updated) }
+        settingsSaveJob?.cancel()
+        viewModelScope.launch { repository.save(updated) }
+    }
+    fun setImpactAttackMs(ms: Float) = updateSettings { it.copy(impactAttackMs = ms.coerceIn(3.0f, 10.0f)) }
+    fun setImpactBodyMs(ms: Float) = updateSettings { it.copy(impactBodyMs = ms.coerceIn(40.0f, 120.0f)) }
+    fun setDeviceProfile(profile: AuraDeviceProfile) = updateSettings { it.copy(deviceProfile = profile) }
     fun toggleCinema(cinema: Boolean) = updateSettings { it.copy(cinema = cinema) }
     fun toggleLoudness(loud: Boolean) = updateSettings { it.copy(loud = loud) }
     fun toggleReliefStrong(enabled: Boolean) = updateSettings { it.copy(reliefStrong = enabled) }

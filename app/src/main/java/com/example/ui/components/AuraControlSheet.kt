@@ -51,17 +51,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.ui.text.font.FontFamily
 import com.example.R
 import com.example.data.AuraCalMode
+import com.example.data.AuraDeviceProfile
 import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
 import com.example.data.AuraUiState
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuraControlSheet(
     uiState: AuraUiState,
+    csvExportStatus: String?,
     onDismiss: () -> Unit,
     onToggleMaster: (Boolean) -> Unit,
     onToggleAdBlock: (Boolean) -> Unit,
@@ -74,6 +80,8 @@ fun AuraControlSheet(
     onToggleAbMatch: (Boolean) -> Unit,
     onToggleAbLock: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
+    onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
+    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
     onCalSighDetailChange: (Float) -> Unit,
     onCalPlaneSepChange: (Float) -> Unit,
@@ -97,11 +105,14 @@ fun AuraControlSheet(
     onTuneGainChange: (Float) -> Unit,
     onTuneBurstChange: (Float) -> Unit,
     onTuneEnvDbChange: (Float) -> Unit,
+    onImpactAttackMsChange: (Float) -> Unit,
+    onImpactBodyMsChange: (Float) -> Unit,
     onSelectEnhance: (Int) -> Unit,
     onSelectBright: (Int) -> Unit,
     onToggleDesktopMode: (Boolean) -> Unit,
     onOpenStream: (String) -> Unit,
     onPauseVideos: () -> Unit,
+    onExportTelemetryCsv: () -> Unit,
     onResetDefaults: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -511,6 +522,7 @@ fun AuraControlSheet(
             AuraDspProSection(
                 settings = settings,
                 isExternalOutput = telemetry.isExternalOutput,
+                isLandscape = telemetry.isLandscape,
                 abGainDb = telemetry.abGainDb,
                 abScene = telemetry.abScene,
                 onQuickToggleAB = onQuickToggleAB,
@@ -518,6 +530,8 @@ fun AuraControlSheet(
                 onToggleAbMatch = onToggleAbMatch,
                 onToggleAbLock = onToggleAbLock,
                 onToggleTabS8UltraCal = onToggleTabS8UltraCal,
+                onSelectDeviceProfile = onSelectDeviceProfile,
+                onSaveCalibration = onSaveCalibration,
                 onSelectSoundLook = onSelectSoundLook,
                 onSelectCalMode = onSelectCalMode,
                 onCalVoiceBodyChange = onCalVoiceBodyChange,
@@ -535,6 +549,8 @@ fun AuraControlSheet(
                 onTuneGainChange = onTuneGainChange,
                 onTuneBurstChange = onTuneBurstChange,
                 onTuneEnvDbChange = onTuneEnvDbChange,
+                onImpactAttackMsChange = onImpactAttackMsChange,
+                onImpactBodyMsChange = onImpactBodyMsChange,
             )
 
             // Video Enhance & Brightness
@@ -682,40 +698,153 @@ fun AuraControlSheet(
                 }
             }
 
-            // Live diagnostic events
-            if (telemetry.events.isNotEmpty()) {
-                SectionHeader(title = stringResource(R.string.sheet_section_diag))
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+            // Live Diagnostic & Telemetry CSV Export (always visible)
+            SectionHeader(title = stringResource(R.string.sheet_section_diag))
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    val tierLabel = when (telemetry.qualityTier) {
+                        1 -> stringResource(R.string.diag_tier_stft)
+                        2 -> stringResource(R.string.diag_tier_fdn)
+                        3 -> stringResource(R.string.diag_tier_xtc)
+                        else -> stringResource(R.string.diag_tier_full)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        telemetry.events.take(8).forEach { line ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(colorScheme.secondary)
-                                )
-                                Text(
-                                    text = line,
-                                    style = typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
+                        DiagMetricPill(
+                            label = stringResource(R.string.diag_cpu_label),
+                            value = String.format(Locale.FRANCE, "%.1f %%", telemetry.cpuLoadPct),
+                            highlight = telemetry.cpuLoadPct >= 70f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DiagMetricPill(
+                            label = stringResource(R.string.diag_crest_label),
+                            value = String.format(Locale.FRANCE, "%.2f dB", telemetry.crestDropDb),
+                            highlight = telemetry.crestDropDb > 0.5f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DiagMetricPill(
+                            label = stringResource(R.string.diag_harm_label),
+                            value = "${(telemetry.harmonicity * 100f).roundToInt()} %",
+                            highlight = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = tierLabel,
+                            style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (telemetry.qualityTier > 0) colorScheme.error else colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "XTC ${telemetry.xtcUs} µs · Peak ${String.format(Locale.FRANCE, "%.1f", telemetry.truePeakDb)} dB",
+                            style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportTelemetryCsv,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("diag_export_csv_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.diag_export_csv, telemetry.csvSampleCount))
+                    }
+
+                    if (!csvExportStatus.isNullOrBlank()) {
+                        Text(
+                            text = csvExportStatus,
+                            style = typography.labelSmall,
+                            color = colorScheme.secondary
+                        )
+                    }
+
+                    if (telemetry.events.isNotEmpty()) {
+                        HorizontalDivider(color = colorScheme.outlineVariant)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            telemetry.events.take(8).forEach { line ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(colorScheme.secondary)
+                                    )
+                                    Text(
+                                        text = line,
+                                        style = typography.labelSmall,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DiagMetricPill(
+    label: String,
+    value: String,
+    highlight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (highlight) colorScheme.errorContainer.copy(alpha = 0.55f) else colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, if (highlight) colorScheme.error.copy(alpha = 0.5f) else colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = if (highlight) colorScheme.error else colorScheme.primary,
+                maxLines = 1
+            )
         }
     }
 }

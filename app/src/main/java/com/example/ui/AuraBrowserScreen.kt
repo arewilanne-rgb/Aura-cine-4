@@ -120,8 +120,16 @@ fun AuraBrowserScreen(
     val colorScheme = MaterialTheme.colorScheme
 
     var showStudioSheet by remember { mutableStateOf(false) }
+    var csvExportStatus by remember { mutableStateOf<String?>(null) }
     var urlInput by remember { mutableStateOf("") }
     var isUrlFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(csvExportStatus) {
+        if (csvExportStatus != null) {
+            delay(3500)
+            csvExportStatus = null
+        }
+    }
 
     // Fullscreen HTML5 video or native offline cinema player state
     var fullscreenView by remember { mutableStateOf<View?>(null) }
@@ -317,6 +325,23 @@ fun AuraBrowserScreen(
         }
     }
 
+    val csvDoneMsg = stringResource(R.string.diag_export_csv_done)
+    val csvErrorMsg = stringResource(R.string.diag_export_csv_error)
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                val payload = viewModel.exportTelemetryCsv().toByteArray(Charsets.UTF_8)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(payload)
+                    out.flush()
+                } ?: error("OutputStream unavailable")
+            }.isSuccess
+            csvExportStatus = if (ok) csvDoneMsg else csvErrorMsg
+        }
+    }
+
     // System back button navigation
     BackHandler(enabled = isFullscreen || showStudioSheet || !uiState.isHomeVisible) {
         when {
@@ -490,10 +515,12 @@ fun AuraBrowserScreen(
             AuraNativeOfflinePlayerScreen(
                 video = activeLocal,
                 uiState = uiState,
+                telemetryCsvLogger = viewModel.telemetryCsvLogger,
                 onQuickToggleAB = viewModel::quickToggleAB,
                 onOpenStudio = { showStudioSheet = true },
                 onSaveProgress = viewModel::updateLocalVideoProgress,
                 onTelemetryUpdate = viewModel::onNativePlayerTelemetry,
+                onTelemetrySnapshot = viewModel::onNativeTelemetrySnapshot,
                 onBack = viewModel::closeLocalVideo,
             )
         }
@@ -502,6 +529,7 @@ fun AuraBrowserScreen(
     if (showStudioSheet) {
         AuraControlSheet(
             uiState = uiState,
+            csvExportStatus = csvExportStatus,
             onDismiss = { showStudioSheet = false },
             onToggleMaster = viewModel::toggleMaster,
             onToggleAdBlock = { enabled ->
@@ -524,6 +552,8 @@ fun AuraBrowserScreen(
             onToggleAbMatch = viewModel::toggleAbMatch,
             onToggleAbLock = viewModel::toggleAbLock,
             onToggleTabS8UltraCal = viewModel::toggleTabS8UltraCal,
+            onSelectDeviceProfile = viewModel::setDeviceProfile,
+            onSaveCalibration = viewModel::saveCalibration,
             onCalVoiceBodyChange = viewModel::setCalVoiceBody,
             onCalSighDetailChange = viewModel::setCalSighDetail,
             onCalPlaneSepChange = viewModel::setCalPlaneSep,
@@ -547,6 +577,8 @@ fun AuraBrowserScreen(
             onTuneGainChange = viewModel::setTuneGain,
             onTuneBurstChange = viewModel::setTuneBurst,
             onTuneEnvDbChange = viewModel::setTuneEnvDb,
+            onImpactAttackMsChange = viewModel::setImpactAttackMs,
+            onImpactBodyMsChange = viewModel::setImpactBodyMs,
             onSelectEnhance = viewModel::setEnhance,
             onSelectBright = viewModel::setBright,
             onToggleDesktopMode = viewModel::toggleDesktopMode,
@@ -555,6 +587,7 @@ fun AuraBrowserScreen(
                 navigateTo(streamUrl)
             },
             onPauseVideos = viewModel::pausePageVideos,
+            onExportTelemetryCsv = { csvExportLauncher.launch("aura_cine_telemetry.csv") },
             onResetDefaults = viewModel::resetDefaults,
         )
     }

@@ -76,6 +76,18 @@ enum class AuraCalMode(val wireValue: String, val index: Int) {
     }
 }
 
+enum class AuraDeviceProfile(val wireValue: String) {
+    AUTO("auto"),
+    TAB_S8_ULTRA("tab_s8_ultra"),
+    GENERIC_TABLET("generic_tablet"),
+    HEADPHONES("headphones");
+
+    companion object {
+        fun fromWire(value: String?): AuraDeviceProfile =
+            entries.firstOrNull { it.wireValue == value } ?: AUTO
+    }
+}
+
 data class AuraSettings(
     val enabled: Boolean = true,
     val adBlockEnabled: Boolean = true,
@@ -88,6 +100,11 @@ data class AuraSettings(
     val space: AuraSpaceMode = AuraSpaceMode.DOLBY,
     val look: AuraSoundLook = AuraSoundLook.AUTO,
     val dist: Float = 0.55f,
+    val spkHalfMeters: Float = 0f, // 0f = auto from active DeviceProfile (0.159m S8U landscape, 0.155m generic)
+    val hrtfProfile: Int = -1, // -1 = Auto suggestion, 0 = Proximite, 1 = Cinema, 2 = Large
+    val impactAttackMs: Float = 6.0f, // 3..10 ms transient attack shaping
+    val impactBodyMs: Float = 75.0f, // 40..120 ms low-end impact tail body
+    val deviceProfile: AuraDeviceProfile = AuraDeviceProfile.AUTO,
     val loud: Boolean = true,
     val reliefStrong: Boolean = false,
     val dolbyEnv: Boolean = true,
@@ -135,6 +152,16 @@ data class AuraTelemetry(
     val volumeDb: Float = -6f,
     val abGainDb: Float = 0f,
     val abScene: String = "",
+    val cpuLoadPct: Float = 0f,
+    val qualityTier: Int = 0,
+    val crestInDb: Float = 0f,
+    val crestOutDb: Float = 0f,
+    val crestDropDb: Float = 0f,
+    val harmonicity: Float = 0f,
+    val speakerChangeScore: Float = 0f,
+    val truePeakDb: Float = -96f,
+    val xtcUs: Float = 137f,
+    val csvSampleCount: Int = 0,
     val events: List<String> = emptyList(),
 )
 

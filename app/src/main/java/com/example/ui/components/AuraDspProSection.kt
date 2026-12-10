@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AuraCalMode
+import com.example.data.AuraDeviceProfile
 import com.example.data.AuraSettings
 import com.example.data.AuraSoundLook
 import kotlinx.coroutines.delay
@@ -59,6 +60,7 @@ import java.util.Locale
 fun AuraDspProSection(
     settings: AuraSettings,
     isExternalOutput: Boolean,
+    isLandscape: Boolean,
     abGainDb: Float,
     abScene: String,
     onQuickToggleAB: () -> Unit,
@@ -66,6 +68,8 @@ fun AuraDspProSection(
     onToggleAbMatch: (Boolean) -> Unit,
     onToggleAbLock: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
+    onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
+    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int) -> Unit,
     onSelectSoundLook: (AuraSoundLook) -> Unit,
     onSelectCalMode: (AuraCalMode) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
@@ -83,6 +87,8 @@ fun AuraDspProSection(
     onTuneGainChange: (Float) -> Unit,
     onTuneBurstChange: (Float) -> Unit,
     onTuneEnvDbChange: (Float) -> Unit,
+    onImpactAttackMsChange: (Float) -> Unit,
+    onImpactBodyMsChange: (Float) -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -376,6 +382,45 @@ fun AuraDspProSection(
                     }
                 }
 
+                // Hardware Acoustic Device Profile selector (Auto / Tab S8 Ultra / Generic Tablet / Headphones)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.device_profile_title),
+                        style = typography.labelMedium,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val profiles = listOf(
+                            AuraDeviceProfile.AUTO to stringResource(R.string.device_profile_auto),
+                            AuraDeviceProfile.TAB_S8_ULTRA to stringResource(R.string.device_profile_s8u),
+                            AuraDeviceProfile.GENERIC_TABLET to stringResource(R.string.device_profile_generic),
+                            AuraDeviceProfile.HEADPHONES to stringResource(R.string.device_profile_headphones),
+                        )
+                        profiles.forEach { (profile, label) ->
+                            FilterChip(
+                                selected = settings.deviceProfile == profile,
+                                onClick = { onSelectDeviceProfile(profile) },
+                                label = { Text(label, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colorScheme.tertiaryContainer,
+                                    selectedLabelColor = colorScheme.tertiary,
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("device_profile_${profile.wireValue}")
+                            )
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = colorScheme.outlineVariant)
 
                 val effVoice = when (settings.calMode) {
@@ -497,6 +542,13 @@ fun AuraDspProSection(
                 }
             }
         }
+
+        // Interactive 10–15 s XTC & HRTF Calibration Assistant
+        AuraCalibrationWizardCard(
+            settings = settings,
+            isLandscape = isLandscape,
+            onSaveCalibration = onSaveCalibration,
+        )
 
         // Sound Look (Étalonnage sonore DSP)
         Text(
@@ -627,6 +679,22 @@ fun AuraDspProSection(
             valueText = String.format(Locale.FRANCE, "+%.1f dB", settings.tuneEnvDb),
             onValueChange = onTuneEnvDbChange,
             testTag = "slider_tune_env",
+        )
+        DspSliderRow(
+            label = stringResource(R.string.slider_impact_attack),
+            value = settings.impactAttackMs.coerceIn(3f, 10f),
+            valueRange = 3f..10f,
+            valueText = String.format(Locale.FRANCE, "%.1f ms", settings.impactAttackMs.coerceIn(3f, 10f)),
+            onValueChange = onImpactAttackMsChange,
+            testTag = "slider_impact_attack",
+        )
+        DspSliderRow(
+            label = stringResource(R.string.slider_impact_body),
+            value = settings.impactBodyMs.coerceIn(40f, 120f),
+            valueRange = 40f..120f,
+            valueText = String.format(Locale.FRANCE, "%.0f ms", settings.impactBodyMs.coerceIn(40f, 120f)),
+            onValueChange = onImpactBodyMsChange,
+            testTag = "slider_impact_body",
         )
     }
 }

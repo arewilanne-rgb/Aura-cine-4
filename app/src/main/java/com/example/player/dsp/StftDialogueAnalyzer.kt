@@ -1,0 +1,571 @@
+package com.example.player.dsp
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Zero-allocation 3-Stream STFT Wiener Spectral Separator + 8-band Bark (150 Hz–5 kHz) Dialogue Priority
+ * + Inter-Channel Coherence, F0/Harmonicity Estimator, and Speaker-Change Detector.
+ *
+ * Supports CPU Tier >= 1 adaptive analysis decimation (halving Wiener/F0 analysis frequency while keeping
+ * overlap-add reconstruction 100% phase-continuous and click-free).
+ */
+class StftDialogueAnalyzer {
+    var vfN: Int = 512
+        private set
+    var vfH: Int = 256
+        private set
+    private var vfNM: Int = 511
+    private var sampleRateHz: Double = 48000.0
+    private var binHz: Double = 48000.0 / 512.0
+
+    private var inW = 0
+    private var hopCnt = 0
+    private var hopToggle = 0
+    private var inRingL = FloatArray(512)
+    private var inRingR = FloatArray(512)
+    private var accL = DoubleArray(512)
+    private var accR = DoubleArray(512)
+    private var fftRe = DoubleArray(512)
+    private var fftIm = DoubleArray(512)
+    private var fftWin = DoubleArray(512)
+    private var fftBr = IntArray(512)
+    private var fftCos = DoubleArray(256)
+    private var fftSin = DoubleArray(256)
+
+    private var stftPll = DoubleArray(256)
+    private var stftPrr = DoubleArray(256)
+    private var stftPlrRe = DoubleArray(256)
+    private var stftPlrIm = DoubleArray(256)
+    private var stftPmc = DoubleArray(256)
+    private var stftFlC = DoubleArray(256) { 1.0 }
+    private var stftSpC = DoubleArray(256)
+    private var stftSpCs = DoubleArray(256)
+    private var stftWVoc = DoubleArray(256)
+    private var stftBarkIdx = IntArray(256) { -1 }
+    private val eBarkC = DoubleArray(8)
+    private val eBarkBg = DoubleArray(8)
+    val barkDuck = DoubleArray(8)
+
+    // Precomputed F0 candidates spanning human speech (90 Hz .. 340 Hz)
+    private val f0CandidatesHz = doubleArrayOf(
+        92.0, 104.0, 117.0, 131.0, 147.0, 165.0, 185.0, 208.0,
+        233.0, 260.0, 290.0, 325.0,
+    )
+
+    private var stftACoh = 0.85
+    private var stftAFlM = 0.74
+    private var stftFlRise = 1.003
+    private var stftASpRel = 0.036
+    private var stftABarkUp = 0.18
+    private var stftABarkDn = 0.024
+    private var speakerDecay = 0.92
+
+    var stftVocGate: Double = 0.0
+        private set
+    var stftCenterPurity: Double = 1.0
+        private set
+    var stftHarmonicity: Double = 0.0
+        private set
+    var stftCoherence: Double = 1.0
+        private set
+    var speakerChangeScore: Double = 0.0
+        private set
+    var barkSideDuckAvg: Double = 0.0
+        private set
+
+    private var prevSpeakerF0Hz = 0.0
+    private var prevSpeakerCentroidHz = 0.0
+    private var activeSpeechHops = 0
+
+    // Sample outputs from last pushSample call (zero-alloc)
+    var outSigL: Double = 0.0
+        private set
+    var outSigR: Double = 0.0
+        private set
+    var outRefAlignedL: Double = 0.0
+        private set
+    var outRefAlignedR: Double = 0.0
+        private set
+
+    fun prepare(fs: Double) {
+        sampleRateHz = fs
+        val n = when {
+            fs > 100000.0 -> 2048
+            fs > 50000.0 -> 1024
+            else -> 512
+        }
+        val h = n shr 1
+        vfN = n
+        vfH = h
+        vfNM = n - 1
+        binHz = fs / n
+
+        if (inRingL.size != n) {
+            inRingL = FloatArray(n)
+            inRingR = FloatArray(n)
+            accL = DoubleArray(n)
+            accR = DoubleArray(n)
+            fftRe = DoubleArray(n)
+            fftIm = DoubleArray(n)
+            fftWin = DoubleArray(n)
+            fftBr = IntArray(n)
+        }
+        if (fftCos.size != h) {
+            fftCos = DoubleArray(h)
+            fftSin = DoubleArray(h)
+            stftPll = DoubleArray(h)
+            stftPrr = DoubleArray(h)
+            stftPlrRe = DoubleArray(h)
+            stftPlrIm = DoubleArray(h)
+            stftPmc = DoubleArray(h)
+            stftFlC = DoubleArray(h) { 1.0 }
+            stftSpC = DoubleArray(h)
+            stftSpCs = DoubleArray(h)
+            stftWVoc = DoubleArray(h)
+            stftBarkIdx = IntArray(h) { -1 }
+        }
+
+        var bits = 0
+        while ((1 shl bits) < n) bits++
+        for (j in 0 until n) {
+            fftWin[j] = sqrt(0.5 * (1.0 - cos(2.0 * PI * j / n)))
+            var x = j
+            var y = 0
+            for (b in 0 until bits) {
+                y = (y shl 1) or (x and 1)
+                x = x shr 1
+            }
+            fftBr[j] = y
+        }
+
+        val hopS = h / fs
+        // 8 Bark bands spanning strictly 150 Hz – 5 kHz for Dialogue Priority Side ducking
+        val bEdges = doubleArrayOf(150.0, 270.0, 440.0, 700.0, 1100.0, 1750.0, 2650.0, 3700.0, 5000.0)
+        for (k in 0 until h) {
+            fftCos[k] = cos(2.0 * PI * k / n)
+            fftSin[k] = sin(2.0 * PI * k / n)
+            val f = k * binHz
+            stftWVoc[k] = when {
+                k == 0 -> 0.0
+                f < 240.0 -> 0.0
+                f < 340.0 -> (f - 240.0) / 100.0
+                f <= 2750.0 -> 1.0
+                f <= 3400.0 -> 1.0 - 0.50 * (f - 2750.0) / 650.0
+                f <= 5000.0 -> 0.50 * (5000.0 - f) / 1600.0
+                else -> 0.0
+            }
+            var bFound = -1
+            for (b in 0 until 8) {
+                if (f >= bEdges[b] && f < bEdges[b + 1]) {
+                    bFound = b
+                    break
+                }
+            }
+            stftBarkIdx[k] = bFound
+        }
+
+        stftACoh = exp(-hopS / 0.032)
+        stftAFlM = exp(-hopS / 0.018)
+        stftFlRise = 10.0.pow(2.5 * hopS / 10.0)
+        stftASpRel = 1.0 - exp(-hopS / 0.145)
+        stftABarkUp = 1.0 - exp(-hopS / 0.026)
+        stftABarkDn = 1.0 - exp(-hopS / 0.220)
+        speakerDecay = exp(-hopS / 0.180)
+        reset()
+    }
+
+    fun reset() {
+        inRingL.fill(0f); inRingR.fill(0f)
+        accL.fill(0.0); accR.fill(0.0)
+        fftRe.fill(0.0); fftIm.fill(0.0)
+        stftPll.fill(0.0); stftPrr.fill(0.0); stftPlrRe.fill(0.0); stftPlrIm.fill(0.0)
+        stftPmc.fill(0.0); stftFlC.fill(1.0); stftSpC.fill(0.0); stftSpCs.fill(0.0)
+        eBarkC.fill(0.0); eBarkBg.fill(0.0); barkDuck.fill(0.0)
+        inW = 0; hopCnt = 0; hopToggle = 0
+        stftVocGate = 0.0
+        stftCenterPurity = 1.0
+        stftHarmonicity = 0.0
+        stftCoherence = 1.0
+        speakerChangeScore = 0.0
+        barkSideDuckAvg = 0.0
+        prevSpeakerF0Hz = 0.0
+        prevSpeakerCentroidHz = 0.0
+        activeSpeechHops = 0
+        outSigL = 0.0; outSigR = 0.0
+        outRefAlignedL = 0.0; outRefAlignedR = 0.0
+    }
+
+    fun pushSample(
+        rawL: Double,
+        rawR: Double,
+        effPlaneSep: Double,
+        effAmb: Double,
+        voiceSetting: Double,
+        prevVocGateSmooth: Double,
+        reducedCpuTier: Boolean,
+    ) {
+        outRefAlignedL = inRingL[inW].toDouble()
+        outRefAlignedR = inRingR[inW].toDouble()
+        inRingL[inW] = rawL.toFloat()
+        inRingR[inW] = rawR.toFloat()
+        inW = (inW + 1) and vfNM
+        outSigL = accL[hopCnt]
+        outSigR = accR[hopCnt]
+        hopCnt++
+        if (hopCnt >= vfH) {
+            hopCnt = 0
+            processHop(effPlaneSep, effAmb, voiceSetting, prevVocGateSmooth, reducedCpuTier)
+        }
+    }
+
+    private fun processHop(
+        effPlaneSep: Double,
+        effAmb: Double,
+        voiceSetting: Double,
+        prevVocGateSmooth: Double,
+        reducedCpuTier: Boolean,
+    ) {
+        val n = vfN
+        val h = vfH
+        val nm = vfNM
+        val w = fftWin
+        val re = fftRe
+        val im = fftIm
+        val o = inW
+
+        // Shift overlap-add accumulator by H samples
+        System.arraycopy(accL, h, accL, 0, h)
+        java.util.Arrays.fill(accL, h, n, 0.0)
+        System.arraycopy(accR, h, accR, 0, h)
+        java.util.Arrays.fill(accR, h, n, 0.0)
+
+        for (j in 0 until n) {
+            val p = (o + j) and nm
+            val wj = w[j]
+            re[j] = inRingL[p].toDouble() * wj
+            im[j] = inRingR[p].toDouble() * wj
+        }
+        fftInPlace(re, im, inv = false)
+
+        hopToggle = hopToggle xor 1
+        val skipHeavyAnalysis = reducedCpuTier && (hopToggle == 1)
+
+        val aCoh = stftACoh
+        val bCoh = 1.0 - aCoh
+        val aFlM = stftAFlM
+        val bFlM = 1.0 - aFlM
+        val flRise = stftFlRise
+        val aSpRel = stftASpRel
+        val norm = 4.0 / (n * n)
+
+        if (!skipHeavyAnalysis) {
+            eBarkC.fill(0.0)
+            eBarkBg.fill(0.0)
+
+            var eMidU = 1e-20
+            var eDiffU = 1e-20
+            var eVoc = 1e-20
+            var eVocFl = 1e-20
+            var cohWeightedSum = 0.0
+            var cohWeight = 1e-20
+            var centroidNum = 0.0
+            var centroidDen = 1e-20
+            var maxVocBinPwr = 0.0
+            var vocBinCount = 0
+
+            // Pass 1: Wiener coherence/balance, Bark salience, inter-channel coherence & vocal centroid
+            for (k in 1 until h) {
+                val kn = n - k
+                val zr = re[k]; val zi = im[k]
+                val nr = re[kn]; val ni = im[kn]
+                val xlr = 0.5 * (zr + nr); val xli = 0.5 * (zi - ni)
+                val xrr = 0.5 * (zi + ni); val xri = 0.5 * (nr - zr)
+
+                val pl = xlr * xlr + xli * xli
+                val pr = xrr * xrr + xri * xri
+                val pll = aCoh * stftPll[k] + bCoh * pl + 1e-24
+                val prr = aCoh * stftPrr[k] + bCoh * pr + 1e-24
+                var plr = aCoh * stftPlrRe[k] + bCoh * (xlr * xrr + xli * xri)
+                var pli = aCoh * stftPlrIm[k] + bCoh * (xli * xrr - xlr * xri)
+                if (plr > -1e-24 && plr < 1e-24) plr = 0.0
+                if (pli > -1e-24 && pli < 1e-24) pli = 0.0
+                stftPll[k] = pll; stftPrr[k] = prr
+                stftPlrRe[k] = plr; stftPlrIm[k] = pli
+
+                val inPh = if (plr > 0.0) min(1.0, plr / (0.5 * (pll + prr) + 1e-20)) else 0.0
+                val bal = abs(pll - prr) / (pll + prr + 1e-20)
+                val wC = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.18, 0.58, bal))
+                val denLR = sqrt(pll * prr) + 1e-20
+                val coher = min(1.0, sqrt(plr * plr + pli * pli) / denLR)
+                val wA = min(1.0 - wC, (1.0 - smoothStep(0.35, 0.82, coher)) * (1.0 - smoothStep(0.28, 0.72, bal)))
+                val wP = max(0.0, 1.0 - wC - wA)
+                val af = wA / (wP + wA + 1e-12)
+
+                val mr = 0.5 * (xlr + xrr); val mi = 0.5 * (xli + xri)
+                val cr = wC * mr; val ci = wC * mi
+                val rlr = xlr - cr; val rli = xli - ci
+                val rrr = xrr - cr; val rri = xri - ci
+
+                val pmc = cr * cr + ci * ci
+                val pmS = aFlM * stftPmc[k] + bFlM * pmc + 1e-24
+                stftPmc[k] = pmS
+                val fl = stftFlC[k] * flRise
+                stftFlC[k] = if (fl < pmS * 0.46) fl else pmS * 0.46
+                val pmr = 0.5 * (rlr * rlr + rli * rli + rrr * rrr + rri * rri)
+
+                val sp = ((pmS / (stftFlC[k] + 1e-20) - 1.50) / 4.4).coerceIn(0.0, 1.0)
+                stftSpC[k] += (if (sp > stftSpC[k]) 0.46 else aSpRel) * (sp - stftSpC[k])
+
+                val wv = stftWVoc[k]
+                if (wv > 0.0) {
+                    eMidU += pmc
+                    eDiffU += pmr * af
+                    eVoc += pmS * wv
+                    eVocFl += stftFlC[k] * wv
+                    val weight = pmS * wv
+                    cohWeightedSum += coher * weight
+                    cohWeight += weight
+                    centroidNum += (k * binHz) * weight
+                    centroidDen += weight
+                    if (pmS > maxVocBinPwr) maxVocBinPwr = pmS
+                    vocBinCount++
+                }
+                val b = stftBarkIdx[k]
+                if (b >= 0) {
+                    eBarkC[b] += max(0.0, pmS - stftFlC[k]) * wv
+                    eBarkBg[b] += pmr + stftFlC[k]
+                }
+            }
+
+            // Smooth spectral salience across neighboring bins
+            stftSpCs[0] = stftSpC[0]
+            stftSpCs[h - 1] = stftSpC[h - 1]
+            for (k in 1 until h - 1) {
+                stftSpCs[k] = 0.2 * stftSpC[k - 1] + 0.6 * stftSpC[k] + 0.2 * stftSpC[k + 1]
+            }
+
+            // F0 / Harmonicity comb estimator on centered spectrum stftPmc[k]
+            var bestCombRatio = 0.5
+            var estF0Hz = 0.0
+            val rmsVoc = sqrt(eVoc * norm)
+            if (rmsVoc > 0.0015) {
+                var bestScore = 0.0
+                for (c in f0CandidatesHz.indices) {
+                    val f0 = f0CandidatesHz[c]
+                    var harmSum = 0.0
+                    var troughSum = 0.0
+                    for (m in 1..5) {
+                        val hk = ((m * f0) / binHz + 0.5).toInt()
+                        if (hk in 1 until (h - 1)) {
+                            harmSum += max(stftPmc[hk], max(stftPmc[hk - 1], stftPmc[hk + 1]))
+                        }
+                        if (m < 5) {
+                            val tk = (((m + 0.5) * f0) / binHz + 0.5).toInt()
+                            if (tk in 1 until h) {
+                                troughSum += stftPmc[tk]
+                            }
+                        }
+                    }
+                    val ratio = harmSum / (harmSum + troughSum + 1e-20)
+                    val score = ratio * harmSum
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestCombRatio = ratio
+                        estF0Hz = f0
+                    }
+                }
+            }
+            val meanVocBinPwr = eVoc / (vocBinCount.coerceAtLeast(1))
+            val peakToMean = maxVocBinPwr / (meanVocBinPwr + 1e-20)
+            val tonalPeakScore = smoothStep(2.8, 7.5, peakToMean)
+            val combScore = smoothStep(0.56, 0.84, bestCombRatio)
+            val rawHarmonicity = (0.58 * combScore + 0.42 * tonalPeakScore).coerceIn(0.0, 1.0) *
+                smoothStep(0.0012, 0.0045, rmsVoc)
+            stftHarmonicity += 0.26 * (rawHarmonicity - stftHarmonicity)
+
+            val cohVoc = (cohWeightedSum / cohWeight).coerceIn(0.0, 1.0)
+            stftCoherence += 0.24 * (cohVoc - stftCoherence)
+
+            // Speaker-change detector (F0 octave jump or vocal centroid shift between windows)
+            val centroidHz = (centroidNum / centroidDen).coerceIn(200.0, 4800.0)
+            speakerChangeScore *= speakerDecay
+            if (rmsVoc > 0.004 && stftHarmonicity > 0.25 && stftCoherence > 0.45) {
+                if (activeSpeechHops >= 4 && prevSpeakerCentroidHz > 150.0) {
+                    val f0JumpOct = if (estF0Hz > 60.0 && prevSpeakerF0Hz > 60.0) {
+                        abs(ln(estF0Hz / prevSpeakerF0Hz)) / 0.69314718
+                    } else {
+                        0.0
+                    }
+                    val centJump = abs(centroidHz - prevSpeakerCentroidHz) / (prevSpeakerCentroidHz + 180.0)
+                    val changeInst = max(
+                        smoothStep(0.22, 0.60, f0JumpOct),
+                        smoothStep(0.22, 0.55, centJump),
+                    )
+                    if (changeInst > speakerChangeScore) {
+                        speakerChangeScore = changeInst
+                    }
+                }
+                if (prevSpeakerCentroidHz <= 0.0) {
+                    prevSpeakerCentroidHz = centroidHz
+                    prevSpeakerF0Hz = estF0Hz
+                } else {
+                    // Track speaker profile moderately slowly (~180 ms) so rapid speaker turns stand out cleanly
+                    val spkTrack = if (speakerChangeScore > 0.45) 0.28 else 0.09
+                    prevSpeakerCentroidHz += spkTrack * (centroidHz - prevSpeakerCentroidHz)
+                    if (estF0Hz > 60.0) {
+                        prevSpeakerF0Hz = if (prevSpeakerF0Hz <= 0.0) estF0Hz else prevSpeakerF0Hz + spkTrack * (estF0Hz - prevSpeakerF0Hz)
+                    }
+                }
+                activeSpeechHops = min(activeSpeechHops + 1, 200)
+            } else {
+                activeSpeechHops = max(0, activeSpeechHops - 1)
+            }
+
+            // Combine salience, inter-channel coherence & harmonicity to reject centered noise / sub-bass
+            val snrVoc = 4.342944819 * ln(eVoc / (eVocFl + 1e-20))
+            val mPurityRaw = min(1.0, eMidU / (eMidU + 0.55 * eDiffU + 1e-18))
+            stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
+            val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
+            val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
+            val vocTgt = smoothStep(0.0025, 0.0090, rmsVoc) *
+                smoothStep(0.35, 0.68, stftCenterPurity) *
+                smoothStep(2.0, 9.0, snrVoc) *
+                coherenceGuard *
+                harmonicGuard
+            val vocAtk = if (speakerChangeScore > 0.35) 0.58 else 0.30
+            stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.10) * (vocTgt - stftVocGate)
+
+            // 8-band Bark (150 Hz–5 kHz) Dialogue Priority ducking curves
+            val dlgEff = max(stftVocGate, prevVocGateSmooth)
+            val maxUnmask = (0.34 * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, 0.44)
+            var barkSum = 0.0
+            val barkAtk = if (speakerChangeScore > 0.35) min(0.55, stftABarkUp * 2.2) else stftABarkUp
+            for (b in 0 until 8) {
+                val tD = if (dlgEff > 0.04 && eBarkC[b] * norm > 1e-9) {
+                    val mrB = eBarkBg[b] / (eBarkC[b] + 1e-18)
+                    dlgEff * smoothStep(0.14, 1.40, mrB) * maxUnmask
+                } else {
+                    0.0
+                }
+                barkDuck[b] += (if (tD > barkDuck[b]) barkAtk else stftABarkDn) * (tD - barkDuck[b])
+                barkSum += barkDuck[b]
+            }
+            barkSideDuckAvg = (barkSum / 8.0).coerceIn(0.0, 1.0)
+        }
+
+        // Pass 2: Spectral re-synthesis — Side ducking strictly confined to 8 Bark bands (150 Hz–5 kHz)
+        val dlgEff = max(stftVocGate, prevVocGateSmooth)
+        val planeRecess = (0.20 * effPlaneSep * dlgEff).coerceIn(0.0, 0.30)
+        val ambKeep = (1.0 - 0.16 * (1.0 - effAmb)).coerceIn(0.84, 1.08)
+        for (k in 1 until h) {
+            val kn = n - k
+            val zr = re[k]; val zi = im[k]
+            val nr = re[kn]; val ni = im[kn]
+            val xlr = 0.5 * (zr + nr); val xli = 0.5 * (zi - ni)
+            val xrr = 0.5 * (zi + ni); val xri = 0.5 * (nr - zr)
+
+            val pll = stftPll[k]; val prr = stftPrr[k]
+            val plr = stftPlrRe[k]; val pli = stftPlrIm[k]
+            val inPh = if (plr > 0.0) min(1.0, plr / (0.5 * (pll + prr) + 1e-20)) else 0.0
+            val bal = abs(pll - prr) / (pll + prr + 1e-20)
+            val wC = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.18, 0.58, bal))
+            val denLR = sqrt(pll * prr) + 1e-20
+            val coher = min(1.0, sqrt(plr * plr + pli * pli) / denLR)
+            val wA = min(1.0 - wC, (1.0 - smoothStep(0.35, 0.82, coher)) * (1.0 - smoothStep(0.28, 0.72, bal)))
+            val wP = max(0.0, 1.0 - wC - wA)
+            val af = wA / (wP + wA + 1e-12)
+
+            val mr = 0.5 * (xlr + xrr); val mi = 0.5 * (xli + xri)
+            val cr = wC * mr; val ci = wC * mi
+            val rlr = xlr - cr; val rli = xli - ci
+            val rrr = xrr - cr; val rri = xri - ci
+
+            val spK = stftSpCs[k]
+            val wv = stftWVoc[k]
+            val b = stftBarkIdx[k]
+            // Bark ducking applies ONLY inside 150 Hz–5 kHz (b in 0..7); <150 Hz and >5 kHz stay untouched!
+            val bDk = if (b >= 0) barkDuck[b] else 0.0
+
+            val spForm = smoothStep(0.18, 0.62, spK) * wv
+            val gc = 1.0 + 0.24 * effPlaneSep * spForm * dlgEff
+            val gMidNoiseRecess = (1.0 - planeRecess * (1.0 - spK) * af) * (1.0 - 0.55 * bDk * (1.0 - spForm))
+            val gSideRem = (1.0 - 0.72 * bDk) * ((1.0 - af) + af * ambKeep)
+            val gMidRem = (1.0 - 0.60 * bDk) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
+
+            val mRemR = 0.5 * (rlr + rrr) * gMidRem
+            val mRemI = 0.5 * (rli + rri) * gMidRem
+            val sRemR = 0.5 * (rlr - rrr) * gSideRem
+            val sRemI = 0.5 * (rli - rri) * gSideRem
+
+            val ylr = gc * cr + mRemR + sRemR
+            val yli = gc * ci + mRemI + sRemI
+            val yrr = gc * cr + mRemR - sRemR
+            val yri = gc * ci + mRemI - sRemI
+
+            re[k] = ylr - yri
+            im[k] = yli + yrr
+            re[kn] = ylr + yri
+            im[kn] = yrr - yli
+        }
+
+        fftInPlace(re, im, inv = true)
+        val sc = 1.0 / n
+        for (j in 0 until n) {
+            val wsc = w[j] * sc
+            accL[j] += re[j] * wsc
+            accR[j] += im[j] * wsc
+        }
+    }
+
+    private fun fftInPlace(re: DoubleArray, im: DoubleArray, inv: Boolean) {
+        val n = vfN
+        val br = fftBr
+        val cs = fftCos
+        val sn = fftSin
+        for (i in 0 until n) {
+            val j = br[i]
+            if (j > i) {
+                var t = re[i]; re[i] = re[j]; re[j] = t
+                t = im[i]; im[i] = im[j]; im[j] = t
+            }
+        }
+        var size = 2
+        var step = n shr 1
+        while (size <= n) {
+            val half = size shr 1
+            var s0 = 0
+            while (s0 < n) {
+                var k = 0
+                var tw = 0
+                while (k < half) {
+                    val a = s0 + k
+                    val b = a + half
+                    val wr = cs[tw]
+                    val wi = if (inv) sn[tw] else -sn[tw]
+                    val xr0 = re[b]
+                    val xi0 = im[b]
+                    val xr = xr0 * wr - xi0 * wi
+                    val xi = xr0 * wi + xi0 * wr
+                    re[b] = re[a] - xr
+                    im[b] = im[a] - xi
+                    re[a] += xr
+                    im[a] += xi
+                    k++
+                    tw += step
+                }
+                s0 += size
+            }
+            size = size shl 1
+            step = step shr 1
+        }
+    }
+}

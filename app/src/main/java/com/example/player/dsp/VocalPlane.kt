@@ -1,0 +1,172 @@
+package com.example.player.dsp
+
+import com.example.data.AuraCalMode
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+
+/**
+ * Center Vocal Plane stage:
+ * - Sub-immune centered speech detector (>220 Hz HPF -> 780 Hz BP) fused with STFT inter-channel coherence,
+ *   harmonicity check (F0/harmonics vs noise), and speaker-change fast reopen
+ * - 100%-series zero-comb vocal EQ chain (gated 175 Hz chest, 330 Hz warmth, v66+ 1.8 kHz clarity,
+ *   2.35 kHz presence, breath air, and Émotion 3.35 kHz zero-fatigue guard)
+ */
+class VocalPlane : DspStage {
+    private val midVoiceChest = MonoBiquad()
+    private val midVoiceWarmth = MonoBiquad()
+    private val midV66Clarity = MonoBiquad()
+    private val midVoicePresence = MonoBiquad()
+    private val midBreathAir = MonoBiquad()
+    private val midEmoHarshGuard = MonoBiquad()
+    private val midSpeechBand = MonoBiquad()
+    private val midVocalRefHp = MonoBiquad()
+
+    private var sampleRateHz = 48000.0
+    private var speechAlpha = 0.0001
+    private var slowAlpha = 0.00003
+    private var fastSpeakerAlpha = 0.0008
+
+    private var speechEnv = 0.0
+    private var midEnvSlow = 0.0
+    private var centerPurityEnv = 0.0
+    private var autoMusicEnv = 0.0
+    private var lastAppliedChestBoostDb = Double.NaN
+    private var lastAppliedWarmthBoostDb = Double.NaN
+
+    override fun prepare(sampleRateHz: Double) {
+        this.sampleRateHz = sampleRateHz
+        speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
+        fastSpeakerAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
+        slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
+        midSpeechBand.setBandPass(sampleRateHz, 780.0, 0.90)
+        midVocalRefHp.setHighPass(sampleRateHz, 220.0, 0.7071)
+        reset()
+    }
+
+    override fun reset() {
+        midVoiceChest.resetState()
+        midVoiceWarmth.resetState()
+        midV66Clarity.resetState()
+        midVoicePresence.resetState()
+        midBreathAir.resetState()
+        midEmoHarshGuard.resetState()
+        midSpeechBand.resetState()
+        midVocalRefHp.resetState()
+        speechEnv = 0.0
+        midEnvSlow = 0.0
+        centerPurityEnv = 0.0
+        autoMusicEnv = 0.0
+        lastAppliedChestBoostDb = Double.NaN
+        lastAppliedWarmthBoostDb = Double.NaN
+    }
+
+    fun recomputeFilters(
+        calMode: AuraCalMode,
+        look: LookSpec,
+        voiceNorm: Double,
+        effSigh: Double,
+    ) {
+        val fs = sampleRateHz
+        val isV66 = calMode == AuraCalMode.V66
+        val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
+        val baseVoiceBody = if (isV66) 0.72 else 1.00
+
+        val voiceChestSpanDb = (1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0)
+        val baseChestGainDb = ((if (isNextOrCustom) 0.35 else 1.0) * voiceChestSpanDb + look.chestExtraDb)
+            .coerceIn(-2.0, 6.4)
+        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.2) else 0.0
+        val presenceGainDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + look.presExtraDb)
+            .coerceIn(-2.0, 8.2)
+        val breathGainDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + look.breathExtraDb)
+            .coerceIn(-2.5, 6.4)
+
+        midVoiceChest.setPeaking(fs, 175.0, 1.05, baseChestGainDb)
+        midVoiceWarmth.setPeaking(fs, 330.0, 1.05, look.warmthExtraDb)
+        lastAppliedChestBoostDb = baseChestGainDb
+        lastAppliedWarmthBoostDb = look.warmthExtraDb
+        midV66Clarity.setPeaking(fs, 1800.0, 0.82, v66ClarityDb)
+        midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
+        midBreathAir.setHighShelf(fs, look.airFreqHz, breathGainDb)
+        midEmoHarshGuard.setPeaking(fs, 3350.0, 1.55, look.harshCutDb)
+    }
+
+    override fun process(frame: DspFrame) {
+        val mid = frame.mid
+        val absSide = abs(frame.side)
+
+        // Sub-immune vocal detection: compare 780 Hz speech band against >220 Hz Mid (never sub-bass!)
+        val midVocalBand = midVocalRefHp.process(mid)
+        val absMidVoc = abs(midVocalBand)
+        val instCenterPurity = if (absMidVoc + absSide > 1e-5) {
+            (absMidVoc / (absMidVoc + 1.15 * absSide)).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+        val envAlpha = if (frame.stftSpeakerChange > 0.35) fastSpeakerAlpha else speechAlpha
+        centerPurityEnv += envAlpha * (instCenterPurity - centerPurityEnv)
+
+        val speechSig = midSpeechBand.process(midVocalBand)
+        midEnvSlow += envAlpha * (absMidVoc - midEnvSlow)
+        speechEnv += envAlpha * (abs(speechSig) - speechEnv)
+
+        val speechProb = (((speechEnv / (midEnvSlow + 1e-4)) - 0.16) * 2.5).coerceIn(0.0, 1.0)
+        val speechFloor = ((speechEnv - 0.002) / 0.008).coerceIn(0.0, 1.0)
+        val centerGate = ((centerPurityEnv - 0.42) / 0.38).coerceIn(0.0, 1.0)
+        val rawTimeVocGate = (speechProb * centerGate * speechFloor).coerceIn(0.0, 1.0)
+
+        // In Next/Custom, validate voice against STFT harmonicity & inter-channel coherence
+        // so centered broadband noise or centered bass instruments cannot false-trigger dialogue gating.
+        val vocGate = if (frame.isNextOrCustom) {
+            val harmWeight = 0.25 + 0.75 * smoothStep(0.14, 0.42, frame.stftHarmonicity)
+            val cohWeight = 0.30 + 0.70 * smoothStep(0.32, 0.68, frame.stftCoherence)
+            val validatedTimeGate = rawTimeVocGate * harmWeight * cohWeight
+            max(validatedTimeGate, 0.80 * frame.stftVocGate * centerGate).coerceIn(0.0, 1.0)
+        } else {
+            rawTimeVocGate
+        }
+
+        frame.speechProb = speechProb
+        frame.centerPurityEnv = centerPurityEnv
+        frame.vocGateSmooth = vocGate
+
+        // Gentle scene-adaptive Auto Look envelope
+        val instMusicScene = ((1.0 - centerPurityEnv) * (1.0 - vocGate)).coerceIn(0.0, 1.0)
+        autoMusicEnv += slowAlpha * (instMusicScene - autoMusicEnv)
+        frame.autoWidthMul = if (frame.isAutoLook) 1.0 + 0.05 * autoMusicEnv else 1.0
+        frame.autoRoomMul = if (frame.isAutoLook) 1.0 + 0.10 * autoMusicEnv else 1.0
+        frame.autoPunchMul = if (frame.isAutoLook) 1.0 + 0.12 * (1.0 - vocGate) else 1.0
+
+        // 100%-series Center Plane vocal shaping
+        var midOut = midVoiceChest.process(mid)
+        midOut = midVoiceWarmth.process(midOut)
+        midOut = midV66Clarity.process(midOut)
+        midOut = midVoicePresence.process(midOut)
+        midOut = midBreathAir.process(midOut)
+        if (frame.look.harshCutDb != 0.0) {
+            midOut = midEmoHarshGuard.process(midOut)
+        }
+        frame.midOut = midOut * frame.midGainSm
+    }
+
+    /** Control-rate (/64) dynamic gating for 175 Hz chest & 330 Hz warmth so bass never bloats non-vocal Mid. */
+    fun updateControlRate(frame: DspFrame) {
+        val chestVoicePortion = if (frame.isNextOrCustom) {
+            frame.voiceChestSpanDb * (0.35 + 0.65 * frame.vocGateSmooth)
+        } else {
+            frame.voiceChestSpanDb
+        }
+        val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * 6.0 * frame.vocGateSmooth)
+            .coerceIn(-3.0, 7.8)
+        val warmthDb = (frame.look.warmthExtraDb + frame.vBassDelta * 4.8 * frame.vocGateSmooth)
+            .coerceIn(-2.5, 6.2)
+        if (lastAppliedChestBoostDb.isNaN() || abs(chestDb - lastAppliedChestBoostDb) > 0.05) {
+            midVoiceChest.setPeaking(sampleRateHz, 175.0, 1.05, chestDb)
+            lastAppliedChestBoostDb = chestDb
+        }
+        if (lastAppliedWarmthBoostDb.isNaN() || abs(warmthDb - lastAppliedWarmthBoostDb) > 0.05) {
+            midVoiceWarmth.setPeaking(sampleRateHz, 330.0, 1.05, warmthDb)
+            lastAppliedWarmthBoostDb = warmthDb
+        }
+    }
+}
