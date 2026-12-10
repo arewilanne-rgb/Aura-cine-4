@@ -73,8 +73,6 @@ class SpatialAndHrirTest {
             hrtfIdx = 1
             hrtfXfGainSm = 0.22
             hrtfConchaMixSm = 0.17
-            hrtfIldMid = 0.35
-            hrtfTap = spatial.xfTap1
             roomMixSm = 0.0
             rearMixSm = 0.0
             domeMixSm = 0.0

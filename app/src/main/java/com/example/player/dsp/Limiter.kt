@@ -1,5 +1,6 @@
 package com.example.player.dsp
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.log10
@@ -55,7 +56,9 @@ class Limiter : DspStage {
     private var crestGuardSm = 1.0
     private var bbShareSm = 1.0
 
-    // DC blocker & 3 ms predictive lookahead 4x True-Peak limiter
+    // DC blocker (exact 5.3 Hz cutoff across all sample rates: exp(-2*PI*5.3/fs)) & 3 ms predictive lookahead 4x True-Peak limiter
+    var dcPole: Double = exp(-2.0 * PI * 5.3 / 48000.0)
+        private set
     private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
     private var dcPrevInR = 0.0; private var dcPrevOutR = 0.0
     private var finLimGain = 1.0
@@ -123,6 +126,7 @@ class Limiter : DspStage {
         pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
         val ctrlRateHz = sampleRateHz / 64.0
         maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
+        dcPole = exp(-2.0 * PI * 5.3 / sampleRateHz)
 
         // Configure 3.0 ms predictive lookahead ring buffer (144 samples @ 48 kHz)
         val laLen = (sampleRateHz * 0.003).toInt().coerceIn(8, 512)
@@ -321,10 +325,10 @@ class Limiter : DspStage {
             outR *= frame.abGainLinSm
         }
 
-        // True 5.3 Hz DC blocker (0.9993 @ 48 kHz -> zero DC without shaving sub/impact transient peaks)
-        var dcL = outL - dcPrevInL + 0.9993 * dcPrevOutL
+        // Sample-rate-invariant 5.3 Hz DC blocker (exp(-2*PI*5.3/fs) -> 0.999306 @ 48 kHz, 0.999653 @ 96 kHz)
+        var dcL = outL - dcPrevInL + dcPole * dcPrevOutL
         dcPrevInL = outL; dcPrevOutL = dcL
-        var dcR = outR - dcPrevInR + 0.9993 * dcPrevOutR
+        var dcR = outR - dcPrevInR + dcPole * dcPrevOutR
         dcPrevInR = outR; dcPrevOutR = dcR
 
         if (frame.isNextOrCustom) {
@@ -438,8 +442,8 @@ class Limiter : DspStage {
     fun consumeWindowMetrics(outMetrics: FloatArray) {
         // [0]=truePeakDb, [1]=inCrestDb, [2]=outCrestDb, [3]=correlation, [4]=stereoWidth
         outMetrics[0] = if (tpMax > 1e-6) (20.0 * log10(tpMax)).toFloat() else -96f
-        outMetrics[1] = (20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 16.0))).toFloat()
-        outMetrics[2] = (20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 16.0))).toFloat()
+        outMetrics[1] = (20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 24.0))).toFloat()
+        outMetrics[2] = (20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 24.0))).toFloat()
         outMetrics[3] = (corrLR / sqrt(corrLL * corrRR + 1e-18)).coerceIn(-1.0, 1.0).toFloat()
         outMetrics[4] = sqrt(corrSide / (corrMid + corrSide + 1e-18)).coerceIn(0.0, 1.0).toFloat()
         tpMax *= 0.5

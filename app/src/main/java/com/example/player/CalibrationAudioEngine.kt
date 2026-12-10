@@ -1,8 +1,12 @@
 package com.example.player
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import com.example.player.dsp.StereoBiquad
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +27,9 @@ import kotlin.math.tanh
  * Real-time synthesized stereo test audio generator for the 10–15 s XTC & HRTF Calibration Assistant.
  * Usable anytime in Studio Aura Ciné even when no video is playing.
  */
-class CalibrationAudioEngine {
+class CalibrationAudioEngine(
+    private val context: Context? = null,
+) {
 
     enum class Mode {
         XTC_SPEAKERS,
@@ -33,11 +39,16 @@ class CalibrationAudioEngine {
     private val sampleRate = 48_000
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playJob: Job? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
-    @Volatile private var activeMode: Mode = Mode.XTC_SPEAKERS
-    @Volatile private var distMeters: Float = 0.55f
-    @Volatile private var spkHalfMeters: Float = 0.159f
-    @Volatile private var hrtfProfile: Int = 0
+    @Volatile var activeMode: Mode = Mode.XTC_SPEAKERS
+        private set
+    @Volatile var distMeters: Float = 0.55f
+        private set
+    @Volatile var spkHalfMeters: Float = 0.159f
+        private set
+    @Volatile var hrtfProfile: Int = 0
+        private set
     @Volatile private var stopRequested: Boolean = false
     @Volatile var isPlaying: Boolean = false
         private set
@@ -54,6 +65,41 @@ class CalibrationAudioEngine {
         this.hrtfProfile = hrtfProfile.coerceIn(0, 2)
     }
 
+    private fun requestAudioFocus() {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { change ->
+                        if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                        ) {
+                            stop()
+                        }
+                    }
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            }
+        }
+    }
+
     fun start(
         mode: Mode,
         distMeters: Float,
@@ -64,6 +110,7 @@ class CalibrationAudioEngine {
         if (playJob?.isActive == true) return
         stopRequested = false
         isPlaying = true
+        requestAudioFocus()
 
         playJob = scope.launch {
             var track: AudioTrack? = null
@@ -98,6 +145,7 @@ class CalibrationAudioEngine {
                 // Safe no-op if audio hardware is unavailable
             } finally {
                 isPlaying = false
+                abandonAudioFocus()
                 try {
                     track?.pause()
                     track?.flush()
@@ -114,6 +162,7 @@ class CalibrationAudioEngine {
         playJob?.cancel()
         playJob = null
         isPlaying = false
+        abandonAudioFocus()
     }
 
     fun release() {

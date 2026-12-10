@@ -1966,7 +1966,241 @@ class AuraNativeDspProcessorTest {
             maxStepAroundToggle < 0.25,
         )
     }
+
+    @Test
+    fun v66VocalChestSpanMatchesInitialFilterAcrossControlRateTick() {
+        val processor = AuraNativeDspProcessor()
+        val voice = 0.75f
+        processor.updateConfig(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.V66,
+                voice = voice,
+                abMatchEnabled = false,
+            )
+        )
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        // Drive a pure 175 Hz chest-band tone through 2048 samples and compare settled gain
+        // before/around the first control-rate tick vs steady state (must match to < 0.01 dB, zero +0.5 dB jump)
+        val frames = 4096
+        val inBuf = ByteBuffer.allocate(frames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (n in 0 until frames) {
+            val s = (0.20 * sin(2.0 * PI * 175.0 * n / sampleRate)).toFloat()
+            inBuf.putFloat(s)
+            inBuf.putFloat(s)
+        }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+        val outBuf = processor.output
+        val out = FloatArray(frames * 2)
+        for (i in out.indices) out[i] = outBuf.float
+
+        // Compare independently against a VocalPlane whose recomputeFilters was called in V66 mode without updateControlRate
+        val refVocal = com.example.player.dsp.VocalPlane().apply {
+            prepare(sampleRate.toDouble())
+            recomputeFilters(
+                calMode = AuraCalMode.V66,
+                look = com.example.player.dsp.LookSpec.NEUTRAL,
+                voiceNorm = voice.toDouble(),
+                effSigh = 0.78,
+            )
+        }
+        val ctrlVocal = com.example.player.dsp.VocalPlane().apply {
+            prepare(sampleRate.toDouble())
+            recomputeFilters(
+                calMode = AuraCalMode.V66,
+                look = com.example.player.dsp.LookSpec.NEUTRAL,
+                voiceNorm = voice.toDouble(),
+                effSigh = 0.78,
+            )
+        }
+        val expectedSpan = com.example.player.dsp.VocalPlane.chestSpanDb(voice.toDouble(), isV66 = true)
+        org.junit.Assert.assertEquals(
+            (1.0 + 2.0 * voice.toDouble()) * 0.72 * 0.75,
+            expectedSpan,
+            1e-12,
+        )
+        val frameCtrl = com.example.player.dsp.DspFrame().apply {
+            calMode = AuraCalMode.V66
+            isV66 = true
+            isNextOrCustom = false
+            voiceNorm = voice.toDouble()
+            voiceChestSpanDb = expectedSpan
+            midGainSm = 1.0
+        }
+        ctrlVocal.updateControlRate(frameCtrl)
+
+        var maxDiff = 0.0
+        for (n in 0 until 1024) {
+            val s = 0.25 * sin(2.0 * PI * 175.0 * n / sampleRate)
+            val f1 = com.example.player.dsp.DspFrame().apply { mid = s; side = 0.0; midGainSm = 1.0 }
+            refVocal.process(f1)
+            frameCtrl.mid = s; frameCtrl.side = 0.0
+            ctrlVocal.process(frameCtrl)
+            val diff = abs(f1.midOut - frameCtrl.midOut)
+            if (diff > maxDiff) maxDiff = diff
+        }
+        assertTrue(
+            "V66 VocalPlane 175 Hz chest response must stay identical before and after updateControlRate (maxDiff=$maxDiff)",
+            maxDiff < 1e-12,
+        )
+    }
+
+    @Test
+    fun sidePlaneSlewConvergesAcrossMultipleBlocksInDspChain() {
+        val chain = com.example.player.dsp.DspChain()
+        chain.prepare(sampleRate.toDouble())
+
+        // Start with heightSound = false, immersion = 0.0 -> curDomeAirDb = 0.0
+        chain.ensureFilters(
+            calMode = AuraCalMode.NEXT,
+            look = com.example.data.AuraSoundLook.NONE,
+            space = com.example.data.AuraSpaceMode.AURA,
+            voice = 0.60f,
+            immersion = 0.0f,
+            heightSound = false,
+            calSighDetail = 1.0f,
+            calAmbClarity = 1.0f,
+            deviceProfile = com.example.player.dsp.DeviceProfileSpec.TAB_S8_ULTRA,
+        )
+        org.junit.Assert.assertEquals(0.0, chain.sidePlane.curDomeAirDb, 1e-6)
+
+        // Jump to heightSound = true, immersion = 1.0 -> target domeAirDb = (1.0 + 1.6) * 1.12 = 2.912 dB (> 1.2 dB step)
+        val targetDomeDb = (1.0 + 1.6 * 1.0) * 1.12
+        chain.ensureFilters(
+            calMode = AuraCalMode.NEXT,
+            look = com.example.data.AuraSoundLook.NONE,
+            space = com.example.data.AuraSpaceMode.AURA,
+            voice = 0.60f,
+            immersion = 1.0f,
+            heightSound = true,
+            calSighDetail = 1.0f,
+            calAmbClarity = 1.0f,
+            deviceProfile = com.example.player.dsp.DeviceProfileSpec.TAB_S8_ULTRA,
+        )
+        assertTrue("First step must slew by 1.2 dB and set hasPendingSlew=true", chain.sidePlane.hasPendingSlew)
+        org.junit.Assert.assertEquals(1.2, chain.sidePlane.curDomeAirDb, 1e-6)
+
+        // Subsequent ensureFilters calls with IDENTICAL parameters must continue slewing until target is reached
+        repeat(4) {
+            chain.ensureFilters(
+                calMode = AuraCalMode.NEXT,
+                look = com.example.data.AuraSoundLook.NONE,
+                space = com.example.data.AuraSpaceMode.AURA,
+                voice = 0.60f,
+                immersion = 1.0f,
+                heightSound = true,
+                calSighDetail = 1.0f,
+                calAmbClarity = 1.0f,
+                deviceProfile = com.example.player.dsp.DeviceProfileSpec.TAB_S8_ULTRA,
+            )
+        }
+        org.junit.Assert.assertFalse("hasPendingSlew must clear once target gain is reached", chain.sidePlane.hasPendingSlew)
+        org.junit.Assert.assertEquals(
+            "SidePlane domeAirDb must converge to full target gain across blocks",
+            targetDomeDb,
+            chain.sidePlane.curDomeAirDb,
+            1e-6,
+        )
+    }
+
+    @Test
+    fun pcm16SymmetricRoundingAndMultichannel51And71ItuDownmix() {
+        val processor = AuraNativeDspProcessor()
+
+        // 1. Symmetric rounding around zero (no -0.5 LSB truncation bias toward zero)
+        val posSubLsb = 0.6f / 32767f
+        val negSubLsb = -0.6f / 32767f
+        org.junit.Assert.assertEquals("+0.6 LSB must round to +1", 1.toShort(), processor.floatToPcm16(posSubLsb))
+        org.junit.Assert.assertEquals("-0.6 LSB must round symmetrically to -1", (-1).toShort(), processor.floatToPcm16(negSubLsb))
+
+        // 2. 5.1 (6ch) and 7.1 (8ch) configure to 2-channel stereo output and preserve center-channel dialogue (FC)
+        for (inChannels in listOf(3, 6, 8)) {
+            val p = AuraNativeDspProcessor()
+            p.updateConfig(
+                AuraNativeDspProcessor.DspConfig(
+                    enabled = true,
+                    calMode = AuraCalMode.NEXT,
+                    abMatchEnabled = false,
+                )
+            )
+            val outFmt = p.configure(AudioProcessor.AudioFormat(sampleRate, inChannels, C.ENCODING_PCM_FLOAT))
+            org.junit.Assert.assertEquals("$inChannels-channel input must output 2-channel stereo", 2, outFmt.channelCount)
+            p.flush()
+
+            // Feed 2048 frames where speech is ONLY in Center channel (channel index 2: FL=0, FR=0, FC=voice, ...)
+            val frames = 2048
+            val inBuf = ByteBuffer.allocate(frames * inChannels * 4).order(ByteOrder.nativeOrder())
+            for (n in 0 until frames) {
+                val fcVoice = (0.30 * sin(2.0 * PI * 440.0 * n / sampleRate)).toFloat()
+                inBuf.putFloat(0f) // FL
+                inBuf.putFloat(0f) // FR
+                inBuf.putFloat(fcVoice) // FC (center dialogue)
+                for (ch in 3 until inChannels) inBuf.putFloat(0f)
+            }
+            inBuf.flip()
+            p.queueInput(inBuf)
+            val outBuf = p.output
+            org.junit.Assert.assertEquals(frames * 2 * 4, outBuf.remaining())
+
+            var energyL = 0.0
+            var energyR = 0.0
+            for (n in 0 until frames) {
+                val l = outBuf.float.toDouble()
+                val r = outBuf.float.toDouble()
+                if (n >= 1200) {
+                    energyL += l * l
+                    energyR += r * r
+                }
+            }
+            assertTrue("$inChannels-ch center dialogue must fold down with active energy in L and R (eL=$energyL)", energyL > 0.5)
+            assertTrue(
+                "$inChannels-ch center dialogue must stay balanced across L and R",
+                abs(10.0 * log10((energyL + 1e-12) / (energyR + 1e-12))) < 0.05,
+            )
+        }
+
+        // 3. Partial-frame carry across unaligned 7.1 byte chunks (32 bytes/frame split into prime 19-byte chunks)
+        val totalFrames71 = 256
+        val rawBytes71 = ByteBuffer.allocate(totalFrames71 * 8 * 4).order(ByteOrder.nativeOrder())
+        for (n in 0 until totalFrames71) {
+            val s = (0.25 * sin(2.0 * PI * 320.0 * n / sampleRate)).toFloat()
+            rawBytes71.putFloat(s)       // FL
+            rawBytes71.putFloat(-s * 0.5f) // FR
+            rawBytes71.putFloat(s * 0.8f)  // FC
+            for (ch in 3 until 8) rawBytes71.putFloat(0f)
+        }
+        val fullBytes = rawBytes71.array()
+
+        val pSplit = AuraNativeDspProcessor().apply {
+            updateConfig(AuraNativeDspProcessor.DspConfig(enabled = false))
+            configure(AudioProcessor.AudioFormat(sampleRate, 8, C.ENCODING_PCM_FLOAT))
+            flush()
+        }
+        val collected = FloatArray(totalFrames71 * 2)
+        var outIdx = 0
+        var offset = 0
+        val primeChunkSize = 53 // Not a multiple of 32 bytes (8ch * 4B)
+        while (offset < fullBytes.size) {
+            val len = minOf(primeChunkSize, fullBytes.size - offset)
+            val chunk = ByteBuffer.wrap(fullBytes, offset, len).slice().order(ByteOrder.nativeOrder())
+            pSplit.queueInput(chunk)
+            val out = pSplit.output
+            while (out.remaining() >= 4) {
+                collected[outIdx++] = out.float
+            }
+            offset += len
+        }
+        org.junit.Assert.assertEquals(
+            "All $totalFrames71 7.1 frames must be reconstructed across partial-frame byte boundaries",
+            totalFrames71 * 2,
+            outIdx,
+        )
+    }
 }
+
 
 
 

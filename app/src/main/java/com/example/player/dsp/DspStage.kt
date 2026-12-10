@@ -292,8 +292,6 @@ class DspFrame {
     var abMatchLocked: Boolean = false
     var hrtfActive: Boolean = false
     var hrtfIdx: Int = 0
-    var hrtfTap: Int = 12
-    var hrtfIldMid: Double = 0.26
     var look: LookSpec = LookSpec.NEUTRAL
     var deviceProfile: DeviceProfileSpec = DeviceProfileSpec.TAB_S8_ULTRA
 

@@ -80,7 +80,7 @@ class DspChain {
         limiter.configureDeviceProfile(deviceProfile)
 
         val isStereoSpace = (space == AuraSpaceMode.STEREO)
-        val needsRecompute = !filterKeyInitialized ||
+        val keyChanged = !filterKeyInitialized ||
             calMode != lastFilterCalMode ||
             look != lastFilterLook ||
             voice != lastFilterVoice ||
@@ -90,7 +90,7 @@ class DspChain {
             (calMode == AuraCalMode.CUSTOM &&
                 (calSighDetail != lastFilterSighDetail || calAmbClarity != lastFilterAmbClarity))
 
-        if (!needsRecompute) return
+        if (!keyChanged && !sidePlane.hasPendingSlew) return
 
         val lookSpec = LookSpec.forLook(look)
         val effSigh = when (calMode) {
@@ -104,12 +104,14 @@ class DspChain {
             AuraCalMode.CUSTOM -> calAmbClarity.toDouble().coerceIn(0.50, 1.80)
         }
 
-        vocalPlane.recomputeFilters(
-            calMode = calMode,
-            look = lookSpec,
-            voiceNorm = voice.toDouble().coerceIn(0.0, 1.0),
-            effSigh = effSigh,
-        )
+        if (keyChanged) {
+            vocalPlane.recomputeFilters(
+                calMode = calMode,
+                look = lookSpec,
+                voiceNorm = voice.toDouble().coerceIn(0.0, 1.0),
+                effSigh = effSigh,
+            )
+        }
         sidePlane.recomputeFilters(
             calMode = calMode,
             space = space,

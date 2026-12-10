@@ -35,6 +35,7 @@ class CpuBudgetGuard {
 
     fun prepare(sampleRateHz: Double) {
         fadeAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.025))
+        reset()
     }
 
     fun reset() {

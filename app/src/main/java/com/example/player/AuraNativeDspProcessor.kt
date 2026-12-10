@@ -16,6 +16,7 @@ import com.example.player.dsp.DspChain
 import com.example.player.dsp.LookSpec
 import com.example.player.dsp.TelemetryCsvLogger
 import com.example.player.dsp.TelemetrySnapshot
+import com.example.player.dsp.VocalPlane
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -24,6 +25,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Real-time native Jetpack Media3 [BaseAudioProcessor] powering the offline Cinema Player.
@@ -162,6 +164,10 @@ class AuraNativeDspProcessor(
     private var sampleRateHz: Double = 48000.0
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
+    // Partial-frame byte carry across queueInput calls (max frame size: 8 channels * 4 bytes = 32 bytes)
+    private val carryBytes = ByteArray(32)
+    private var carryLen = 0
+    private val frameScratchBuf: ByteBuffer = ByteBuffer.wrap(carryBytes).order(ByteOrder.nativeOrder())
 
     // Telemetry throttle (~1 Hz)
     private var telemetryCounter = 0
@@ -206,12 +212,14 @@ class AuraNativeDspProcessor(
         ) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
-        if (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2) {
+        val inCh = inputAudioFormat.channelCount
+        if (inCh !in 1..8) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         sampleRateHz = inputAudioFormat.sampleRate.toDouble().coerceIn(8000.0, 192000.0)
-        channelCount = inputAudioFormat.channelCount
+        channelCount = inCh
         encoding = inputAudioFormat.encoding
+        carryLen = 0
 
         telemetryIntervalFrames = sampleRateHz.toInt().coerceAtLeast(8000)
         chain.prepare(sampleRateHz)
@@ -241,13 +249,19 @@ class AuraNativeDspProcessor(
             calAmbClarity = cfg.calAmbClarity,
             deviceProfile = devProfile,
         )
-        return inputAudioFormat
+        val outCh = if (channelCount >= 2) 2 else 1
+        return if (outCh == inputAudioFormat.channelCount) {
+            inputAudioFormat
+        } else {
+            AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, outCh, inputAudioFormat.encoding)
+        }
     }
 
     override fun onFlush() {
         chain.reset()
         cpuGuard.reset()
         telemetryCounter = 0
+        carryLen = 0
         flushFadeFrames = (sampleRateHz * 0.010).toInt().coerceAtLeast(64)
         flushFadePos = 0
         bypassPassthroughActive = false
@@ -259,6 +273,7 @@ class AuraNativeDspProcessor(
         cpuGuard.reset()
         chain.invalidateFilterCache()
         telemetryCounter = 0
+        carryLen = 0
         paramsInitialized = false
         bypassPassthroughActive = false
         wetWarmupFrames = 0
@@ -292,14 +307,18 @@ class AuraNativeDspProcessor(
             deviceProfile = devProfile,
         )
 
-        val outBuf = replaceOutputBuffer(remaining)
-        outBuf.order(ByteOrder.nativeOrder())
+        val bytesPerSample = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
+        val inCh = channelCount
+        val outCh = if (inCh >= 2) 2 else 1
+        val frameSize = bytesPerSample * inCh
 
-        if (!cfg.enabled) {
+        // Fast bit-identical passthrough for 1ch/2ch when disabled and no partial carry is pending
+        if (!cfg.enabled && inCh == outCh && carryLen == 0) {
             if (!paramsInitialized) {
                 wetSmooth = 0.0
                 paramsInitialized = true
                 bypassPassthroughActive = true
+                val outBuf = replaceOutputBuffer(remaining).order(ByteOrder.nativeOrder())
                 outBuf.put(inputBuffer)
                 outBuf.flip()
                 return
@@ -307,22 +326,27 @@ class AuraNativeDspProcessor(
             if (wetSmooth <= 1e-4) {
                 wetSmooth = 0.0
                 bypassPassthroughActive = true
+                val outBuf = replaceOutputBuffer(remaining).order(ByteOrder.nativeOrder())
                 outBuf.put(inputBuffer)
                 outBuf.flip()
                 return
             }
-        } else if (bypassPassthroughActive) {
+        } else if (cfg.enabled && bypassPassthroughActive) {
             bypassPassthroughActive = false
             chain.reset()
             wetSmooth = 0.0
             wetWarmupFrames = chain.stft.vfN + chain.stft.vfH + chain.limiter.lookaheadSamples
         }
 
-        val bytesPerSample = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
-        val frameSize = bytesPerSample * channelCount
-        val frameCount = remaining / frameSize
+        val totalBytes = carryLen + remaining
+        val frameCount = totalBytes / frameSize
+        val outByteCount = frameCount * bytesPerSample * outCh
+        val outBuf = replaceOutputBuffer(outByteCount)
+        outBuf.order(ByteOrder.nativeOrder())
+
         if (frameCount <= 0) {
-            outBuf.put(inputBuffer)
+            inputBuffer.get(carryBytes, carryLen, remaining)
+            carryLen += remaining
             outBuf.flip()
             return
         }
@@ -449,16 +473,6 @@ class AuraNativeDspProcessor(
             else -> 0
         }
         val hrtfActive = isNextOrCustom && isExternalEffective && cfg.space != AuraSpaceMode.STEREO
-        val hrtfTap = when (hrtfIdx) {
-            1 -> chain.spatial.xfTap1
-            2 -> chain.spatial.xfTap2
-            else -> chain.spatial.xfTap0
-        }
-        val hrtfIldMid = when (hrtfIdx) {
-            1 -> 0.35
-            2 -> 0.42
-            else -> 0.26
-        }
         val hrtfConchaMix = if (hrtfActive) {
             val baseC = when (hrtfIdx) {
                 2 -> 0.22
@@ -499,12 +513,10 @@ class AuraNativeDspProcessor(
         f.abMatchLocked = cfg.abMatchLocked
         f.hrtfActive = hrtfActive
         f.hrtfIdx = hrtfIdx
-        f.hrtfTap = hrtfTap
-        f.hrtfIldMid = hrtfIldMid
         f.look = lk
         f.deviceProfile = devProfile
         f.voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
-        f.voiceChestSpanDb = (1.0 + 2.0 * f.voiceNorm) * (if (isV66) 0.75 else 1.0)
+        f.voiceChestSpanDb = VocalPlane.chestSpanDb(f.voiceNorm, isV66)
         f.vBassDelta = if (isNextOrCustom) cfg.calVoiceBody.toDouble().coerceIn(0.50, 1.80) - 1.0 else 0.0
         f.xtcTapF = xtcTapF
         f.xtcTapFL = xtcTapFL
@@ -542,7 +554,7 @@ class AuraNativeDspProcessor(
         }
 
         val isFloat = encoding == C.ENCODING_PCM_FLOAT
-        val isStereo = channelCount == 2
+        val isStereoOut = outCh == 2
         val reducedCpuTier = cpuGuard.qualityTier >= 1
 
         for (i in 0 until frameCount) {
@@ -599,14 +611,96 @@ class AuraNativeDspProcessor(
             f.xtcCpuFade = cpuGuard.xtcFade
             f.qualityTier = cpuGuard.qualityTier
 
+            val frameBuf: ByteBuffer
+            if (carryLen > 0) {
+                val needed = frameSize - carryLen
+                inputBuffer.get(carryBytes, carryLen, needed)
+                carryLen = 0
+                frameScratchBuf.clear()
+                frameBuf = frameScratchBuf
+            } else {
+                frameBuf = inputBuffer
+            }
+
             val rawL: Double
             val rawR: Double
-            if (isFloat) {
-                rawL = inputBuffer.float.toDouble()
-                rawR = if (isStereo) inputBuffer.float.toDouble() else rawL
-            } else {
-                rawL = inputBuffer.short.toDouble() / 32768.0
-                rawR = if (isStereo) inputBuffer.short.toDouble() / 32768.0 else rawL
+            when (inCh) {
+                1 -> {
+                    rawL = readSample(frameBuf, isFloat)
+                    rawR = rawL
+                }
+                2 -> {
+                    rawL = readSample(frameBuf, isFloat)
+                    rawR = readSample(frameBuf, isFloat)
+                }
+                3 -> {
+                    // 3.0 (FL, FR, FC)
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val fc = readSample(frameBuf, isFloat)
+                    val c = 0.70710678 * fc
+                    rawL = (fl + c) * 0.70710678
+                    rawR = (fr + c) * 0.70710678
+                }
+                4 -> {
+                    // 4.0 Quad (FL, FR, BL, BR)
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val bl = readSample(frameBuf, isFloat)
+                    val br = readSample(frameBuf, isFloat)
+                    rawL = (fl + 0.70710678 * bl) * 0.70710678
+                    rawR = (fr + 0.70710678 * br) * 0.70710678
+                }
+                5 -> {
+                    // 5.0 (FL, FR, FC, BL, BR)
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val fc = readSample(frameBuf, isFloat)
+                    val bl = readSample(frameBuf, isFloat)
+                    val br = readSample(frameBuf, isFloat)
+                    val c = 0.70710678 * fc
+                    rawL = (fl + c + 0.70710678 * bl) * 0.62
+                    rawR = (fr + c + 0.70710678 * br) * 0.62
+                }
+                6 -> {
+                    // ITU-R BS.775 5.1 (FL, FR, FC, LFE, BL/SL, BR/SR) -> Stereo with center vocal & LFE preservation
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val fc = readSample(frameBuf, isFloat)
+                    val lfe = readSample(frameBuf, isFloat)
+                    val sl = readSample(frameBuf, isFloat)
+                    val sr = readSample(frameBuf, isFloat)
+                    val cMix = 0.70710678 * fc + 0.50 * lfe
+                    rawL = (fl + cMix + 0.70710678 * sl) * 0.58
+                    rawR = (fr + cMix + 0.70710678 * sr) * 0.58
+                }
+                7 -> {
+                    // 6.1 (FL, FR, FC, LFE, BC, SL, SR)
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val fc = readSample(frameBuf, isFloat)
+                    val lfe = readSample(frameBuf, isFloat)
+                    val bc = readSample(frameBuf, isFloat)
+                    val sl = readSample(frameBuf, isFloat)
+                    val sr = readSample(frameBuf, isFloat)
+                    val cMix = 0.70710678 * fc + 0.50 * lfe + 0.50 * bc
+                    rawL = (fl + cMix + 0.70710678 * sl) * 0.55
+                    rawR = (fr + cMix + 0.70710678 * sr) * 0.55
+                }
+                else -> {
+                    // ITU-R BS.775 7.1 (FL, FR, FC, LFE, BL, BR, SL, SR) -> Stereo
+                    val fl = readSample(frameBuf, isFloat)
+                    val fr = readSample(frameBuf, isFloat)
+                    val fc = readSample(frameBuf, isFloat)
+                    val lfe = readSample(frameBuf, isFloat)
+                    val bl = readSample(frameBuf, isFloat)
+                    val br = readSample(frameBuf, isFloat)
+                    val sl = readSample(frameBuf, isFloat)
+                    val sr = readSample(frameBuf, isFloat)
+                    val cMix = 0.70710678 * fc + 0.50 * lfe
+                    rawL = (fl + cMix + 0.58 * (sl + bl)) * 0.52
+                    rawR = (fr + cMix + 0.58 * (sr + br)) * 0.52
+                }
             }
 
             chain.processSample(
@@ -654,10 +748,10 @@ class AuraNativeDspProcessor(
 
             if (isFloat) {
                 outBuf.putFloat(finL)
-                if (isStereo) outBuf.putFloat(finR)
+                if (isStereoOut) outBuf.putFloat(finR)
             } else {
                 outBuf.putShort(floatToPcm16(finL))
-                if (isStereo) outBuf.putShort(floatToPcm16(finR))
+                if (isStereoOut) outBuf.putShort(floatToPcm16(finR))
             }
 
             telemetryCounter++
@@ -668,7 +762,9 @@ class AuraNativeDspProcessor(
         }
 
         if (inputBuffer.hasRemaining()) {
-            outBuf.put(inputBuffer)
+            val rem = inputBuffer.remaining()
+            inputBuffer.get(carryBytes, 0, rem)
+            carryLen = rem
         }
         outBuf.flip()
 
@@ -772,9 +868,12 @@ class AuraNativeDspProcessor(
         }
     }
 
-    private fun floatToPcm16(x: Float): Short {
+    private fun readSample(buf: ByteBuffer, isFloat: Boolean): Double =
+        if (isFloat) buf.float.toDouble() else buf.short.toDouble() / 32768.0
+
+    internal fun floatToPcm16(x: Float): Short {
         val clamped = x.coerceIn(-1f, 1f)
-        val scaled = (clamped * 32767f).toInt().coerceIn(-32768, 32767)
+        val scaled = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767)
         return scaled.toShort()
     }
 }

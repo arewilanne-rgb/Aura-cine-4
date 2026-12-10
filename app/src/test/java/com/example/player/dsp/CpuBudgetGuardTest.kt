@@ -220,4 +220,23 @@ class CpuBudgetGuardTest {
             transitionMaxStep <= baselineMaxStep * 1.15 + 0.005,
         )
     }
+
+    @Test
+    fun prepareResetsDegradedTierAndFadeWeightsToCleanInitialState() {
+        val guard = CpuBudgetGuard()
+        guard.prepare(sampleRate)
+        guard.setSimulatedCpuLoadRatio(0.92)
+        repeat(12) { guard.onBlockCompleted(0L, 512, sampleRate) }
+        repeat(12000) { guard.stepSample() }
+        assertEquals("Must reach degraded Tier 3 before prepare()", 3, guard.qualityTier)
+        assertEquals("fdnFade must be muted at Tier 3", 0.0, guard.fdnFade, 0.0)
+        assertEquals("xtcFade must be muted at Tier 3", 0.0, guard.xtcFade, 0.0)
+
+        // Format change triggers prepare(newSampleRate) without an explicit reset() call
+        guard.prepare(96000.0)
+        assertEquals("prepare() must reset qualityTier back to Tier 0", 0, guard.qualityTier)
+        assertEquals("prepare() must restore fdnFade to 1.0", 1.0, guard.fdnFade, 0.0)
+        assertEquals("prepare() must restore xtcFade to 1.0", 1.0, guard.xtcFade, 0.0)
+        assertEquals("prepare() must reset cpuLoadRatio to 0.0", 0.0, guard.cpuLoadRatio, 0.0)
+    }
 }

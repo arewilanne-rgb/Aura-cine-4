@@ -352,4 +352,46 @@ class LimiterTest {
         }
         assertTrue("Burst output must stay strictly below 0.92 peak (got $peakOut)", peakOut < 0.92f)
     }
+
+    @Test
+    fun dcBlockerPoleAdaptsToSampleRateAndPreserves96kHzSubTransients() {
+        val lim48 = Limiter().apply { prepare(48000.0) }
+        val lim96 = Limiter().apply { prepare(96000.0) }
+
+        val expected48 = exp(-2.0 * PI * 5.3 / 48000.0)
+        val expected96 = exp(-2.0 * PI * 5.3 / 96000.0)
+        assertEquals("48 kHz DC pole must equal exp(-2*PI*5.3/48000)", expected48, lim48.dcPole, 1e-9)
+        assertEquals("96 kHz DC pole must equal exp(-2*PI*5.3/96000)", expected96, lim96.dcPole, 1e-9)
+
+        // Verify that a 30 Hz sub-bass tone at 96 kHz experiences the exact same (< 0.05 dB diff) transfer as at 48 kHz
+        fun measure30HzRetention(fs: Double, limiter: Limiter): Double {
+            val f = makeBaseFrame().apply {
+                sampleRateHz = fs
+                isNextOrCustom = false
+            }
+            val frames = (fs * 0.5).toInt()
+            val start = (fs * 0.2).toInt()
+            var inSq = 0.0
+            var outSq = 0.0
+            for (n in 0 until frames) {
+                val s = 0.40 * sin(2.0 * PI * 30.0 * n / fs)
+                f.midOut = s / 0.85
+                f.sideBase = 0.0
+                f.refAlignedL = s; f.refAlignedR = s
+                limiter.process(f)
+                if (n >= start) {
+                    inSq += s * s
+                    outSq += f.outL.toDouble() * f.outL.toDouble()
+                }
+            }
+            return 10.0 * log10(outSq / inSq)
+        }
+
+        val gain48Db = measure30HzRetention(48000.0, lim48)
+        val gain96Db = measure30HzRetention(96000.0, lim96)
+        assertTrue(
+            "96 kHz and 48 kHz DC blocker must have identical 30 Hz sub retention (48k=$gain48Db dB, 96k=$gain96Db dB)",
+            abs(gain48Db - gain96Db) < 0.03,
+        )
+    }
 }

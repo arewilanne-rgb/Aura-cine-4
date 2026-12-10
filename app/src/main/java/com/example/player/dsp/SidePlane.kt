@@ -2,6 +2,7 @@ package com.example.player.dsp
 
 import com.example.data.AuraCalMode
 import com.example.data.AuraSpaceMode
+import kotlin.math.abs
 
 /**
  * Side & Ambience Plane stage:
@@ -22,8 +23,12 @@ class SidePlane : DspStage {
 
     private var sampleRateHz = 48000.0
     private var configuredProfile: DeviceProfileSpec? = null
-    private var curSideClarityDb = Double.NaN
-    private var curDomeAirDb = Double.NaN
+    var curSideClarityDb = Double.NaN
+        private set
+    var curDomeAirDb = Double.NaN
+        private set
+    var hasPendingSlew: Boolean = false
+        private set
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
@@ -48,6 +53,7 @@ class SidePlane : DspStage {
         sideVoiceBandLp.resetState()
         curSideClarityDb = Double.NaN
         curDomeAirDb = Double.NaN
+        hasPendingSlew = false
     }
 
     fun configureDeviceProfile(profile: DeviceProfileSpec) {
@@ -85,6 +91,7 @@ class SidePlane : DspStage {
         }
         curSideClarityDb = sideClarityDb
         curDomeAirDb = domeAirDb
+        hasPendingSlew = abs(sideClarityDb - tgtClarityDb) > 1e-4 || abs(domeAirDb - tgtDomeAirDb) > 1e-4
         sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
         sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
     }

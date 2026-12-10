@@ -70,9 +70,8 @@ class VocalPlane : DspStage {
         val fs = sampleRateHz
         val isV66 = calMode == AuraCalMode.V66
         val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
-        val baseVoiceBody = if (isV66) 0.72 else 1.00
 
-        val voiceChestSpanDb = (1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0)
+        val voiceChestSpanDb = chestSpanDb(voiceNorm, isV66)
         val baseChestGainDb = ((if (isNextOrCustom) 0.35 else 1.0) * voiceChestSpanDb + look.chestExtraDb)
             .coerceIn(-2.0, 6.4)
         val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.2) else 0.0
@@ -89,6 +88,14 @@ class VocalPlane : DspStage {
         midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
         midBreathAir.setHighShelf(fs, look.airFreqHz, breathGainDb)
         midEmoHarshGuard.setPeaking(fs, 3350.0, 1.55, look.harshCutDb)
+    }
+
+    companion object {
+        /** Single source of truth for the 175 Hz vocal chest span (shared by static filter init and /64 control rate). */
+        fun chestSpanDb(voiceNorm: Double, isV66: Boolean): Double {
+            val baseVoiceBody = if (isV66) 0.72 else 1.00
+            return (1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0)
+        }
     }
 
     override fun process(frame: DspFrame) {

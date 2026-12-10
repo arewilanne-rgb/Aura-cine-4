@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.view.View
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -67,6 +68,7 @@ class AuraWebViewClient(
     private val allowedSessionBaseDomainsProvider: () -> Set<String> = { emptySet() },
     private val onRedirectBlocked: (url: String, host: String) -> Unit = { _, _ -> },
     private val localMediaServer: AuraLocalMediaServer? = null,
+    private val onRendererCrashed: (WebView?) -> Unit = {},
 ) : WebViewClient() {
 
     private data class DnsCacheEntry(
@@ -203,6 +205,15 @@ class AuraWebViewClient(
         if (view != null && !url.isNullOrBlank()) {
             onPageStateChanged(url, view.title, false, view.canGoBack(), view.canGoForward())
         }
+    }
+
+    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+        runCatching {
+            (view?.parent as? android.view.ViewGroup)?.removeView(view)
+            view?.destroy()
+        }
+        onRendererCrashed(view)
+        return true
     }
 
     override fun shouldInterceptRequest(

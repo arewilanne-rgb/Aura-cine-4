@@ -179,6 +179,10 @@ fun AuraBrowserScreen(
 
     var defaultUserAgent by remember { mutableStateOf("") }
 
+    var webViewInstance by remember(context, bridge) {
+        mutableStateOf<WebView?>(null)
+    }
+
     val auraWebViewClient = remember(context, bridge) {
         AuraWebViewClient(
             context = context,
@@ -190,11 +194,12 @@ fun AuraBrowserScreen(
             allowedSessionBaseDomainsProvider = { viewModel.allowedSessionBaseDomains() },
             onRedirectBlocked = { url, host -> viewModel.onRedirectBlocked(url, host) },
             localMediaServer = viewModel.localMediaServer,
+            onRendererCrashed = { crashedView ->
+                if (webViewInstance === crashedView) {
+                    webViewInstance = null
+                }
+            },
         )
-    }
-
-    var webViewInstance by remember(context, bridge, auraWebViewClient) {
-        mutableStateOf<WebView?>(null)
     }
 
     fun ensureWebView(): WebView {

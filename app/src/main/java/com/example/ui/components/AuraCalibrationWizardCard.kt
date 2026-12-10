@@ -90,7 +90,8 @@ fun AuraCalibrationWizardCard(
     var playingMode by remember { mutableStateOf<CalibrationAudioEngine.Mode?>(null) }
     var savedBanner by remember { mutableStateOf(false) }
 
-    val engine = remember { CalibrationAudioEngine() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val engine = remember(context) { CalibrationAudioEngine(context.applicationContext) }
 
     // Always stop & release AudioTrack when card collapses or sheet dismisses
     DisposableEffect(Unit) {
