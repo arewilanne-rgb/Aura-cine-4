@@ -74,6 +74,7 @@
     <string name="toggle_dolby_steer">Impacts élargis (Dolby)</string>
     <string name="toggle_height_sound">Hauteur par le son</string>
     <string name="toggle_path_on">Trajectoire continue</string>
+    <string name="dsp_badge_web_only">Web</string>
     <string name="enhance_label">Rehaussement</string>
     <string name="enhance_off">Arrêt</string>
     <string name="enhance_subtle">Discret</string>

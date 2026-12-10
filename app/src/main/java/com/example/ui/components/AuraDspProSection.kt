@@ -569,6 +569,7 @@ fun AuraDspProSection(
                 checked = settings.dolbyFit,
                 onCheckedChange = onToggleDolbyFit,
                 testTag = "toggle_dolby_fit",
+                badge = stringResource(R.string.dsp_badge_web_only),
                 modifier = Modifier.weight(1f)
             )
             DspToggleCard(
@@ -576,6 +577,7 @@ fun AuraDspProSection(
                 checked = settings.dolbySteer,
                 onCheckedChange = onToggleDolbySteer,
                 testTag = "toggle_dolby_steer",
+                badge = stringResource(R.string.dsp_badge_web_only),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -596,6 +598,7 @@ fun AuraDspProSection(
                 checked = settings.pathOn,
                 onCheckedChange = onTogglePathOn,
                 testTag = "toggle_path_on",
+                badge = stringResource(R.string.dsp_badge_web_only),
                 modifier = Modifier.weight(1f)
             )
         }
@@ -635,6 +638,7 @@ private fun DspToggleCard(
     onCheckedChange: (Boolean) -> Unit,
     testTag: String,
     modifier: Modifier = Modifier,
+    badge: String? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
@@ -653,14 +657,31 @@ private fun DspToggleCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (badge != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.width(6.dp))
             Switch(
                 checked = checked,

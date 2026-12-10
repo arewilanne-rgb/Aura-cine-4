@@ -282,7 +282,10 @@
         wide.rearCue(null);   // 19.8 : la couleur « derrière » est posée dans le worklet, hors des impacts
         glide(ac, rumble.frequency, s.external ? 12 : 62);
         glide(ac, bass.frequency, s.external ? 76 : 98); bass.Q.value = s.external ? 0.85 : 0.95;
-        glide(ac, bass.gain, 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0));
+        var rawBassGain = 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0);
+        // Évite le cumul non-gaté (+3,75 dB à 96-98 Hz) par-dessus la calibration 4 HP Tab S8 Ultra et le moteur grave protégé du worklet.
+        var postBassScale = (immersionNode && !s.external && s8uCalOn && (calState.mode === "next" || calState.mode === "custom") && rawBassGain > 0) ? 0.45 : 1.0;
+        glide(ac, bass.gain, rawBassGain * postBassScale);
         look.set(on ? currentLook() : LOOKS.none);
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
@@ -516,7 +519,22 @@
     var rumble = filt(ac, "highpass", settings.external ? 12 : 52);
     rumble.Q.value = -3.0103; // Web Audio exprime le Q du passe-haut en dB.
     var look = lookStage(ac);
-    sum.connect(rumble); rumble.connect(look.input); look.output.connect(eqNodes[0]);
+    // Calibration acoustique 4 HP Galaxy Tab S8 Ultra (série, zéro filtrage en peigne, actif uniquement en Next/Sur-Mesure sur HP)
+    var s8uDefs = [
+      { f: 96, q: 1.25, db: 1.0 },
+      { f: 520, q: 1.20, db: 0.6 },
+      { f: 1450, q: 2.20, db: -1.4 },
+      { f: 2850, q: 2.00, db: -1.3 },
+      { f: 3900, q: 1.50, db: 0.9 }
+    ];
+    var s8uNodes = s8uDefs.map(function (d) {
+      var n = filt(ac, "peaking", d.f);
+      n.Q.value = d.q;
+      n.gain.value = 0;
+      return n;
+    });
+    for (var s8i = 1; s8i < s8uNodes.length; s8i++) s8uNodes[s8i - 1].connect(s8uNodes[s8i]);
+    sum.connect(rumble); rumble.connect(look.input); look.output.connect(s8uNodes[0]); s8uNodes[s8uNodes.length - 1].connect(eqNodes[0]);
     var lfeFilter = filt(ac, "lowpass", 110), lfeDirect = gain(ac, 0);
     lfeFilter.Q.value = -3.0103;
     var lfeAlign = ac.createDelay(0.1);
@@ -587,7 +605,10 @@
       },
       apply: function () {
         var on = settings.on && !settings.blocked, s = settings;
-        var stamp = JSON.stringify([s, lookName, monitor.surround, dolbyEnv, tuneEnvOverride, userTune.env]);
+        var s8uCalOn = s.s8uCal !== false;
+        var isNextOrCustom = calState.mode === "next" || calState.mode === "custom";
+        var isCustomCal = calState.mode === "custom";
+        var stamp = JSON.stringify([s, lookName, monitor.surround, dolbyEnv, tuneEnvOverride, userTune.env, s8uCalOn, calState.mode, calState.voiceBody, calState.planeSep, calState.ambClarity, calState.subImpact]);
         if (stamp === lastApplied && cineLevel === (s.cinema ? 1 : 0)) return;
         // Ouverture progressive du Mode Cinéma (≈ 2 s) ; « son normal » coupe et rétablit d'un coup.
         cineLevel += ((s.cinema ? 1 : 0) - cineLevel) * 0.5;
@@ -600,11 +621,16 @@
         // suit ne peut empêcher ce passage.
         to(wetOut.gain, on ? 1 : 0); to(dryOut.gain, on ? 0 : 1);
 
+        var calVoiceMul = (on && isNextOrCustom) ? (isCustomCal ? (0.85 + 0.15 * calState.voiceBody) : (0.90 + 0.10 * calState.voiceBody)) : 1.0;
+        var calSepMul = (on && isCustomCal) ? (0.75 + 0.25 * calState.planeSep) : 1.0;
+        var calAmbMul = (on && isCustomCal) ? (0.70 + 0.30 * calState.ambClarity) : 1.0;
+        var calSubMul = (on && isCustomCal) ? (0.65 + 0.35 * calState.subImpact) : 1.0;
+
         var lkDef = on ? currentLook() : LOOKS.none;
         look.set(lkDef);
         var lookVoiceScale = on ? (lookName === "voice" ? 1.24 : lookName === "concert" ? 0.90 : lookName === "action" ? 1.14 : lookName === "emotion" ? 1.20 : 1.04) : 1.0;
         var lookRoomScale = on ? (lookName === "voice" ? 0.25 : lookName === "action" ? 0.65 : lookName === "emotion" ? 1.25 : lookName === "fantasy" ? 1.20 : lookName === "concert" ? 1.28 : 1.0) : 1.0;
-        var lookWideScale = on ? (lookName === "voice" ? 0.65 : lookName === "emotion" ? 1.20 : lookName === "concert" ? 1.16 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
+        var lookWideScale = (on ? (lookName === "voice" ? 0.65 : lookName === "emotion" ? 1.20 : lookName === "concert" ? 1.16 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0) * calSepMul;
         var lookPunchScale = on ? (lookName === "voice" ? 0.52 : lookName === "action" ? 1.36 : lookName === "emotion" ? 1.22 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
         var lookBassShift = on ? Math.max(-0.22, Math.min(0.28, (lkDef.bass || 0) * 0.08)) : 0;
 
@@ -626,7 +652,7 @@
         }
         var layers = 2 + (rearOn ? 1 : 0) + (upOn ? 1 : 0);
         var rearAmt = rearOn ? 0.6 + 0.4 * imm : 0, upAmt = upOn ? 0.5 + 0.5 * imm : 0;
-        setScene(on ? Math.max(0, Math.min(1.25, (s.voice || 0) * lookVoiceScale)) : 0, useWorklet ? imm : 0, on && k > 0.5, !!s.external,
+        setScene(on ? Math.max(0, Math.min(1.30, (s.voice || 0) * lookVoiceScale * calVoiceMul)) : 0, useWorklet ? imm : 0, on && k > 0.5, !!s.external,
           render ? { spread: 1.3 + 2.7 * imm * lookWideScale, gamma: 1 - 0.35 * imm, exag: 0.8 * imm * lookWideScale, amb: (80 + 25 * imm) * Math.PI / 180, x: pz.x, d: pz.d,
                      rear: rearAmt, height: upAmt, rearAmb: rearOn ? 0.35 + 0.2 * imm : 0,
                      rearCue: REAR_CUES[cueSel.rear], upCue: UP_CUES[cueSel.up], room: s.room >= 0 && s.room <= 1 ? s.room : 0.5 } : null);
@@ -637,7 +663,7 @@
         to(ltIn.gain, matrix ? 1 : 0);
         // Salle (curseur « Salle ») : échos de -12 dB (Salle 50 %, Immersion 50 %) à -3 dB (tout à fond)
         var room = s.room >= 0 && s.room <= 1 ? s.room : 0.5;
-        earlySend = speakers && useWorklet ? room * imm * lookRoomScale * (render ? 0.48 : 0.38) : 0;
+        earlySend = speakers && useWorklet ? room * imm * lookRoomScale * calAmbMul * (render ? 0.48 : 0.38) : 0;
         // Haut-parleurs à l'horizontale : espace « Dolby » (Dolby Atmos spatialise ; on ouvre juste
         // un peu les côtés) ou « Aura 3D » (annulation de diaphonie, Dolby Atmos coupé).
         // Casque : pas de diaphonie à compenser, on ouvre simplement les côtés (jusqu'à +4 dB).
@@ -648,9 +674,18 @@
         var geo = s.geo && s.geo.spk > 0 ? { spk: +s.geo.spk, head: +s.geo.head || 0.0875 } : { spk: 0.155, head: 0.0875 };
         if (aura3d) space.setPose(pz, geo);
         space.set(aura3d ? (render ? 1 : (s.test ? Math.max(imm, 0.85) : imm)) : 0, tc);
+        // Calibration 4 HP Tab S8 Ultra (actif en Next/Sur-Mesure sur haut-parleurs, portrait 0.82x, paysage 1.0x)
+        var s8uActive = on && !s.external && s8uCalOn && isNextOrCustom;
+        var s8uMix = s8uActive ? (s.landscape === false ? 0.82 : 1.0) : 0;
+        for (var s8j = 0; s8j < s8uNodes.length; s8j++) {
+          glide(ac, s8uNodes[s8j].gain, s8uDefs[s8j].db * s8uMix, 0.06);
+        }
+        // Confinement des harmoniques de grave reconstitué sous 250 Hz sur HP en Next/Sur-Mesure pour ne pas voiler les voix
+        glide(ac, hp.frequency, s8uActive ? 112 : 150, 0.06);
+        glide(ac, lp3.frequency, s8uActive ? 250 : 600, 0.06);
         // Plafond du grave : sur haut-parleurs, ce que la tablette ne peut pas reproduire ne doit
         // pas faire baisser le reste ; au casque, le grave a plus de place.
-        to(rumble.frequency, s.external ? 12 : 52);
+        to(rumble.frequency, s.external ? 12 : (s8uActive ? 68 : 52));
         to(lfeDirect.gain, on && s.external ? 0.5 : 0);
         var low = s.external ? 0.84 : 0.398;
         if (lim && low !== lastLow) { lastLow = low; lim.port.postMessage({ low: low }); }
@@ -671,7 +706,7 @@
             vbMul = 1;
           }
         }
-        var bassScale = vbMul * (s.external ? 0.18 : 1);
+        var bassScale = vbMul * (s.external ? 0.18 : 1) * calSubMul;
         var bassDrive = Math.max(0, Math.min(1.25, mix(s.bass, Math.max(s.bass, 0.65)) + lookBassShift));
         var punchDrive = Math.max(0, Math.min(1.35, mix(s.punch || 0, 0.85) * lookPunchScale));
         setBass(on ? bassDrive * bassScale : 0, on ? punchDrive * bassScale : 0);
@@ -685,8 +720,8 @@
         // Plan du fond : l'ambiance a sa réverbération lointaine (jamais les voix), d'autant plus que la
         // Salle est présente ; elle est aussi un peu baissée (plus loin = moins fort, voir setScene).
         // réverbération lointaine de l'ambiance : de -14 dB (Salle 50 %, Immersion 50 %) à -6 dB (à fond)
-        farSend = render ? room * imm * 0.16 * lookRoomScale : 0;
-        lateSend = Math.max(rearOn || upOn ? 0.05 + 0.12 * imm : 0, 0.25 * k) * lookRoomScale;
+        farSend = render ? room * imm * 0.16 * lookRoomScale * calAmbMul : 0;
+        lateSend = Math.max(rearOn || upOn ? 0.05 + 0.12 * imm : 0, 0.25 * k) * lookRoomScale * calAmbMul;
         if (!s.external && useWorklet) lateSend *= room;
         blendRoom();
         to(hallDirect.gain, rearOn || upOn ? 0 : 1);

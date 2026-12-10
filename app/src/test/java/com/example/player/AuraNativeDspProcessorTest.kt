@@ -1075,6 +1075,319 @@ class AuraNativeDspProcessorTest {
         }
         assertTrue("Rapid live parameter sweeps should stay smooth without hard spikes (maxJump=$maxJump)", maxJump < 0.18)
     }
+
+    @Test
+    fun heavyBassDoesNotCollapseVocalDetectorOrIntermodulateSpeech() {
+        val processor = AuraNativeDspProcessor()
+        processor.updateConfig(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                bass = 0.85f,
+                voice = 0.72f,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = true,
+                isExternalOutput = false,
+            )
+        )
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val frames = (sampleRate * 1.4).toInt()
+        val blockFrames = 512
+        val out = FloatArray(frames * 2)
+        var outOffset = 0
+        var framePos = 0
+        while (framePos < frames) {
+            val count = minOf(blockFrames, frames - framePos)
+            val inBuf = ByteBuffer.allocate(count * 2 * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until count) {
+                val n = framePos + i
+                val t = n.toDouble() / sampleRate
+                // Heavy 60 Hz sub-bass simultaneous with centered speech formants (780 Hz + 1800 Hz)
+                val sub = 0.42 * sin(2.0 * PI * 60.0 * t)
+                val speech = 0.13 * sin(2.0 * PI * 780.0 * t) + 0.09 * sin(2.0 * PI * 1800.0 * t)
+                val s = (sub + speech).toFloat()
+                inBuf.putFloat(s)
+                inBuf.putFloat(s)
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            while (outBuf.remaining() >= 4 && outOffset < out.size) {
+                out[outOffset++] = outBuf.float
+            }
+            framePos += count
+        }
+
+        val vocGate = processor.lastVocGate
+        assertTrue(
+            "Heavy 60 Hz sub-bass must NOT collapse vocal detector (lastVocGate=$vocGate)",
+            vocGate > 0.55f,
+        )
+
+        val start = (sampleRate * 0.6).toInt()
+        var c1800 = 0.0
+        var s1800 = 0.0
+        for (n in start until frames) {
+            val l = out[n * 2]
+            val r = out[n * 2 + 1]
+            assertTrue("Output must stay finite and bounded (frame=$n, l=$l, r=$r)", l.isFinite() && r.isFinite() && abs(l) <= 1.0f && abs(r) <= 1.0f)
+            val m = 0.5 * (l + r)
+            val a = 2.0 * PI * 1800.0 * n / sampleRate
+            c1800 += m * cos(a)
+            s1800 += m * sin(a)
+        }
+        val amp1800 = 2.0 * sqrt(c1800 * c1800 + s1800 * s1800) / (frames - start)
+        assertTrue(
+            "Speech formant 1800 Hz must remain clear under heavy 60 Hz sub (amp1800=$amp1800)",
+            amp1800 > 0.045,
+        )
+    }
+
+    @Test
+    fun quadratureHarmonicsStayTightlyBelowVocalBorder() {
+        val frames = (sampleRate * 1.4).toInt()
+        val input = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val s = (0.35 * sin(2.0 * PI * 74.0 * n / sampleRate)).toFloat()
+            input[n * 2] = s
+            input[n * 2 + 1] = s
+        }
+
+        val out = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                bass = 0.90f,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            input,
+        )
+
+        val start = (sampleRate * 0.5).toInt()
+        fun dftMid(fHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (n in start until frames) {
+                val m = 0.5 * (out[n * 2] + out[n * 2 + 1])
+                val a = 2.0 * PI * fHz * n / sampleRate
+                c += m * cos(a)
+                s += m * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (frames - start)
+        }
+
+        val h2At148 = dftMid(148.0)
+        val h3At222 = dftMid(222.0)
+        assertTrue("74 Hz sub must synthesize crisp 148 Hz upper-bass harmonic (h2=$h2At148)", h2At148 > 0.003)
+        assertTrue(
+            "222 Hz vocal-chest harmonic bleed must be strictly suppressed relative to 148 Hz (h3=$h3At222 vs h2=$h2At148)",
+            h3At222 < h2At148 * 0.25,
+        )
+    }
+
+    @Test
+    fun rearLayerWrapsAntiPhaseAndOverheadDomeStaysCorrelated() {
+        val frames = (sampleRate * 1.4).toInt()
+        val wideScene = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            // Pure wide stereo ambience at 1100 Hz + 5200 Hz (no center voice)
+            val s = (0.10 * sin(2.0 * PI * 1100.0 * t) + 0.09 * sin(2.0 * PI * 5200.0 * t)).toFloat()
+            wideScene[n * 2] = s
+            wideScene[n * 2 + 1] = -s
+        }
+
+        val outAuraWithDome = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.AURA,
+                immersion = 0.90f,
+                room = 0.75f,
+                heightSound = true,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideScene,
+        )
+        val outAuraNoDome = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.AURA,
+                immersion = 0.90f,
+                room = 0.75f,
+                heightSound = false,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideScene,
+        )
+        val outStereoDry = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.STEREO,
+                immersion = 0.90f,
+                room = 0.0f,
+                heightSound = false,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideScene,
+        )
+
+        val start = (sampleRate * 0.5).toInt()
+        fun deltaCorrelation(a: FloatArray, b: FloatArray): Pair<Double, Double> {
+            var dot = 0.0
+            var eL = 0.0
+            var eR = 0.0
+            for (n in start until frames) {
+                val dL = (a[n * 2] - b[n * 2]).toDouble()
+                val dR = (a[n * 2 + 1] - b[n * 2 + 1]).toDouble()
+                dot += dL * dR
+                eL += dL * dL
+                eR += dR * dR
+            }
+            val rms = sqrt((eL + eR) / (2.0 * (frames - start)))
+            val corr = dot / (sqrt(eL * eR) + 1e-12)
+            return rms to corr
+        }
+
+        val (domeRms, _) = deltaCorrelation(outAuraWithDome, outAuraNoDome)
+        var domeMidSq = 0.0
+        for (n in start until frames) {
+            val dL = (outAuraWithDome[n * 2] - outAuraNoDome[n * 2]).toDouble()
+            val dR = (outAuraWithDome[n * 2 + 1] - outAuraNoDome[n * 2 + 1]).toDouble()
+            val dMid = 0.5 * (dL + dR)
+            domeMidSq += dMid * dMid
+        }
+        val domeMidRms = sqrt(domeMidSq / (frames - start))
+        assertTrue("Overhead height dome must inject audible vertical cue (domeRms=$domeRms)", domeRms > 0.002)
+        assertTrue(
+            "Overhead height dome must project a correlated median-plane overhead image (domeMidRms=$domeMidRms)",
+            domeMidRms > 0.008,
+        )
+
+        val (rearRms, rearCorr) = deltaCorrelation(outAuraNoDome, outStereoDry)
+        assertTrue("3D Rear/room wrap must inject audible enveloping layer (rearRms=$rearRms)", rearRms > 0.01)
+        assertTrue(
+            "3D Rear/room wrap delta must stay negatively correlated L/R (enveloping, not collapsed mono) (corr=$rearCorr)",
+            rearCorr < -0.25,
+        )
+    }
+
+    @Test
+    fun dspProControlsAndS8uLiveToggleRespondCleanlyWithoutClick() {
+        val wideLowMid = FloatArray((sampleRate * 1.0).toInt() * 2)
+        val totalFrames = wideLowMid.size / 2
+        for (n in 0 until totalFrames) {
+            val t = n.toDouble() / sampleRate
+            // Side-heavy 280 Hz & 900 Hz signal + crisp 45 ms percussive impact burst with full linear headroom
+            val burst = if (t in 0.45..0.495) 0.24 else 0.03
+            val side280 = 0.07 * sin(2.0 * PI * 280.0 * t)
+            val side900 = burst * sin(2.0 * PI * 900.0 * t)
+            val sub100 = burst * 0.60 * sin(2.0 * PI * 85.0 * t)
+            wideLowMid[n * 2] = (sub100 + side280 + side900).toFloat()
+            wideLowMid[n * 2 + 1] = (sub100 - side280 - side900).toFloat()
+        }
+
+        val base = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+        )
+        fun sideRmsDb(buf: FloatArray, sFrame: Int, eFrame: Int): Double {
+            var sum = 0.0
+            for (f in sFrame until eFrame) {
+                val s = 0.5 * (buf[f * 2] - buf[f * 2 + 1])
+                sum += s * s
+            }
+            return 10.0 * log10(sum / (eFrame - sFrame).coerceAtLeast(1) + 1e-18)
+        }
+        val outLowGain = runProcessorFloat(base.copy(tuneGain = 0.65f), wideLowMid)
+        val outHighGain = runProcessorFloat(base.copy(tuneGain = 1.50f), wideLowMid)
+        val start = (sampleRate * 0.40).toInt()
+        val lowGainDb = sideRmsDb(outLowGain, start, totalFrames)
+        val highGainDb = sideRmsDb(outHighGain, start, totalFrames)
+        assertTrue(
+            "tuneGain must expand side relief in Native DSP (high=$highGainDb dB vs low=$lowGainDb dB)",
+            highGainDb > lowGainDb + 0.35,
+        )
+
+        val outEnvOff = runProcessorFloat(base.copy(dolbyEnv = false, tuneEnvDb = 0f), wideLowMid)
+        val outEnvOn = runProcessorFloat(base.copy(dolbyEnv = true, tuneEnvDb = 5.0f), wideLowMid)
+        val envOffDb = rmsDb(outEnvOff, start, totalFrames)
+        val envOnDb = rmsDb(outEnvOn, start, totalFrames)
+        assertTrue(
+            "dolbyEnv + tuneEnvDb must add protected 280 Hz side warmth in Native DSP (on=$envOnDb dB vs off=$envOffDb dB)",
+            envOnDb > envOffDb + 0.15,
+        )
+
+        val outCalmBurst = runProcessorFloat(base.copy(reliefStrong = false, tuneBurst = 0.60f), wideLowMid)
+        val outStrongBurst = runProcessorFloat(base.copy(reliefStrong = true, tuneBurst = 1.70f), wideLowMid)
+        val burstStart = (sampleRate * 0.455).toInt()
+        val burstEnd = (sampleRate * 0.505).toInt()
+        val calmBurstDb = rmsDb(outCalmBurst, burstStart, burstEnd)
+        val strongBurstDb = rmsDb(outStrongBurst, burstStart, burstEnd)
+        assertTrue(
+            "reliefStrong + tuneBurst must accentuate dynamic impacts in Native DSP (strong=$strongBurstDb dB vs calm=$calmBurstDb dB)",
+            strongBurstDb > calmBurstDb + 0.15,
+        )
+
+        // Click-free mid-stream toggle of Tab S8 Ultra 4-HP calibration
+        val live = AuraNativeDspProcessor()
+        val cfgS8uOn = base.copy(tabS8UltraCalEnabled = true)
+        val cfgS8uOff = base.copy(tabS8UltraCalEnabled = false)
+        live.updateConfig(cfgS8uOn)
+        live.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        live.flush()
+
+        val blockFrames = 512
+        var prevL = 0f
+        var prevR = 0f
+        var maxStep = 0.0
+        var n = 0
+        for (b in 0 until 32) {
+            if (b == 10) live.updateConfig(cfgS8uOff)
+            if (b == 22) live.updateConfig(cfgS8uOn)
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = n.toDouble() / sampleRate
+                val s = (0.22 * sin(2.0 * PI * 320.0 * t) + 0.14 * sin(2.0 * PI * 1450.0 * t)).toFloat()
+                inBuf.putFloat(s)
+                inBuf.putFloat(s)
+                n++
+            }
+            inBuf.flip()
+            live.queueInput(inBuf)
+            val outBuf = live.output
+            for (f in 0 until blockFrames) {
+                val l = outBuf.float
+                val r = outBuf.float
+                if (b in 9..14 || b in 21..26) {
+                    val step = maxOf(abs(l - prevL).toDouble(), abs(r - prevR).toDouble())
+                    if (step > maxStep) maxStep = step
+                }
+                prevL = l
+                prevR = r
+            }
+        }
+        assertTrue(
+            "Live s8uCal toggle must crossfade smoothly without click (maxStep=$maxStep)",
+            maxStep < 0.08,
+        )
+    }
 }
+
 
 

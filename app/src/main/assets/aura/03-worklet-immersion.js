@@ -47,7 +47,7 @@ mkPk(1,96,1.25,1.0);mkPk(2,520,1.20,0.6);mkPk(3,1450,2.20,-1.4);mkPk(4,2850,2.00
 // 27 biquads Float64 propres (calibrage exact v66 + biquad 23 Rear Blauert R + biquad 24 Coffre Vocal Pectoral 162 Hz + biquads 25-26 Conque HRTF Casque L/R 2750 Hz) :
 this.bqC=new Float64Array(135);this.bqS=new Float64Array(108);
 const Q2=.7071067811865476,QB1=.541196100146197,QB2=1.3065629648763766;
-[[0,250,Q2],[1,1500,Q2],[1,1500,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,62,QB1],[0,62,QB2],[0,62,QB1],[0,62,QB2],[2,46,1.55],[2,74,1.75],[2,126,.72],[2,108,.85],[2,760,.75],[2,1150,.90],[1,95,Q2],[2,116,1.15],[2,1150,.90],[2,162,.95],[2,2750,1.35],[2,2750,1.35]].forEach((a,i)=>this.setF(i,a[0],a[1],a[2],fs));
+[[0,250,Q2],[1,1500,Q2],[1,1500,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[1,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,210,Q2],[0,62,QB1],[0,62,QB2],[0,62,QB1],[0,62,QB2],[2,46,1.55],[2,74,1.75],[2,116,.95],[2,108,.85],[2,760,.75],[2,1150,.90],[1,95,Q2],[2,116,1.15],[2,1150,.90],[2,162,.95],[2,2750,1.35],[2,2750,1.35]].forEach((a,i)=>this.setF(i,a[0],a[1],a[2],fs));
 // Déphaseurs 90° exacts (harmoniques en quadrature zéro DC, zéro IMD)
 this.apB1=mkAp(46);this.apB1X=0;this.apB1Y=0;
 this.apB2=mkAp(74);this.apB2X=0;this.apB2Y=0;
@@ -880,7 +880,7 @@ const eCBas=isNextP?eC*Math.max(this.scMusic,this.singScore,this.cSwell>0?Math.m
 const artEnv=isNextP
 ?(1+bGate*((3.35-.18*eCBas)*this.bAtt-.78*(1-eCBas)*(1-.50*this.bWave)+.26*eCBas+.28*this.bWave))
 :(1+bGate*((2.05-.20*eC)*this.bAtt-.36*(1-eC)+.26*eC));
-const harmClean=this.bq(17,(.78+.18*eCBas)*h1_2+.42*h1_3+(.56+.14*eCBas)*h2_2+.22*h2_3+phaseLock)*artEnv;
+const harmClean=this.bq(17,(.78+.18*eCBas)*h1_2+.42*h1_3+(.56+.14*eCBas)*h2_2+(.22-.16*spkMix)*h2_3+phaseLock)*artEnv;
 const spkLoL=spkMix>1e-4?this.bq(12,this.bq(11,lowL0)):0,spkLoR=spkMix>1e-4?this.bq(14,this.bq(13,lowR0)):0;
 const vocChestIn=spkMix*.5*(spkLoL+spkLoR)+hpMix*lowM;
 const vocLowChestSig=isNextP&&this.gVocLowChest>1e-4?this.gVocLowChest*this.bq(24,vocChestIn):0;
