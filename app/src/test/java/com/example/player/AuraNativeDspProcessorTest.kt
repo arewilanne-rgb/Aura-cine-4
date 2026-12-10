@@ -2199,9 +2199,65 @@ class AuraNativeDspProcessorTest {
             outIdx,
         )
     }
+
+    @Test
+    fun highResPcm24And32DecodeToFloatAndLipSyncLatencyAndHeadTrackingWork() {
+        // 1. 24-bit and 32-bit PCM input formats configure cleanly and output 32-bit Float
+        val p24 = AuraNativeDspProcessor().apply {
+            updateConfig(AuraNativeDspProcessor.DspConfig(enabled = true))
+        }
+        val outFmt24 = p24.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_24BIT))
+        p24.flush()
+        org.junit.Assert.assertEquals(C.ENCODING_PCM_FLOAT, outFmt24.encoding)
+        org.junit.Assert.assertEquals(2, outFmt24.channelCount)
+        org.junit.Assert.assertEquals(24_333L, p24.activeLatencyUs)
+
+        val frames24 = 2048
+        val in24 = ByteBuffer.allocate(frames24 * 2 * 3).order(ByteOrder.nativeOrder())
+        for (n in 0 until frames24) {
+            val s = (sin(2.0 * PI * 440.0 * n / sampleRate) * 0.40 * 8388607.0).toInt()
+            // Write 24-bit little-endian for L and R
+            repeat(2) {
+                in24.put((s and 0xFF).toByte())
+                in24.put(((s shr 8) and 0xFF).toByte())
+                in24.put(((s shr 16) and 0xFF).toByte())
+            }
+        }
+        in24.flip()
+        p24.queueInput(in24)
+        val out24 = p24.output
+        org.junit.Assert.assertEquals(frames24 * 2 * 4, out24.remaining())
+        var energy24 = 0.0
+        for (n in 0 until frames24) {
+            val l = out24.float.toDouble()
+            val r = out24.float.toDouble()
+            assertTrue("24-bit decoded sample must be finite", l.isFinite() && r.isFinite())
+            if (n >= 1200) energy24 += 0.5 * (l * l + r * r)
+        }
+        assertTrue("24-bit PCM input must produce active float output energy (e=$energy24)", energy24 > 1.0)
+
+        // 2. End-of-stream drains the 1168 buffered latency frames
+        p24.queueEndOfStream()
+        val tailOut = p24.output
+        org.junit.Assert.assertEquals(p24.totalLatencySamples * 2 * 4, tailOut.remaining())
+
+        // 3. Bypassed processor reports 0 us active latency
+        val pBypass = AuraNativeDspProcessor().apply {
+            updateConfig(AuraNativeDspProcessor.DspConfig(enabled = false))
+            configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            flush()
+        }
+        org.junit.Assert.assertEquals(0L, pBypass.activeLatencyUs)
+
+        // 4. DspConfig.from maps headOffsetMeters from AuraSettings
+        val settingsWithPose = com.example.data.AuraSettings(headOffsetMeters = 0.12f)
+        val mappedCfg = AuraNativeDspProcessor.DspConfig.from(
+            settings = settingsWithPose,
+            isExternalOutput = false,
+            isLandscape = true,
+            volumeDb = -6f,
+        )
+        org.junit.Assert.assertEquals(0.12f, mappedCfg.headOffsetMeters, 1e-5f)
+    }
 }
-
-
-
-
 

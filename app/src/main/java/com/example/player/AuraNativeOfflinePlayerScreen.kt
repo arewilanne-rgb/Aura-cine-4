@@ -95,6 +95,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -193,13 +194,25 @@ fun AuraNativeOfflinePlayerScreen(
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
-                return DefaultAudioSink.Builder(ctx)
-                    .setEnableFloatOutput(false)
+                val baseSink = DefaultAudioSink.Builder(ctx)
+                    .setEnableFloatOutput(true)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(arrayOf(dspProcessor))
                     .build()
+                return object : ForwardingAudioSink(baseSink) {
+                    override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+                        val rawPosUs = super.getCurrentPositionUs(sourceEnded)
+                        if (rawPosUs == AudioSink.CURRENT_POSITION_NOT_SET || rawPosUs <= 0L) {
+                            return rawPosUs
+                        }
+                        return (rawPosUs - dspProcessor.activeLatencyUs).coerceAtLeast(0L)
+                    }
+                }
             }
         }
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)

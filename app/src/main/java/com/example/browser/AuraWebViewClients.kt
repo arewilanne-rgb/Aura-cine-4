@@ -79,6 +79,11 @@ class AuraWebViewClient(
     @Volatile
     private var currentMainHost: String = ""
 
+    @Volatile
+    private var currentMainUrl: String = ""
+
+    private val announcedSubframeStreams = ConcurrentHashMap.newKeySet<String>()
+
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
 
     @Volatile
@@ -178,7 +183,9 @@ class AuraWebViewClient(
     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
         if (!url.isNullOrBlank()) {
+            currentMainUrl = url
             currentMainHost = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+            announcedSubframeStreams.clear()
             if (bridge.isAdBlockEnabled() &&
                 currentMainHost != AuraLocalMediaServer.LOCAL_HOST &&
                 (url.startsWith("http://") || url.startsWith("https://"))
@@ -194,6 +201,7 @@ class AuraWebViewClient(
     override fun onPageCommitVisible(view: WebView?, url: String?) {
         super.onPageCommitVisible(view, url)
         if (!url.isNullOrBlank()) {
+            currentMainUrl = url
             currentMainHost = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
         }
         injectAuraScript(view)
@@ -239,6 +247,15 @@ class AuraWebViewClient(
             return null
         }
         val host = uri.host?.lowercase() ?: return null
+
+        // Detect playable direct streams (.m3u8, .mp4, .webm, .mpd) loaded inside cross-origin player iframes
+        if (!req.isForMainFrame && host != AuraLocalMediaServer.LOCAL_HOST && isAnnounceableStreamUri(uri)) {
+            val streamUrl = uri.toString()
+            if (announcedSubframeStreams.size < 32 && announcedSubframeStreams.add(streamUrl)) {
+                runCatching { bridge.found(streamUrl, currentMainUrl.ifBlank { streamUrl }) }
+            }
+        }
+
         if (!bridge.isMediaHostUnlocked(host)) {
             return null
         }
@@ -251,23 +268,18 @@ class AuraWebViewClient(
             return null
         }
 
-        // Anonymous media-only CORS relay (never forwards cookies or credentials)
+        // Anonymous media-only CORS relay with SSRF-checked CDN redirect following (up to 5 hops)
         return runCatching {
-            val builder = Request.Builder().url(uri.toString())
-            req.requestHeaders.forEach { (key, value) ->
-                if (ALLOWED_RELAY_REQUEST_HEADERS.contains(key.lowercase())) {
-                    builder.header(key, value)
-                }
-            }
-            val response = relayClient.newCall(builder.build()).execute()
+            val response = executeRelayWithSafeRedirects(req, uri) ?: return@runCatching null
             val body = response.body
             if (!response.isSuccessful || body == null) {
                 response.close()
                 return@runCatching null
             }
+            val finalPath = response.request.url.encodedPath
             val contentType = response.header("Content-Type") ?: "application/octet-stream"
             val mimeType = contentType.substringBefore(';').trim().lowercase()
-            if (!isAllowedMediaResponse(mimeType, uri.path.orEmpty())) {
+            if (!isAllowedMediaResponse(mimeType, finalPath)) {
                 response.close()
                 return@runCatching null
             }
@@ -312,6 +324,56 @@ class AuraWebViewClient(
                 throw e
             }
         }.getOrNull()
+    }
+
+    private fun executeRelayWithSafeRedirects(
+        req: WebResourceRequest,
+        initialUri: Uri,
+    ): okhttp3.Response? {
+        var currentUrl = initialUri.toString()
+        for (hop in 0..MAX_RELAY_REDIRECTS) {
+            val builder = Request.Builder().url(currentUrl)
+            req.requestHeaders.forEach { (key, value) ->
+                if (ALLOWED_RELAY_REQUEST_HEADERS.contains(key.lowercase())) {
+                    builder.header(key, value)
+                }
+            }
+            val response = relayClient.newCall(builder.build()).execute()
+            val code = response.code
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val location = response.header("Location")?.trim()
+                response.close()
+                if (location.isNullOrEmpty() || hop >= MAX_RELAY_REDIRECTS) {
+                    return null
+                }
+                val resolvedHttpUrl = response.request.url.resolve(location) ?: return null
+                val scheme = resolvedHttpUrl.scheme.lowercase()
+                if (scheme != "http" && scheme != "https") return null
+                val targetHost = resolvedHttpUrl.host.lowercase()
+                if (!AuraBridge.isPublicHostName(targetHost) || !resolvesToPublicAddressesOnly(targetHost)) {
+                    return null
+                }
+                currentUrl = resolvedHttpUrl.toString()
+                continue
+            }
+            return response
+        }
+        return null
+    }
+
+    private fun isAnnounceableStreamUri(uri: Uri): Boolean {
+        val lowerPath = uri.path.orEmpty().lowercase()
+        if (NON_MEDIA_EXTENSIONS.any { lowerPath.endsWith(it) }) return false
+        if (lowerPath.endsWith(".m3u8") ||
+            lowerPath.endsWith(".mp4") ||
+            lowerPath.endsWith(".webm") ||
+            lowerPath.endsWith(".m4v") ||
+            lowerPath.endsWith(".mpd")
+        ) {
+            return true
+        }
+        val lowerQuery = uri.query.orEmpty().lowercase()
+        return lowerQuery.contains(".m3u8") || lowerQuery.contains("mime=video/mp4")
     }
 
     private fun isLikelyMediaRequest(req: WebResourceRequest, uri: Uri): Boolean {
@@ -395,6 +457,7 @@ class AuraWebViewClient(
 
     companion object {
         private const val DNS_CACHE_TTL_MS = 60_000L
+        private const val MAX_RELAY_REDIRECTS = 5
         private val ALLOWED_RELAY_REQUEST_HEADERS = setOf(
             "range",
             "if-range",
@@ -418,7 +481,7 @@ class AuraWebViewClient(
                 "var origAS=Element.prototype.attachShadow;" +
                 "if(typeof origAS==='function'){Element.prototype.attachShadow=function(init){" +
                 "var root=origAS.call(this,init);" +
-                "try{if(!(this.hasAttribute&&this.hasAttribute('data-aura'))){srList.push({host:this,root:root});if(srList.length>80)srList.shift();}}catch(e){}" +
+                "try{if(!(this.hasAttribute&&this.hasAttribute('data-aura'))){srList.push({host:this,root:root});if(srList.length>160)srList.shift();if(typeof window.__auraHookMediaRoot==='function')window.__auraHookMediaRoot(root);}}catch(e){}" +
                 "return root;};}}catch(e){}" +
                 "try{var o=window.open;if(typeof o==='function'){window.open=function(u){" +
                 "try{if(!u||u==='about:blank')return null;" +

@@ -1,3 +1,17 @@
+  function containsWithinRoot(root, node) {
+    if (!root || !node) return false;
+    if (root === node || (root.contains && root.contains(node))) return true;
+    var cur = node;
+    while (cur) {
+      if (cur === root) return true;
+      var next = cur.parentNode || cur.host;
+      if (!next && cur.ownerDocument && cur.ownerDocument.defaultView) {
+        try { next = cur.ownerDocument.defaultView.frameElement; } catch (e) { next = null; }
+      }
+      cur = next;
+    }
+    return false;
+  }
   function activeVideoEntry(entries) {
     var chosen = null, best = 0;
     for (var i = 0; i < entries.length; i++) {
@@ -5,7 +19,7 @@
       if (video.paused || video.ended || video.muted || video.mediaKeys || video.isConnected === false ||
           !video.videoWidth) continue;
       var fullscreen = document.fullscreenElement;
-      if (fullscreen && fullscreen !== video && !fullscreen.contains(video)) continue;
+      if (fullscreen && !containsWithinRoot(fullscreen, video)) continue;
       var w, h;
       if (fullscreen === video) {
         w = window.innerWidth; h = window.innerHeight;
@@ -407,7 +421,10 @@
 
     var wide = widener(ac);
     binding.envelopeMix = wide.envelopeMix;
-    bed.connect(wide.input);
+    var voiceChestNode = filt(ac, "peaking", 175), voiceWarmNode = filt(ac, "peaking", 290);
+    voiceChestNode.Q.value = 0.95; voiceChestNode.gain.value = 0;
+    voiceWarmNode.Q.value = 1.15; voiceWarmNode.gain.value = 0;
+    bed.connect(voiceChestNode); voiceChestNode.connect(voiceWarmNode); voiceWarmNode.connect(wide.input);
 
     // ---------------- Mode Cinéma
     var hall = ac.createConvolver(); hall.normalize = true; hall.buffer = hallIR(ac);
@@ -630,6 +647,9 @@
         var calSepMul = (on && isCustomCal) ? (0.75 + 0.25 * calState.planeSep) : 1.0;
         var calAmbMul = (on && isCustomCal) ? (0.70 + 0.30 * calState.ambClarity) : 1.0;
         var calSubMul = (on && isCustomCal) ? (0.65 + 0.35 * calState.subImpact) : 1.0;
+        var vBodyDelta = (on && isNextOrCustom) ? (Math.max(0.50, Math.min(1.80, +calState.voiceBody || 1.0)) - 1.0) : (on && calState.mode === "v66" ? -0.18 : 0.0);
+        glide(ac, voiceChestNode.gain, on ? Math.max(-3.5, Math.min(4.5, 4.5 * vBodyDelta)) : 0, 0.05);
+        glide(ac, voiceWarmNode.gain, on ? Math.max(-2.6, Math.min(3.4, 3.4 * vBodyDelta)) : 0, 0.05);
 
         var lkDef = on ? currentLook() : LOOKS.none;
         look.set(lkDef);
@@ -734,6 +754,10 @@
         to(hallUpOut.gain, upOn ? (rearOn ? 0.55 : 1) : 0);
         var b = on && s.external ? k : 0;
         to(bin.gain, b); to(wideOut.gain, 1 - b);
+        var abEstDb = (on && isNextOrCustom && abState.match) ? Math.max(-4.5, Math.min(1.5, -(0.65 * imm + 0.35 * Math.max(0, vBodyDelta)))) : 0;
+        lastImmersionStats = { abGainDb: Math.round(abEstDb * 10) / 10, scene: s.space === "aura" ? "Aura 3D" : "Cinéma" };
+        reportAbTelemetry(lastImmersionStats);
+        if (trackingBadge && trackingBadge.syncSceneBadge) trackingBadge.syncSceneBadge();
         lastApplied = stamp;
       },
       watch: monitor.watch
@@ -767,6 +791,12 @@
           watchedSource = current; monitor.surround = false; heard = false; silentChecks = 0; lastTime = -1; surroundTicks = 0;
         }
         if (el.paused || el.muted || el.volume === 0 || el.currentTime === lastTime) { lastTime = el.currentTime; silentChecks = 0; return; }
+        if (ac.state !== "running") {
+          ac.resume().catch(function () {});
+          lastTime = el.currentTime;
+          silentChecks = 0;
+          return;
+        }
         lastTime = el.currentTime;
         // Ne lire meters[0] qu'une fois tant que du son est détecté (évite de scanner jusqu'à 6 AnalyserNode toutes les 500 ms).
         meters[0].getFloatTimeDomainData(buf);
@@ -783,7 +813,19 @@
         // Son bloqué par le site : la source ne donne que des zéros DÈS le début. Un silence du film
         // (générique, écran noir) après du vrai son n'est pas une alerte : il faut alors 20 s de rien.
         if (active) { heard = true; silentChecks = 0; }
-        else if (++silentChecks === (heard ? 40 : 6)) report("silent");
+        else if (++silentChecks === (heard ? 40 : 6)) {
+          if (!heard && current.indexOf("http") === 0 && (!triedShare || triedShare.get(el) !== current)) {
+            report("asking");
+            tryShare(el, function (ok) {
+              if (!ok) {
+                report("silent");
+                try { bridge.report("cors", mediaHost(el)); } catch (e) {}
+              }
+            });
+          } else {
+            report("silent");
+          }
+        }
         if (!monitor.surround) {
           if (checkedC) {
             if (hasSignal(bufC, 1e-4)) { monitor.surround = true; report("surround"); }
@@ -821,6 +863,14 @@
    * refuse, ou si la vidéo ne se recharge pas, on remet tout comme avant : jamais de vidéo cassée.
    */
   var triedShare = typeof WeakMap === "function" ? new WeakMap() : null;
+  function reloadMediaElementSource(el, srcUrl, hadDirectSrcAttr) {
+    if (hadDirectSrcAttr || !el.querySelector || !el.querySelector("source")) {
+      el.src = srcUrl;
+    } else {
+      el.removeAttribute("src");
+      try { el.load(); } catch (e) { el.src = srcUrl; }
+    }
+  }
   function tryShare(el, done) {
     var s = el.currentSrc || el.src;
     if (!s || !window.fetch || s.indexOf("http") !== 0) return done(false);
@@ -830,6 +880,7 @@
       if (prevTried === s) return done(false);
       triedShare.set(el, s);
     }
+    var hadDirectSrc = !!(el.getAttribute && el.getAttribute("src"));
     var isManifest = /\.(m3u8|mpd)(\?|#|$)/i.test(s);
     fetch(s, { method: "GET", mode: "cors", credentials: "omit", cache: "no-store", headers: { Range: "bytes=0-1" } })
       .then(function (r) {
@@ -852,7 +903,7 @@
           clearTimeout(timer);
           if (relayed) { try { bridge.lockMedia(mh); } catch (e) {} }   // plus jamais de relais pour ce serveur
           el.removeEventListener("loadedmetadata", ready); el.removeEventListener("error", restore);
-          el.removeAttribute("crossorigin"); el.src = s;
+          el.removeAttribute("crossorigin"); reloadMediaElementSource(el, s, hadDirectSrc);
           el.addEventListener("loadedmetadata", function back() {
             el.removeEventListener("loadedmetadata", back);
             if (t >= 0.35) { syncSeekByUs(); try { el.currentTime = t; } catch (e) {} }
@@ -874,7 +925,7 @@
             el.removeEventListener("error", late);
             try { bridge.lockMedia(mh); } catch (e) {}
             var at = Math.max(0, el.currentTime || 0);
-            el.removeAttribute("crossorigin"); el.src = s;
+            el.removeAttribute("crossorigin"); reloadMediaElementSource(el, s, hadDirectSrc);
             el.addEventListener("loadedmetadata", function back() {
               el.removeEventListener("loadedmetadata", back);
               if (at >= 0.35) { syncSeekByUs(); try { el.currentTime = at; } catch (e) {} }
@@ -888,7 +939,7 @@
         el.addEventListener("error", restore);
         timer = setTimeout(restore, 6000);
         el.crossOrigin = "anonymous";
-        el.src = s;
+        reloadMediaElementSource(el, s, hadDirectSrc);
       });
   }
 
@@ -943,9 +994,8 @@
   } else {
     warmAudioEngine(false);
   }
-  document.addEventListener("encrypted", function (e) { if (seen && e.target) { seen.add(e.target); report("drm"); } }, true);
   function onMediaActive(e) {
-    var t = e.target;
+    var t = e && e.target;
     if (!t || (t.tagName !== "VIDEO" && t.tagName !== "AUDIO")) return;
     idleSuspendTicks = 0;
     if (e.type === "loadedmetadata" || e.type === "loadeddata" || e.type === "canplay") {
@@ -958,14 +1008,75 @@
     if (e.type === "play" || e.type === "playing") report("playing");
     if (ctx && ctx.state === "suspended") ctx.resume().catch(function () {});
   }
-  document.addEventListener("play", onMediaActive, true);
-  document.addEventListener("playing", onMediaActive, true);
-  document.addEventListener("loadeddata", onMediaActive, true);
-  document.addEventListener("canplay", onMediaActive, true);
-  document.addEventListener("pause", function (e) {
-    var t = e.target;
+  function onMediaPause(e) {
+    var t = e && e.target;
     if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) report("paused");
-  }, true);
+  }
+  function onMediaEncrypted(e) {
+    if (seen && e && e.target) { seen.add(e.target); report("drm"); }
+  }
+  var hookedRoots = typeof WeakSet === "function" ? new WeakSet() : null;
+  function hookMediaRoot(root) {
+    if (!root || !root.addEventListener || (hookedRoots && hookedRoots.has(root))) return;
+    if (hookedRoots) hookedRoots.add(root);
+    try {
+      root.addEventListener("encrypted", onMediaEncrypted, true);
+      root.addEventListener("play", onMediaActive, true);
+      root.addEventListener("playing", onMediaActive, true);
+      root.addEventListener("loadeddata", onMediaActive, true);
+      root.addEventListener("canplay", onMediaActive, true);
+      root.addEventListener("pause", onMediaPause, true);
+    } catch (e) {}
+  }
+  window.__auraHookMediaRoot = hookMediaRoot;
+  hookMediaRoot(document);
+
+  function collectMediaElements(tagName) {
+    var out = [];
+    var visitedEls = typeof WeakSet === "function" ? new WeakSet() : null;
+    function pushAll(list) {
+      if (!list) return;
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        if (!item) continue;
+        if (visitedEls) {
+          if (visitedEls.has(item)) continue;
+          visitedEls.add(item);
+        } else if (out.indexOf(item) >= 0) {
+          continue;
+        }
+        out.push(item);
+      }
+    }
+    try {
+      if (document.getElementsByTagName) pushAll(document.getElementsByTagName(tagName));
+    } catch (e) {}
+    // 1) Shadow DOMs (Web Components: <mux-player>, <shaka-player>, <media-chrome>, etc.)
+    try {
+      var sList = window.__auraShadowList;
+      if (sList && sList.length) {
+        for (var s = 0; s < sList.length; s++) {
+          var sr = sList[s] && sList[s].root;
+          if (!sr) continue;
+          hookMediaRoot(sr);
+          if (sr.querySelectorAll) pushAll(sr.querySelectorAll(tagName));
+        }
+      }
+    } catch (e) {}
+    // 2) Same-origin <iframe> players
+    try {
+      var iframes = document.getElementsByTagName ? document.getElementsByTagName("iframe") : [];
+      var maxFrames = Math.min(iframes.length, 16);
+      for (var f = 0; f < maxFrames; f++) {
+        var fDoc = null;
+        try { fDoc = iframes[f].contentDocument; } catch (e) { fDoc = null; }
+        if (!fDoc) continue;
+        hookMediaRoot(fDoc);
+        if (fDoc.getElementsByTagName) pushAll(fDoc.getElementsByTagName(tagName));
+      }
+    } catch (e) {}
+    return out;
+  }
 
   // ---------------------------------------------------------------- Bouclier Publicitaire Strict (Cosmétique + Pubs Vidéo + Popups + Modales Vignette/ShadowDOM + Calques Piégés)
   var AD_POPUP_RE = /(doubleclick|googlesyndication|popads|popcash|propellerads|propu\.sh|exoclick|exosrv|realsrv|adsterra|clickadu|hilltopads|adcash|trafficjunky|juicyads|monetag|alwingulla|admaven|popunder|clickunder|onclickalgo|deloplen|dolohen|taboola|outbrain|mgid|revcontent|adf\.ly|linkvertise|1xbet|bet365|stripchat|chaturbate|clickadilla|galaksion|inpagepush|pushground|richads|mybid|kulroakonsu|gloaphoo|gizokraijaw|choupsee|woakoo|upskittyan|thubanoa|al5sm|fpyf8|zoneid=|clickid=|aff_id=|vignette=)/i;
@@ -982,8 +1093,11 @@
       Element.prototype.attachShadow = function (init) {
         var root = origAttachShadow.call(this, init);
         try {
-          shadowList.push({ host: this, root: root });
-          if (shadowList.length > 80) shadowList.shift();
+          if (!(this.hasAttribute && this.hasAttribute("data-aura"))) {
+            shadowList.push({ host: this, root: root });
+            if (shadowList.length > 160) shadowList.shift();
+            hookMediaRoot(root);
+          }
         } catch (e) {}
         return root;
       };
@@ -1156,7 +1270,7 @@
   function sweepPopupModals() {
     if (settings.adBlock === false) return;
     try {
-      var vids = document.getElementsByTagName ? document.getElementsByTagName("video") : [];
+      var vids = collectMediaElements("video");
       var hasVideo = vids && vids.length > 0;
       // 1) Inspecte les ShadowRoot capturés (Monetag / PropellerAds / Galaksion cachent leurs modales en Shadow DOM fermé)
       var sList = window.__auraShadowList;
@@ -1338,7 +1452,7 @@
       }
       var adPlayers = document.querySelectorAll(".ad-showing,.ad-interrupting");
       var inAd = adPlayers.length > 0;
-      var vids = document.getElementsByTagName ? document.getElementsByTagName("video") : [];
+      var vids = collectMediaElements("video");
       for (var v = 0; v < vids.length; v++) {
         var vid = vids[v];
         var isAdVid = inAd && (vid.closest ? !!(vid.closest(".ad-showing,.ad-interrupting")) : false);
@@ -1454,8 +1568,8 @@
   setInterval(function () {
     // Éco-batterie : en arrière-plan sans lecture active, suspend le moteur audio et évite tout scan DOM inutile
     var anyPlaying = false;
-    var vids = document.getElementsByTagName ? document.getElementsByTagName("video") : [];
-    var auds = document.getElementsByTagName ? document.getElementsByTagName("audio") : [];
+    var vids = collectMediaElements("video");
+    var auds = collectMediaElements("audio");
     for (var pv = 0; pv < vids.length; pv++) { if (!vids[pv].paused && !vids[pv].ended) { anyPlaying = true; break; } }
     if (!anyPlaying) { for (var pa = 0; pa < auds.length; pa++) { if (!auds[pa].paused && !auds[pa].ended) { anyPlaying = true; break; } } }
     if (document.hidden && !anyPlaying && !settings.test) {

@@ -529,6 +529,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                "pose" -> {
+                    runCatching {
+                        val obj = org.json.JSONObject(detail)
+                        val poseX = obj.optDouble("x", 0.0).toFloat().coerceIn(-0.20f, 0.20f)
+                        if (kotlin.math.abs(state.settings.headOffsetMeters - poseX) >= 0.005f) {
+                            nextSettings = state.settings.copy(headOffsetMeters = poseX)
+                        }
+                    }
+                }
                 else -> {
                     if (detail.isNotBlank()) {
                         logLine = "$timestamp · $kind : $detail"

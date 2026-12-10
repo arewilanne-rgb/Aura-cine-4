@@ -777,7 +777,12 @@
     if (ucKey !== upCueSent && typeof UP_CUES !== "undefined" && UP_CUES) { upCueSent = ucKey; upCueMsg = uc === 10 ? { b: [[8000, 0.6, 2.4], [10500, 0.25, -1.8]], lo: 0 } : uc >= 0 && UP_CUES[uc] ? (dSpk ? { b: UP_CUES[uc].b, lo: 0 } : UP_CUES[uc]) : null; if (typeof motionControls !== "undefined") motionControls.forEach(function (e) { if (e.upCue) e.upCue(upCueMsg); }); }
     var rc = typeof dolbyEnv !== "undefined" && dolbyEnv ? (settings.rearCue >= 0 && settings.rearCue <= 3 ? settings.rearCue : (dSpk ? 10 : -1)) : -1;
     if (rc !== rearCueSent && typeof REAR_CUES !== "undefined" && REAR_CUES) { rearCueSent = rc; rearCueMsg = rc === 10 ? { b: [[1000, 0.7, 1.5], [4300, 0.8, -1.8], [11000, 0.6, 0.9]] } : rc >= 0 && REAR_CUES[rc] ? REAR_CUES[rc] : null; if (typeof motionControls !== "undefined") motionControls.forEach(function (e) { if (e.rearCue) e.rearCue(rearCueMsg); }); }
-    if (key !== headMsgKey) { headMsgKey = key; headMsg = msg; if (typeof motionControls !== "undefined") motionControls.forEach(function (e) { if (e.headPose) e.headPose(msg); }); }
+    if (key !== headMsgKey) {
+      headMsgKey = key;
+      headMsg = msg;
+      if (typeof motionControls !== "undefined") motionControls.forEach(function (e) { if (e.headPose) e.headPose(msg); });
+      try { bridge.report("pose", JSON.stringify({ x: msg ? msg.x : 0, d: msg ? msg.d : 0 })); } catch (e) {}
+    }
   }
   var headMsg = null, headMsgKey = "", upCueSent = -2, upCueMsg = null, rearCueSent = -2, rearCueMsg = null;
   function headText() {

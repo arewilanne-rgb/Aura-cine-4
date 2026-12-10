@@ -101,6 +101,7 @@ data class AuraSettings(
     val look: AuraSoundLook = AuraSoundLook.AUTO,
     val dist: Float = 0.55f,
     val spkHalfMeters: Float = 0f, // 0f = auto from active DeviceProfile (0.159m S8U landscape, 0.155m generic)
+    val headOffsetMeters: Float = 0f, // lateral head offset (-0.20..+0.20m) from front camera tracking
     val hrtfProfile: Int = -1, // -1 = Auto suggestion, 0 = Proximite, 1 = Cinema, 2 = Large
     val impactAttackMs: Float = 6.0f, // 3..10 ms transient attack shaping
     val impactBodyMs: Float = 75.0f, // 40..120 ms low-end impact tail body
