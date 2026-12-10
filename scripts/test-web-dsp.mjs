@@ -1090,6 +1090,153 @@ test("21. Sharp transient hit causes zero post-hit dip pumping in high/mid bus",
   assert.ok(minTdBuf >= 0.9999, `Expected zero post-transient dip (< 1.0) in tdBuf, got ${minTdBuf.toFixed(5)}`);
 });
 
+// 22. Web speaker dialogue stability & Anti-Riser protection in Current and v66 Pure
+test("22. Current and v66 Pure keep sustained dialogue level stable under BS.1770 and reject slow swells (no pumping)", () => {
+  const n = Math.floor(FS * 3.5);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.45 + 0.55 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 3.4 * t)), 2);
+    const f0 = 152 + 18 * Math.sin(2 * Math.PI * 2.5 * t);
+    ph += (2 * Math.PI * f0) / FS;
+    const v = 0.16 * syll * (0.55 * Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.30 * Math.sin(6 * ph));
+    const ambL = 0.05 * Math.sin(2 * Math.PI * 520 * t);
+    const ambR = -0.05 * Math.sin(2 * Math.PI * 520 * t);
+    L[i] = v + ambL;
+    R[i] = v + ambR;
+  }
+  for (const mode of ["v66", "current"]) {
+    const res = runWorklet({ inL: L, inR: R, calMode: mode, speakerMode: 1, abMatch: true, s8uCal: true });
+    const earlyLufs = kWeightedLufs(res.outL, res.outR, 0.5, 1.3);
+    const lateLufs = kWeightedLufs(res.outL, res.outR, 2.6, 3.4);
+    assert.ok(
+      lateLufs >= earlyLufs - 1.0,
+      `${mode}: expected sustained dialogue not to drop > 1.0 LU (early=${earlyLufs.toFixed(2)}, late=${lateLufs.toFixed(2)})`
+    );
+  }
+
+  // Slow 450 ms swell vs sharp hit in Current mode -> Anti-Riser must suppress swell pumping
+  const nSw = Math.floor(FS * 0.5);
+  const swellL = new Float32Array(nSw);
+  const swellR = new Float32Array(nSw);
+  const hitL = new Float32Array(nSw);
+  const hitR = new Float32Array(nSw);
+  for (let i = 0; i < nSw; i++) {
+    const t = i / FS;
+    const u = t < 0.06 ? 0 : (t - 0.06) / 0.44;
+    const ampSw = 0.025 * Math.pow(20, u * u);
+    swellL[i] = swellR[i] = ampSw * (0.65 * Math.sin(2 * Math.PI * 95 * t) + 0.35 * Math.sin(2 * Math.PI * 340 * t));
+    const ampHit = t >= 0.25 && t < 0.285 ? 0.62 * Math.exp(-(t - 0.25) / 0.015) : 0.025;
+    hitL[i] = hitR[i] = ampHit * (0.70 * Math.sin(2 * Math.PI * 95 * t) + 0.30 * Math.sin(2 * Math.PI * 340 * t));
+  }
+  const measureMaxTdA = (inL, inR) => {
+    const Cls = loadWorkletClass();
+    const p = new Cls();
+    p.port.onmessage({ data: { cal: { mode: "current" } } });
+    const params = {
+      immersion: new Float32Array([0.75]),
+      voice: new Float32Array([0.6]),
+      bloom: new Float32Array([0.7]),
+      reflections: new Float32Array([0.14]),
+      subBody: new Float32Array([0.28]),
+      speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]),
+      volNorm: new Float32Array([0.6]),
+      lookMode: new Float32Array([2]),
+    };
+    let maxA = 0;
+    const startMeas = Math.floor(0.08 * FS);
+    for (let off = 0; off + 128 <= inL.length; off += 128) {
+      p.process([[inL.subarray(off, off + 128), inR.subarray(off, off + 128)]], [[new Float32Array(128), new Float32Array(128)]], params);
+      if (off >= startMeas && p.tdA > maxA) maxA = p.tdA;
+    }
+    return maxA;
+  };
+  const swTdA = measureMaxTdA(swellL, swellR);
+  const hitTdA = measureMaxTdA(hitL, hitR);
+  assert.ok(
+    hitTdA > 0.30 && hitTdA > swTdA * 1.45,
+    `Current mode Anti-Riser must reject slow swells (${swTdA.toFixed(3)}) vs true hits (${hitTdA.toFixed(3)})`
+  );
+});
+
+// 23. Cinema bass impact delivers punch without crushing or pumping simultaneous dialogue in Current & v66 Pure
+test("23. Cinema bass hits punch cleanly while leaving simultaneous centered voice un-pumped in Current & v66", () => {
+  const n = Math.floor(FS * 1.6);
+  const inL = new Float32Array(n);
+  const inR = new Float32Array(n);
+  const baseL = new Float32Array(n);
+  const baseR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const voice = 0.14 * Math.sin(2 * Math.PI * 1150 * t);
+    const impact = t >= 0.80 && t < 0.92 ? 0.56 * Math.exp(-(t - 0.80) / 0.032) * Math.sin(2 * Math.PI * 68 * t) : 0;
+    baseL[i] = voice;
+    baseR[i] = voice;
+    inL[i] = voice + impact;
+    inR[i] = voice + impact;
+  }
+  const voiceToneAmp = (res, s0, s1) => {
+    let c = 0, s = 0;
+    const i0 = Math.floor(s0 * FS), i1 = Math.floor(s1 * FS);
+    for (let i = i0; i < i1; i++) {
+      const m = 0.5 * (res.outL[i] + res.outR[i]);
+      const ph = (2 * Math.PI * 1150 * i) / FS;
+      c += m * Math.cos(ph);
+      s += m * Math.sin(ph);
+    }
+    return Math.hypot(c, s) / (i1 - i0);
+  };
+  for (const mode of ["v66", "current"]) {
+    const resBase = runWorklet({ inL: baseL, inR: baseR, calMode: mode, speakerMode: 1, abMatch: false, lookMode: 2 });
+    const resHit = runWorklet({ inL, inR, calMode: mode, speakerMode: 1, abMatch: false, lookMode: 2 });
+    const vPre = voiceToneAmp(resBase, 0.82, 0.92);
+    const vDuring = voiceToneAmp(resHit, 0.82, 0.92);
+    const vAfter = voiceToneAmp(resHit, 0.93, 1.05);
+    assert.ok(
+      vDuring >= vPre * 0.94 && vAfter >= vPre * 0.95 && resHit.proc.limFin >= 0.92,
+      `${mode}: expected voice tone during/after cinema bass hit to stay un-pumped (during/pre=${(vDuring / vPre).toFixed(3)}, after/pre=${(vAfter / vPre).toFixed(3)}, limFin=${resHit.proc.limFin.toFixed(3)})`
+    );
+  }
+});
+
+// 24. Anti-fatigue spectral shield and post-stage coordination prevent shrill/stacked vocal & speaker glare
+test("24. Anti-fatigue shield tames harsh 3.45 kHz dialogue peaks and Web player post-stage avoids 1.8 kHz / 98 Hz stacking", () => {
+  const n = Math.floor(FS * 1.4);
+  const shrillL = new Float32Array(n);
+  const shrillR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.3 + 0.7 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.0 * t)), 2);
+    const s = syll * (0.14 * Math.sin(2 * Math.PI * 220 * t) + 0.14 * Math.sin(2 * Math.PI * 3450 * t) + 0.08 * Math.sin(2 * Math.PI * 6800 * t));
+    shrillL[i] = s;
+    shrillR[i] = s;
+  }
+  for (const mode of ["v66", "current"]) {
+    const res = runWorklet({ inL: shrillL, inR: shrillR, calMode: mode, speakerMode: 1, abMatch: false });
+    assert.ok(
+      res.proc.cHarshCut > 0.08 && res.proc.cSibCut > 0.08,
+      `${mode}: expected anti-fatigue shield active on harsh dialogue (cHarshCut=${res.proc.cHarshCut.toFixed(3)}, cSibCut=${res.proc.cSibCut.toFixed(3)})`
+    );
+  }
+  const hudSrc = moduleSources[4];
+  assert.ok(
+    /calState\.mode\s*===\s*"v66"\s*\?\s*0\.12\s*:\s*0/.test(hudSrc),
+    "buildLight must avoid 0.48x 1.8 kHz msStage vocal stacking when TraverseeImmersionWorklet runs in v66 Pure"
+  );
+  assert.ok(
+    /var\s+postBassScale\s*=[\s\S]{0,240}\?\s*0\.45\s*:\s*0\.55/.test(hudSrc),
+    "buildLight must coordinate post-stage 98 Hz bass headroom across Current and v66 Pure on speakers"
+  );
+  const motionSrc = moduleSources[1];
+  assert.ok(
+    /tgt\s*<\s*0\.76\s*\?\s*0\.76/.test(motionSrc),
+    "AuraLimit slow level compensator must keep >= 0.76 floor to avoid dragging dialogue down"
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

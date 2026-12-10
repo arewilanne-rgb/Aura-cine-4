@@ -276,8 +276,8 @@
         var hOpen = !!(trackingBadge && trackingBadge.calOpen);
         var on = s.on && !s.blocked, imm = Math.max(0, Math.min(1, s.immersion || 0));
         var envDbNow = dolbyEnvelopeDb(s, on);
-        var speechAmtNow = (immersionNode && calState.mode !== "v66" ? 0 : 0.48) * Math.max(0, Math.min(1, s.voice || 0));
-        // Différentiel perçu des étages post-worklet (speech msStage actif en v66 + enveloppe Dolby 280 Hz)
+        var speechAmtNow = (immersionNode ? (calState.mode === "v66" ? 0.12 : 0) : 0.48) * Math.max(0, Math.min(1, s.voice || 0));
+        // Différentiel perçu des étages post-worklet (speech msStage dosé en v66 + enveloppe Dolby 280 Hz)
         var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28) * 100) / 100;
         var s8uCalOn = s.s8uCal !== false;
         var isLandNow = s.landscape !== false;
@@ -303,8 +303,8 @@
         glide(ac, rumble.frequency, s.external ? 12 : 62);
         glide(ac, bass.frequency, s.external ? 76 : 98); bass.Q.value = s.external ? 0.85 : 0.95;
         var rawBassGain = 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0);
-        // Évite le cumul non-gaté (+3,75 dB à 96-98 Hz) par-dessus la calibration 4 HP Tab S8 Ultra et le moteur grave protégé du worklet.
-        var postBassScale = (immersionNode && !s.external && s8uCalOn && (calState.mode === "next" || calState.mode === "custom") && rawBassGain > 0) ? 0.45 : 1.0;
+        // Évite le cumul non-gaté par-dessus le moteur grave protégé du worklet sur haut-parleurs (tous modes).
+        var postBassScale = (immersionNode && !s.external && rawBassGain > 0) ? ((s8uCalOn && (calState.mode === "next" || calState.mode === "custom")) ? 0.45 : 0.55) : 1.0;
         glide(ac, bass.gain, rawBassGain * postBassScale);
         look.set(on ? currentLook() : LOOKS.none);
         if (immersionNode) {
@@ -717,7 +717,7 @@
         // pas faire baisser le reste ; au casque, le grave a plus de place.
         to(rumble.frequency, s.external ? 12 : (s8uActive ? 68 : 52));
         to(lfeDirect.gain, on && s.external ? 0.5 : 0);
-        var low = s.external ? 0.84 : 0.398;
+        var low = s.external ? 0.84 : 0.485;
         if (lim && low !== lastLow) { lastLow = low; lim.port.postMessage({ low: low }); }
         // Timbre : refait seulement quand le volume, la sortie ou ta correction changent. En cas
         // d'erreur : égaliseur à plat (son sans timbre), le reste du réglage continue.

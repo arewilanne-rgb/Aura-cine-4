@@ -828,8 +828,8 @@ class AuraLimit extends AudioWorkletProcessor {
     this.relLow = 1 - Math.exp(-1 / (0.25 * sr)); this.relAll = 1 - Math.exp(-1 / (0.15 * sr));
     // Étage général : relâchement rapide (40 ms) après une crête isolée, lent (250 ms) quand la
     // limitation dure ; ainsi une crête ne creuse plus le passage qui suit.
-    this.relFast = 1 - Math.exp(-1 / (0.04 * sr)); this.relSlow = 1 - Math.exp(-1 / (0.25 * sr));
-    this.avgK = 1 - Math.exp(-1 / (0.3 * sr));
+    this.relFast = 1 - Math.exp(-1 / (0.065 * sr)); this.relSlow = 1 - Math.exp(-1 / (0.28 * sr));
+    this.avgK = 1 - Math.exp(-1 / (0.35 * sr));
     // Butterworth 2e ordre à 120 Hz, deux fois de suite = Linkwitz-Riley 4e ordre
     var w = 2 * Math.PI * 120 / sr, cw = Math.cos(w), al = Math.sin(w) / (2 * Math.SQRT1_2), a0 = 1 + al;
     this.lp = [(1 - cw) / 2 / a0, (1 - cw) / a0, (1 - cw) / 2 / a0, -2 * cw / a0, (1 - al) / a0];
@@ -837,15 +837,11 @@ class AuraLimit extends AudioWorkletProcessor {
     this.st = new Float64Array(16);          // états des 8 filtres (2 voies x 2 bandes x 2 étages)
     this.low = this.stage(); this.all = this.stage();
     this.dl = new Float32Array(this.D); this.dr = new Float32Array(this.D);
-    // Compensation de niveau : le son traité est ramené 0,5 dB sous le niveau de l'original, sur
-    // plusieurs secondes. Sans elle, les renforts rendaient le son plus fort que l'original et le
-    // limiteur, sollicité à chaque passage fort, écrasait la dynamique du film (-5,7 dB mesurés).
-    // Lente (baisse en ≈ 2 s, remontée en ≈ 6 s, 1,5 dB/s au plus) : l'écart entre scènes calmes et
-    // scènes fortes du film reste intact. Elle ne fait que baisser, jamais monter.
+    // Compensation de niveau : douce et lissée (≈ 3,2 s / 8 s) pour éviter toute baisse de voix.
     this.eP = 0; this.eR = 0; this.ag = 1; this.hpP = [0, 0, 0, 0]; this.hpR = [0, 0, 0, 0];
     this.hpA = Math.exp(-2 * Math.PI * 150 / sr);
-    this.kDown = 1 - Math.exp(-128 / (2 * sr)); this.kUp = 1 - Math.exp(-128 / (6 * sr));
-    this.slew = Math.pow(10, 1.5 / 20 * 128 / sr);
+    this.kDown = 1 - Math.exp(-128 / (3.2 * sr)); this.kUp = 1 - Math.exp(-128 / (8 * sr));
+    this.slew = Math.pow(10, 1.1 / 20 * 128 / sr);
     var self = this;
     this.port.onmessage = function (e) {
       if (e.data.dispose) { self.disposed = true; return; } if (e.data.low) self.lowCeil = e.data.low; };
@@ -909,7 +905,7 @@ class AuraLimit extends AudioWorkletProcessor {
       this.eR += (eR - this.eR) * (eR > this.eR ? this.kDown : this.kUp);
       if (this.eR > 1e-8 && this.eP > 1e-10) {
         var tgt = Math.sqrt(this.eR / this.eP) * 0.944;           // 0,5 dB sous l'original : marge pour les crêtes
-        tgt = tgt > 1 ? 1 : (tgt < 0.65 ? 0.65 : tgt);
+        tgt = tgt > 1 ? 1 : (tgt < 0.76 ? 0.76 : tgt);
         this.ag = tgt > g0 ? Math.min(tgt, g0 * this.slew) : Math.max(tgt, g0 / this.slew);
       }
     }

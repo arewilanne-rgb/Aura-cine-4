@@ -622,8 +622,8 @@
     function loudAt(f) {
       if (!G) return 0;
       var g = Math.max(0, atLog(ISO_F, G, f));
-      g *= f < 1000 ? (spk ? 0.8 * ramp(f, 90, 150) : 0.7 * ramp(f, 30, 45)) : 0.8;
-      return Math.min(g, f < 1000 ? (spk ? 8 : 10) : 5);
+      g *= f < 1000 ? (spk ? 0.8 * ramp(f, 90, 150) : 0.7 * ramp(f, 30, 45)) : (spk ? 0.58 : 0.75);
+      return Math.min(g, f < 1000 ? (spk ? 8 : 10) : (spk ? 3.5 : 4.8));
     }
     function voiceAt(f) { if (!spk || !G) return 0; var v = Math.max(0, Math.min(1, s.voice || 0)), u1 = Math.log2(Math.max(f, 1) / 850), u2 = Math.log2(Math.max(f, 1) / 2400); return v * (1.4 * Math.exp(-0.5 * u1 * u1) + 2.2 * Math.exp(-0.5 * u2 * u2)); }
     function hearAt(f) { return h ? atLog(h.f, h.g, f) * ramp(f, h.f[0] / 1.6, h.f[0]) * (1 - ramp(f, 14000, 18000)) : 0; }
@@ -1726,12 +1726,12 @@ pico.instantiate_detection_memory = function(size)
 
   // 20.1 : étalonnage sonore (voix expressives devant un grave tendu et articulé).
   var LOOKS = {
-    none:    {name:"Aucun", gain:1, burst:1, env:0, warm:0, harsh:0, pres:0.4, air:0, bass:0},
-    fantasy: {name:"C-drama / Fantasy", gain:1.24, burst:1.18, env:2.2, warm:0.7, harsh:-1.3, pres:1.6, air:2.5, bass:0.7},
-    action:  {name:"Action", gain:1.38, burst:1.72, env:1.5, warm:0.0, harsh:-1.1, pres:2.0, air:1.6, bass:1.1},
-    emotion: {name:"Émotion", gain:1.34, burst:1.34, env:3.6, warm:1.3, harsh:-2.4, pres:2.5, air:3.1, bass:1.3},
-    voice:   {name:"Voix / Nuit", gain:0.80, burst:0.65, env:0.4, warm:0.9, harsh:-1.8, pres:2.4, air:0.7, bass:-1.6},
-    concert: {name:"Concert / OST", gain:1.10, burst:0.98, env:1.9, warm:0.6, harsh:-0.8, pres:0.9, air:1.7, bass:0.6}
+    none:    {name:"Aucun", gain:1, burst:1, env:0, warm:0, harsh:0, pres:0.3, air:0, bass:0},
+    fantasy: {name:"C-drama / Fantasy", gain:1.24, burst:1.18, env:2.2, warm:0.7, harsh:-1.6, pres:1.1, air:1.8, bass:0.7},
+    action:  {name:"Action", gain:1.38, burst:1.72, env:1.5, warm:0.2, harsh:-1.6, pres:1.3, air:1.2, bass:1.3},
+    emotion: {name:"Émotion", gain:1.34, burst:1.34, env:3.6, warm:1.3, harsh:-2.6, pres:1.6, air:2.1, bass:1.3},
+    voice:   {name:"Voix / Nuit", gain:0.80, burst:0.65, env:0.4, warm:0.9, harsh:-2.1, pres:1.5, air:0.5, bass:-1.6},
+    concert: {name:"Concert / OST", gain:1.10, burst:0.98, env:1.9, warm:0.6, harsh:-1.2, pres:0.7, air:1.3, bass:0.6}
   };
   var lookName = (function () {
     try { var v = window.localStorage.getItem("auracine.look"); if (LOOKS[v]) return v; } catch (e) {}
