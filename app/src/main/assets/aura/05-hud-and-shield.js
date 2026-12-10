@@ -515,7 +515,8 @@
     // La sortie externe conserve le registre grave du programme.
     var rumble = filt(ac, "highpass", settings.external ? 12 : 52);
     rumble.Q.value = -3.0103; // Web Audio exprime le Q du passe-haut en dB.
-    sum.connect(rumble); rumble.connect(eqNodes[0]);
+    var look = lookStage(ac);
+    sum.connect(rumble); rumble.connect(look.input); look.output.connect(eqNodes[0]);
     var lfeFilter = filt(ac, "lowpass", 110), lfeDirect = gain(ac, 0);
     lfeFilter.Q.value = -3.0103;
     var lfeAlign = ac.createDelay(0.1);
@@ -586,7 +587,7 @@
       },
       apply: function () {
         var on = settings.on && !settings.blocked, s = settings;
-        var stamp = JSON.stringify([s, monitor.surround, dolbyEnv, tuneEnvOverride, userTune.env]);
+        var stamp = JSON.stringify([s, lookName, monitor.surround, dolbyEnv, tuneEnvOverride, userTune.env]);
         if (stamp === lastApplied && cineLevel === (s.cinema ? 1 : 0)) return;
         // Ouverture progressive du Mode Cinéma (≈ 2 s) ; « son normal » coupe et rétablit d'un coup.
         cineLevel += ((s.cinema ? 1 : 0) - cineLevel) * 0.5;
@@ -599,21 +600,19 @@
         // suit ne peut empêcher ce passage.
         to(wetOut.gain, on ? 1 : 0); to(dryOut.gain, on ? 0 : 1);
 
-        var imm = on ? mix(s.immersion || 0, 1) : 0;
+        var lkDef = on ? currentLook() : LOOKS.none;
+        look.set(lkDef);
+        var lookVoiceScale = on ? (lookName === "voice" ? 1.24 : lookName === "concert" ? 0.62 : lookName === "action" ? 1.12 : lookName === "emotion" ? 1.18 : 1.0) : 1.0;
+        var lookRoomScale = on ? (lookName === "voice" ? 0.25 : lookName === "action" ? 0.65 : lookName === "emotion" ? 1.28 : lookName === "fantasy" ? 1.22 : lookName === "concert" ? 1.32 : 1.0) : 1.0;
+        var lookWideScale = on ? (lookName === "voice" ? 0.65 : lookName === "emotion" ? 1.22 : lookName === "concert" ? 1.16 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
+        var lookPunchScale = on ? (lookName === "voice" ? 0.55 : lookName === "action" ? 1.35 : lookName === "emotion" ? 1.22 : lookName === "fantasy" ? 1.12 : 1.0) : 1.0;
+        var lookBassShift = on ? Math.max(-0.22, Math.min(0.45, (lkDef.bass || 0) * 0.10)) : 0;
+
+        var imm = on ? Math.max(0, Math.min(1.15, mix(s.immersion || 0, 1) * (lookName === "voice" ? 0.68 : 1.0))) : 0;
         // « Comparer sans Aura 3D » (pendant le réglage) : le même son d'essai, haut-parleurs nus
         var speakers = on && s.landscape && !s.external, aura3d = speakers && s.space === "aura" && !(s.test && s.cmpOff);
         // Position de la tête : suivie par la caméra quand elle te voit, sinon distance réglée
         var pz = s.pose && s.pose.d > 0 ? { x: +s.pose.x || 0, d: +s.pose.d } : { x: 0, d: +s.dist || 0.55 };
-        // Aura 3D complet (avec les modules) : chaque son placé, ambiance autour. L'Immersion règle :
-        //  - la largeur de la scène : 1,3 à 3,5 fois l'écran, et la poussée des sons vers l'extérieur ;
-        //  - l'exagération des indices (jusqu'à 80 %) : en vrai, une fuite d'environ -10 dB subsiste
-        //    entre haut-parleurs et oreilles, des indices plus forts que nature la compensent ;
-        //  - l'angle de l'ambiance (80° à 105°) ; son renfort ; les réflexions latérales.
-        //  - Couches (choix « Couches 3D ») : 2 = devant + côtés ; 3 = + arrière (sons en opposition de
-        //    phase, réverbération tardive, arrières d'un vrai 5.1) ; 4 = + hauteur (aigus de l'ambiance
-        //    et réverbération au-dessus de toi).
-        // Couches : chacune n'est active que si tu as choisi, à l'oreille, l'indice qui marche pour toi
-        // (« Régler Aura 3D ») ; -1 = couche coupée.
         var render = aura3d && useWorklet;
         var rc = s.rearCue >= 0 && s.rearCue <= 3 ? s.rearCue : -1, uc = s.upCue >= 0 && s.upCue <= 3 ? s.upCue : -1;
         var testCue = s.test ? /^(rear|up)([0-3])$/.exec(s.testMode || "") : null;
@@ -627,8 +626,8 @@
         }
         var layers = 2 + (rearOn ? 1 : 0) + (upOn ? 1 : 0);
         var rearAmt = rearOn ? 0.6 + 0.4 * imm : 0, upAmt = upOn ? 0.5 + 0.5 * imm : 0;
-        setScene(on ? s.voice : 0, useWorklet ? imm : 0, on && k > 0.5, !!s.external,
-          render ? { spread: 1.3 + 2.7 * imm, gamma: 1 - 0.35 * imm, exag: 0.8 * imm, amb: (80 + 25 * imm) * Math.PI / 180, x: pz.x, d: pz.d,
+        setScene(on ? Math.max(0, Math.min(1.25, (s.voice || 0) * lookVoiceScale)) : 0, useWorklet ? imm : 0, on && k > 0.5, !!s.external,
+          render ? { spread: 1.3 + 2.7 * imm * lookWideScale, gamma: 1 - 0.35 * imm, exag: 0.8 * imm * lookWideScale, amb: (80 + 25 * imm) * Math.PI / 180, x: pz.x, d: pz.d,
                      rear: rearAmt, height: upAmt, rearAmb: rearOn ? 0.35 + 0.2 * imm : 0,
                      rearCue: REAR_CUES[cueSel.rear], upCue: UP_CUES[cueSel.up], room: s.room >= 0 && s.room <= 1 ? s.room : 0.5 } : null);
         var sur = rearOn && monitor.surround;
@@ -638,11 +637,11 @@
         to(ltIn.gain, matrix ? 1 : 0);
         // Salle (curseur « Salle ») : échos de -12 dB (Salle 50 %, Immersion 50 %) à -3 dB (tout à fond)
         var room = s.room >= 0 && s.room <= 1 ? s.room : 0.5;
-        earlySend = speakers && useWorklet ? room * imm * (render ? 0.48 : 0.38) : 0;
+        earlySend = speakers && useWorklet ? room * imm * lookRoomScale * (render ? 0.48 : 0.38) : 0;
         // Haut-parleurs à l'horizontale : espace « Dolby » (Dolby Atmos spatialise ; on ouvre juste
         // un peu les côtés) ou « Aura 3D » (annulation de diaphonie, Dolby Atmos coupé).
         // Casque : pas de diaphonie à compenser, on ouvre simplement les côtés (jusqu'à +4 dB).
-        wide.set(speakers && !aura3d ? imm : 0, on && s.external ? Math.pow(10, 4 * imm / 20) : 1);
+        wide.set(speakers && !aura3d ? imm * lookWideScale : 0, on && s.external ? Math.pow(10, 4 * imm * lookWideScale / 20) : 1);
         wide.envelop(dolbyEnvelopeDb(s, on));
         // Rendu 3D : le son est déjà calculé pour chaque oreille, l'annulation doit être complète.
         // Sans modules (repli) : annulation dosée par l'Immersion ; son d'essai : effet franc.
@@ -673,8 +672,9 @@
           }
         }
         var bassScale = vbMul * (s.external ? 0.18 : 1);
-        setBass(on ? mix(s.bass, Math.max(s.bass, 0.65)) * bassScale : 0,
-                on ? mix(s.punch || 0, 0.85) * bassScale : 0);
+        var bassDrive = Math.max(0, Math.min(1.25, mix(s.bass, Math.max(s.bass, 0.65)) + lookBassShift));
+        var punchDrive = Math.max(0, Math.min(1.35, mix(s.punch || 0, 0.85) * lookPunchScale));
+        setBass(on ? bassDrive * bassScale : 0, on ? punchDrive * bassScale : 0);
         // Plus aucune compression : elle écrasait la dynamique du film (impression de son
         // « compressé »). Le compresseur reste neutre ; seule la sécurité anti-saturation agit.
 
@@ -685,8 +685,8 @@
         // Plan du fond : l'ambiance a sa réverbération lointaine (jamais les voix), d'autant plus que la
         // Salle est présente ; elle est aussi un peu baissée (plus loin = moins fort, voir setScene).
         // réverbération lointaine de l'ambiance : de -14 dB (Salle 50 %, Immersion 50 %) à -6 dB (à fond)
-        farSend = render ? room * imm * 0.16 : 0;
-        lateSend = Math.max(rearOn || upOn ? 0.05 + 0.12 * imm : 0, 0.25 * k);
+        farSend = render ? room * imm * 0.16 * lookRoomScale : 0;
+        lateSend = Math.max(rearOn || upOn ? 0.05 + 0.12 * imm : 0, 0.25 * k) * lookRoomScale;
         if (!s.external && useWorklet) lateSend *= room;
         blendRoom();
         to(hallDirect.gain, rearOn || upOn ? 0 : 1);

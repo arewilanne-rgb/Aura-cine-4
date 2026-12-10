@@ -700,6 +700,11 @@
       if (autoLook !== lookName) {
         lookName = autoLook;
         sendTune();
+        if (typeof chains !== "undefined" && chains.length) {
+          for (var ciL = 0; ciL < chains.length; ciL++) {
+            try { chains[ciL].apply(); } catch (e) {}
+          }
+        }
       }
     } else if (typeof settings.look === "string" && LOOKS[settings.look] && settings.look !== lookName) {
       saveLook(settings.look);

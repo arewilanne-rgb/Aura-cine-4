@@ -139,6 +139,7 @@ function runWorklet({
   abMatch = true,
   s8uCal = true,
   landscape = true,
+  lookMode = 0,
   ctrlFn = null,
 }) {
   const Cls = loadWorkletClass();
@@ -175,7 +176,7 @@ function runWorklet({
     speakerMode: new Float32Array([speakerMode]),
     dolby20: new Float32Array([0]),
     volNorm: new Float32Array([0.6]),
-    lookMode: new Float32Array([0]),
+    lookMode: new Float32Array([lookMode]),
   };
 
   for (let offset = 0; offset + 128 <= N; offset += 128) {
@@ -796,6 +797,39 @@ test("15. Speaker-change tracking, personalized Head-Pose XTC, 3 HRTF profiles, 
       Number.isFinite(msg.correlation) &&
       Number.isFinite(msg.stereoWidth),
     `Expected complete 20/20 objective telemetry in diagnostic message, got ${JSON.stringify(msg)}`
+  );
+});
+
+// 16. Étalonnage sonore (Sound Look) wiring in Cinema/Aura3D build() + contrast preserved under BS.1770 A/B matching
+test("16. Sound Look works in Cinema/Aura3D build() and keeps distinct character under BS.1770 abMatch=true", () => {
+  const hudSrc = moduleSources[4];
+  const buildBody = hudSrc.slice(hudSrc.indexOf("function build("));
+  assert.ok(
+    buildBody.includes("lookStage(ac)") &&
+      buildBody.includes("currentLook()") &&
+      buildBody.includes("look.set("),
+    "build() (Cinema & Aura 3D modes) must wire lookStage(ac) and apply currentLook()"
+  );
+
+  const { L, R } = makeStereoComplex(3.0);
+  const baseRes = runWorklet({ inL: L, inR: R, calMode: "next", lookMode: 0, abMatch: true });
+  const emoRes = runWorklet({ inL: L, inR: R, calMode: "next", lookMode: 3, abMatch: true });
+  const voiceRes = runWorklet({ inL: L, inR: R, calMode: "next", lookMode: 4, abMatch: true });
+  const actionRes = runWorklet({ inL: L, inR: R, calMode: "next", lookMode: 2, abMatch: true });
+
+  const diffEmo = maxDiff(baseRes.outL, emoRes.outL);
+  const diffVoice = maxDiff(baseRes.outL, voiceRes.outL);
+  const diffAction = maxDiff(baseRes.outL, actionRes.outL);
+  assert.ok(
+    diffEmo > 0.025 && diffVoice > 0.025 && diffAction > 0.015,
+    `Sound Looks must produce strong audible deltas under abMatch=true (emo=${diffEmo.toFixed(4)}, voice=${diffVoice.toFixed(4)}, action=${diffAction.toFixed(4)})`
+  );
+
+  const emoLufs = kWeightedLufs(emoRes.outL, emoRes.outR, 1.5, 2.9);
+  const voiceLufs = kWeightedLufs(voiceRes.outL, voiceRes.outR, 1.5, 2.9);
+  assert.ok(
+    emoLufs > voiceLufs + 1.0,
+    `EMOTION must retain richer loudness/scale vs VOICE night mode under abMatch=true (emo=${emoLufs.toFixed(2)} LU, voice=${voiceLufs.toFixed(2)} LU)`
   );
 });
 

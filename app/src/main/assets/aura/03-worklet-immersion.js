@@ -1116,7 +1116,7 @@ const lOutDb=-0.691+4.342944819*Math.log((blkOutKw/n)*this.abGainLin*this.abGain
 this.lufsIn+=.08*(Math.max(-70,lInDb)-this.lufsIn);
 this.lufsOut+=.08*(Math.max(-70,lOutDb)-this.lufsOut);
 if(this.abSettleBlk>0){this.abSettleBlk--;}
-else if(!this.abLock&&lInDb>-54&&this.activeDrive>.5){
+else if(!this.abLock&&lookId===0&&lInDb>-54&&this.activeDrive>.5){
 const extPwr=Math.pow(10,this.abExtDb*0.1);
 const outMeanExt=outMean*extPwr;
 const aSlow=1-Math.exp(-n/(4.5*this.fs));

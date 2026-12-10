@@ -725,6 +725,59 @@ class AuraNativeDspProcessorTest {
             harshEmo < harshAuto * 0.88,
         )
     }
+
+    @Test
+    fun allSoundLooksProduceDistinctSignaturesWithAbMatchActive() {
+        val input = generateComplexScene(2.4)
+        val looksToTest = listOf(
+            com.example.data.AuraSoundLook.NONE,
+            com.example.data.AuraSoundLook.FANTASY,
+            com.example.data.AuraSoundLook.ACTION,
+            com.example.data.AuraSoundLook.EMOTION,
+            com.example.data.AuraSoundLook.VOICE,
+            com.example.data.AuraSoundLook.CONCERT,
+        )
+        val outputs = looksToTest.associateWith { look ->
+            runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(
+                    calMode = AuraCalMode.NEXT,
+                    look = look,
+                    abMatchEnabled = true,
+                    tabS8UltraCalEnabled = true,
+                    isExternalOutput = false,
+                ),
+                input,
+            )
+        }
+        val ref = outputs[com.example.data.AuraSoundLook.NONE]!!
+        for (look in looksToTest.filter { it != com.example.data.AuraSoundLook.NONE }) {
+            val out = outputs[look]!!
+            for (s in out) {
+                assertTrue("Look $look emitted non-finite or clipped sample", s.isFinite() && abs(s) <= 1.0f)
+            }
+            val diff = maxAbsDiff(out, ref)
+            assertTrue(
+                "Look $look must differ noticeably from NONE even with abMatchEnabled=true (diff=$diff)",
+                diff > 0.015,
+            )
+        }
+        // Pairwise contrast: VOICE night mode must be gentler/narrower than EMOTION and ACTION
+        val start = (sampleRate * 1.0).toInt()
+        val end = (sampleRate * 2.3).toInt()
+        val voiceDb = rmsDb(outputs[com.example.data.AuraSoundLook.VOICE]!!, start, end)
+        val emoDb = rmsDb(outputs[com.example.data.AuraSoundLook.EMOTION]!!, start, end)
+        val fanActionDiff = maxAbsDiff(
+            outputs[com.example.data.AuraSoundLook.FANTASY]!!,
+            outputs[com.example.data.AuraSoundLook.ACTION]!!,
+        )
+        val conActionDiff = maxAbsDiff(
+            outputs[com.example.data.AuraSoundLook.CONCERT]!!,
+            outputs[com.example.data.AuraSoundLook.ACTION]!!,
+        )
+        assertTrue("EMOTION ($emoDb dB) must stay clearly richer than VOICE night ($voiceDb dB)", emoDb > voiceDb + 1.0)
+        assertTrue("FANTASY vs ACTION must have distinct timbres (diff=$fanActionDiff)", fanActionDiff > 0.02)
+        assertTrue("CONCERT vs ACTION must have distinct timbres (diff=$conActionDiff)", conActionDiff > 0.02)
+    }
 }
 
 

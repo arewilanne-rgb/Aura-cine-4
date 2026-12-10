@@ -1737,6 +1737,11 @@ pico.instantiate_detection_memory = function(size)
     lookName = LOOKS[name] ? name : "none";
     try { window.localStorage.setItem("auracine.look", lookName); } catch (e) {}
     sendTune();
+    if (typeof chains !== "undefined" && chains.length) {
+      for (var ciS = 0; ciS < chains.length; ciS++) {
+        try { chains[ciS].apply(); } catch (e) {}
+      }
+    }
   }
   function lookStage(ac) {
     var split = ac.createChannelSplitter(2), merge = ac.createChannelMerger(2), mid = ac.createGain(), side = ac.createGain();
