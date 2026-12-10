@@ -996,6 +996,100 @@ test("18. Expanded 3D module widens holographic stage & overhead lift without th
   );
 });
 
+// 19. Sustained 3.5s speech does not collapse mid-phrase from floor creep or get pulled down by BS.1770
+test("19. Sustained 3.5s dialogue maintains stable dlgConf and level under BS.1770 abMatch=true", () => {
+  const n = Math.floor(FS * 3.5);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.45 + 0.55 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 3.4 * t)), 2);
+    const f0 = 155 + 18 * Math.sin(2 * Math.PI * 2.5 * t);
+    ph += (2 * Math.PI * f0) / FS;
+    const v =
+      0.16 *
+      syll *
+      (0.55 * Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.32 * Math.sin(6 * ph) + 0.25 * Math.sin(11 * ph));
+    const ambL = 0.04 * Math.sin(2 * Math.PI * 520 * t);
+    const ambR = -0.04 * Math.sin(2 * Math.PI * 520 * t);
+    L[i] = v + ambL;
+    R[i] = v + ambR;
+  }
+  const res = runWorklet({ inL: L, inR: R, calMode: "next", abMatch: true, s8uCal: true });
+  assert.ok(
+    res.proc.dlgConf > 0.50,
+    `Expected dlgConf > 0.50 after 3.5s sustained speech (got ${res.proc.dlgConf.toFixed(3)})`
+  );
+  const earlyLufs = kWeightedLufs(res.outL, res.outR, 0.5, 1.3);
+  const lateLufs = kWeightedLufs(res.outL, res.outR, 2.6, 3.4);
+  assert.ok(
+    lateLufs >= earlyLufs - 1.2,
+    `Expected late phrase loudness (${lateLufs.toFixed(2)} LU) not to drop > 1.2 LU below early phrase (${earlyLufs.toFixed(2)} LU)`
+  );
+});
+
+// 20. Smooth raised-cosine Bark weights prevent staircase frequency steps across 800/1250/1900 Hz boundaries
+test("20. Bark STFT side weights transition smoothly without brick-wall jumps across band borders", () => {
+  const Cls = loadWorkletClass();
+  const proc = new Cls();
+  const binHz = FS / proc.vfN;
+  const kLow = Math.round(740 / binHz);
+  const kHigh = Math.round(860 / binHz);
+  // Simulate uniform barkDuck gradient across bands 2 -> 3 (border 800 Hz)
+  proc.barkDuck[2] = 0.60;
+  proc.barkDuck[3] = 0.10;
+  const effAt = (k) => {
+    const b0 = proc.barkLo[k],
+      b1 = proc.barkHi[k];
+    return (b0 >= 0 ? proc.barkDuck[b0] * proc.barkWLo[k] : 0) + (b1 >= 0 ? proc.barkDuck[b1] * proc.barkWHi[k] : 0);
+  };
+  let maxStep = 0;
+  for (let k = kLow; k < kHigh; k++) {
+    const s = Math.abs(effAt(k + 1) - effAt(k));
+    if (s > maxStep) maxStep = s;
+  }
+  assert.ok(maxStep < 0.25, `Expected smooth inter-bin Bark step < 0.25 across 800 Hz border, got ${maxStep.toFixed(3)}`);
+});
+
+// 21. No post-transient high-bus dip pumping after sharp percussive hits
+test("21. Sharp transient hit causes zero post-hit dip pumping in high/mid bus", () => {
+  const n = Math.floor(FS * 1.0);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const hit = t >= 0.40 && t < 0.43 ? 0.55 * Math.exp(-(t - 0.40) / 0.008) : 0;
+    const pad = 0.10 * Math.sin(2 * Math.PI * 1600 * t);
+    L[i] = hit * Math.sin(2 * Math.PI * 110 * t) + pad;
+    R[i] = hit * Math.sin(2 * Math.PI * 110 * t) + pad;
+  }
+  const Cls = loadWorkletClass();
+  const p = new Cls();
+  p.port.onmessage({ data: { cal: { mode: "next" }, abMatch: false } });
+  const params = {
+    immersion: new Float32Array([0.75]),
+    voice: new Float32Array([0.6]),
+    bloom: new Float32Array([0.7]),
+    reflections: new Float32Array([0.14]),
+    subBody: new Float32Array([0.28]),
+    speakerMode: new Float32Array([1]),
+    dolby20: new Float32Array([0]),
+    volNorm: new Float32Array([0.6]),
+    lookMode: new Float32Array([2]),
+  };
+  let minTdBuf = 1.0;
+  for (let off = 0; off + 128 <= n; off += 128) {
+    const bL = new Float32Array(128);
+    const bR = new Float32Array(128);
+    p.process([[L.subarray(off, off + 128), R.subarray(off, off + 128)]], [[bL, bR]], params);
+    for (let j = 0; j < p.tdBuf.length; j++) {
+      if (p.tdBuf[j] < minTdBuf) minTdBuf = p.tdBuf[j];
+    }
+  }
+  assert.ok(minTdBuf >= 0.9999, `Expected zero post-transient dip (< 1.0) in tdBuf, got ${minTdBuf.toFixed(5)}`);
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

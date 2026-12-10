@@ -428,7 +428,7 @@ class AuraScene extends AudioWorkletProcessor {
             var E = xLr * xLr + xLi * xLi + xRr * xRr + xRi * xRi;
             this.es[k] += (E - this.es[k]) * 0.15;
             var es = this.es[k], nf = this.nf[k];
-            if (nf < 0) nf = es; else if (es < nf) nf += (es - nf) * 0.2; else nf *= 1.0015;
+            if (nf < 0) nf = es; else if (es < nf) nf += (es - nf) * 0.2; else if (!(this.act > 0.35 && this.sm[k] > 0.40)) nf *= 1.0015;
             this.nf[k] = nf;
             var over = 10 * Math.log10((es + 1e-12) / (nf + 1e-12));
             var gate = (over - 6) / 8; gate = gate < 0 ? 0 : (gate > 1 ? 1 : gate);
@@ -909,7 +909,7 @@ class AuraLimit extends AudioWorkletProcessor {
       this.eR += (eR - this.eR) * (eR > this.eR ? this.kDown : this.kUp);
       if (this.eR > 1e-8 && this.eP > 1e-10) {
         var tgt = Math.sqrt(this.eR / this.eP) * 0.944;           // 0,5 dB sous l'original : marge pour les crêtes
-        tgt = tgt > 1 ? 1 : (tgt < 0.35 ? 0.35 : tgt);
+        tgt = tgt > 1 ? 1 : (tgt < 0.65 ? 0.65 : tgt);
         this.ag = tgt > g0 ? Math.min(tgt, g0 * this.slew) : Math.max(tgt, g0 / this.slew);
       }
     }

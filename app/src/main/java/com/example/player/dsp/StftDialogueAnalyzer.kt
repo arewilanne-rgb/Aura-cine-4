@@ -50,7 +50,10 @@ class StftDialogueAnalyzer {
     private var stftSpC = DoubleArray(256)
     private var stftSpCs = DoubleArray(256)
     private var stftWVoc = DoubleArray(256)
-    private var stftBarkIdx = IntArray(256) { -1 }
+    private var stftBarkLo = IntArray(256) { -1 }
+    private var stftBarkHi = IntArray(256) { -1 }
+    private var stftBarkWLo = DoubleArray(256)
+    private var stftBarkWHi = DoubleArray(256)
     private val eBarkC = DoubleArray(8)
     private val eBarkBg = DoubleArray(8)
     val barkDuck = DoubleArray(8)
@@ -141,7 +144,10 @@ class StftDialogueAnalyzer {
             stftSpC = DoubleArray(h)
             stftSpCs = DoubleArray(h)
             stftWVoc = DoubleArray(h)
-            stftBarkIdx = IntArray(h) { -1 }
+            stftBarkLo = IntArray(h) { -1 }
+            stftBarkHi = IntArray(h) { -1 }
+            stftBarkWLo = DoubleArray(h)
+            stftBarkWHi = DoubleArray(h)
         }
 
         var bits = 0
@@ -158,8 +164,8 @@ class StftDialogueAnalyzer {
         }
 
         val hopS = h / fs
-        // 8 Bark bands spanning strictly 150 Hz – 5 kHz for Dialogue Priority Side ducking
-        val bEdges = doubleArrayOf(150.0, 270.0, 440.0, 700.0, 1100.0, 1750.0, 2650.0, 3700.0, 5000.0)
+        // 8 Bark bands spanning strictly 150 Hz – 5 kHz with raised-cosine inter-band transitions
+        val bMids = doubleArrayOf(210.0, 355.0, 570.0, 900.0, 1425.0, 2200.0, 3175.0, 4350.0)
         for (k in 0 until h) {
             fftCos[k] = cos(2.0 * PI * k / n)
             fftSin[k] = sin(2.0 * PI * k / n)
@@ -173,14 +179,34 @@ class StftDialogueAnalyzer {
                 f <= 5000.0 -> 0.50 * (5000.0 - f) / 1600.0
                 else -> 0.0
             }
-            var bFound = -1
-            for (b in 0 until 8) {
-                if (f >= bEdges[b] && f < bEdges[b + 1]) {
-                    bFound = b
-                    break
+            stftBarkLo[k] = -1
+            stftBarkHi[k] = -1
+            stftBarkWLo[k] = 0.0
+            stftBarkWHi[k] = 0.0
+            if (f > 150.0 && f < 5000.0) {
+                when {
+                    f <= bMids[0] -> {
+                        stftBarkLo[k] = 0
+                        stftBarkWLo[k] = 0.5 - 0.5 * cos(PI * (f - 150.0) / (bMids[0] - 150.0))
+                    }
+                    f >= bMids[7] -> {
+                        stftBarkLo[k] = 7
+                        stftBarkWLo[k] = 0.5 - 0.5 * cos(PI * (5000.0 - f) / (5000.0 - bMids[7]))
+                    }
+                    else -> {
+                        for (b in 0 until 7) {
+                            if (f >= bMids[b] && f <= bMids[b + 1]) {
+                                val t = 0.5 - 0.5 * cos(PI * (f - bMids[b]) / (bMids[b + 1] - bMids[b]))
+                                stftBarkLo[k] = b
+                                stftBarkHi[k] = b + 1
+                                stftBarkWLo[k] = 1.0 - t
+                                stftBarkWHi[k] = t
+                                break
+                            }
+                        }
+                    }
                 }
             }
-            stftBarkIdx[k] = bFound
         }
 
         stftACoh = exp(-hopS / 0.056)
@@ -339,7 +365,10 @@ class StftDialogueAnalyzer {
                 val pmc = cr * cr + ci * ci
                 val pmS = aFlM * stftPmc[k] + bFlM * pmc + 1e-24
                 stftPmc[k] = pmS
-                val fl = stftFlC[k] * flRise
+                val wv = stftWVoc[k]
+                val voiceFloorHold = (stftVocGate > 0.20 || prevVocGateSmooth > 0.20 ||
+                    (stftHarmonicity > 0.28 && stftCoherence > 0.55)) && wC > 0.40 && wv > 0.0
+                val fl = if (voiceFloorHold) stftFlC[k] else stftFlC[k] * flRise
                 stftFlC[k] = if (fl < pmS * 0.46) fl else pmS * 0.46
                 val pmr = 0.5 * (rlr * rlr + rli * rli + rrr * rrr + rri * rri)
 
@@ -352,7 +381,6 @@ class StftDialogueAnalyzer {
                 } else if (fHz in 500.0..2500.0) {
                     eFormant += pmc
                 }
-                val wv = stftWVoc[k]
                 if (wv > 0.0) {
                     eMidU += pmc
                     eDiffU += pmr * af
@@ -366,10 +394,17 @@ class StftDialogueAnalyzer {
                     if (pmS > maxVocBinPwr) maxVocBinPwr = pmS
                     vocBinCount++
                 }
-                val b = stftBarkIdx[k]
-                if (b >= 0) {
-                    eBarkC[b] += max(0.0, pmS - stftFlC[k]) * wv
-                    eBarkBg[b] += pmr + stftFlC[k]
+                val b0 = stftBarkLo[k]
+                val b1 = stftBarkHi[k]
+                if (b0 >= 0) {
+                    val w0 = stftBarkWLo[k]
+                    eBarkC[b0] += max(0.0, pmS - stftFlC[k]) * wv * w0
+                    eBarkBg[b0] += (pmr + stftFlC[k]) * w0
+                }
+                if (b1 >= 0) {
+                    val w1 = stftBarkWHi[k]
+                    eBarkC[b1] += max(0.0, pmS - stftFlC[k]) * wv * w1
+                    eBarkBg[b1] += (pmr + stftFlC[k]) * w1
                 }
             }
 
@@ -484,7 +519,10 @@ class StftDialogueAnalyzer {
             val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
             val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
             val effHarmGuard = max(harmonicGuard, 0.72 * stftSyllabicMod * coherenceGuard)
-            val subDomGuard = smoothStep(0.012, 0.055, eVoc / (eSubLow + eVoc + 1e-20))
+            val subDomGuard = max(
+                smoothStep(0.0012, 0.009, eVoc / (eSubLow + eVoc + 1e-20)),
+                smoothStep(0.012, 0.028, rmsVoc),
+            )
             val effSnrGate = smoothStep(2.0 - 0.75 * stftSyllabicMod, 9.0 - 2.0 * stftSyllabicMod, snrVoc)
             val vocTgt = (smoothStep(0.0025, 0.0090, rmsVoc) *
                 smoothStep(0.35, 0.68, stftCenterPurity) *
@@ -547,15 +585,17 @@ class StftDialogueAnalyzer {
 
             val spK = stftSpCs[k]
             val wv = stftWVoc[k]
-            val b = stftBarkIdx[k]
-            // Bark ducking applies ONLY inside 150 Hz–5 kHz (b in 0..7); <150 Hz and >5 kHz stay untouched!
-            val bDk = if (b >= 0) barkDuck[b] else 0.0
+            val b0 = stftBarkLo[k]
+            val b1 = stftBarkHi[k]
+            // Smooth Bark ducking strictly inside 150 Hz–5 kHz; <150 Hz and >5 kHz remain 0.0 untouched
+            val bDk = (if (b0 >= 0) barkDuck[b0] * stftBarkWLo[k] else 0.0) +
+                (if (b1 >= 0) barkDuck[b1] * stftBarkWHi[k] else 0.0)
 
             val spForm = smoothStep(0.18, 0.62, spK) * wv
             val gc = 1.0 + 0.24 * effPlaneSep * spForm * dlgEff
-            val gMidNoiseRecess = (1.0 - planeRecess * (1.0 - spK) * af) * (1.0 - 0.55 * bDk * (1.0 - spForm))
-            val gSideRem = (1.0 - 0.72 * bDk) * ((1.0 - af) + af * ambKeep)
-            val gMidRem = (1.0 - 0.60 * bDk) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
+            val gMidNoiseRecess = 1.0 - planeRecess * (1.0 - spK) * af
+            val gSideRem = (1.0 - 0.45 * bDk) * ((1.0 - af) + af * ambKeep)
+            val gMidRem = (1.0 - 0.34 * bDk * (1.0 - 0.60 * spForm)) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
 
             val mRemR = 0.5 * (rlr + rrr) * gMidRem
             val mRemI = 0.5 * (rli + rri) * gMidRem

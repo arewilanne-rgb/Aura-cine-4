@@ -309,4 +309,71 @@ class StftDialogueAnalyzerTest {
             avgSpeechSyll > avgSteadySyll + 0.30 && avgSpeechSyll > 0.40 && avgSteadySyll < 0.15,
         )
     }
+
+    @Test
+    fun sustainedVoicedSpeechDoesNotCollapseFromSpectralFloorCreep() {
+        val stft = StftDialogueAnalyzer().apply { prepare(sampleRate) }
+        val frames = (sampleRate * 3.0).toInt()
+        var gateAt06s = 0.0
+        var minGateAfterSettled = 1.0
+
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val syll = 0.55 + 0.45 * sin(2.0 * PI * 3.6 * t)
+            val voice = syll * (
+                0.15 * sin(2.0 * PI * 170.0 * t) +
+                    0.12 * sin(2.0 * PI * 340.0 * t) +
+                    0.10 * sin(2.0 * PI * 510.0 * t) +
+                    0.09 * sin(2.0 * PI * 1020.0 * t) +
+                    0.07 * sin(2.0 * PI * 1870.0 * t)
+                )
+            stft.pushSample(
+                rawL = voice,
+                rawR = voice,
+                effPlaneSep = 1.0,
+                effAmb = 1.0,
+                voiceSetting = 0.70,
+                prevVocGateSmooth = stft.stftVocGate,
+                reducedCpuTier = false,
+            )
+            if (n == (sampleRate * 0.6).toInt()) gateAt06s = stft.stftVocGate
+            if (n >= (sampleRate * 0.6).toInt() && stft.stftVocGate < minGateAfterSettled) {
+                minGateAfterSettled = stft.stftVocGate
+            }
+        }
+
+        assertTrue(
+            "Sustained 3.0s speech must keep stftVocGate > 0.65 without floor creep drop " +
+                "(gateAt0.6s=$gateAt06s, minAfter=$minGateAfterSettled, end=${stft.stftVocGate})",
+            minGateAfterSettled > 0.65 && stft.stftVocGate > 0.65,
+        )
+    }
+
+    @Test
+    fun dialogueStaysActiveUnderHeavyLowBassWhilePureSubStaysOff() {
+        val frames = (sampleRate * 1.4).toInt()
+        val stftMixed = StftDialogueAnalyzer().apply { prepare(sampleRate) }
+        val stftSubOnly = StftDialogueAnalyzer().apply { prepare(sampleRate) }
+
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val heavySub = 0.48 * sin(2.0 * PI * 58.0 * t)
+            val speech = (0.55 + 0.45 * sin(2.0 * PI * 3.8 * t)) * (
+                0.08 * sin(2.0 * PI * 200.0 * t) +
+                    0.09 * sin(2.0 * PI * 800.0 * t) +
+                    0.07 * sin(2.0 * PI * 1800.0 * t)
+                )
+            stftMixed.pushSample(heavySub + speech, heavySub + speech, 1.0, 1.0, 0.75, stftMixed.stftVocGate, false)
+            stftSubOnly.pushSample(heavySub, heavySub, 1.0, 1.0, 0.75, stftSubOnly.stftVocGate, false)
+        }
+
+        assertTrue(
+            "Active centered dialogue over heavy 58 Hz LFE must keep stftVocGate > 0.55 (got ${stftMixed.stftVocGate})",
+            stftMixed.stftVocGate > 0.55,
+        )
+        assertTrue(
+            "Pure 58 Hz sub without speech must remain gated off (< 0.05, got ${stftSubOnly.stftVocGate})",
+            stftSubOnly.stftVocGate < 0.05,
+        )
+    }
 }

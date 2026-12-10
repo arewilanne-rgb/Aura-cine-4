@@ -394,4 +394,61 @@ class LimiterTest {
             abs(gain48Db - gain96Db) < 0.03,
         )
     }
+
+    @Test
+    fun bs1770CompensatesActiveVocalLiftAndDecaysWhenLeavingBaselineLook() {
+        val limiter = Limiter().apply { prepare(sampleRate) }
+        val f = makeBaseFrame().apply {
+            abMatchEnabled = true
+            abMatchLocked = false
+            vocGateSmooth = 0.92
+            vBassDelta = 0.0
+            isBaselineLook = true
+        }
+
+        // Simulate realistic active dialogue where K-weighted clarity boost makes proc ~+1.5 dB hotter than ref
+        val frames = (sampleRate * 2.0).toInt()
+        for (n in 0 until frames) {
+            val ref = 0.14 * sin(2.0 * PI * 1400.0 * n / sampleRate)
+            limiter.trackDryInput(ref, ref, f)
+            f.midOut = ref * 1.19
+            f.sideBase = 0.0
+            f.refAlignedL = ref; f.refAlignedR = ref
+            f.abGainLinSm = limiter.abGainLin
+            limiter.process(f)
+            if ((n + 1) % 64 == 0) limiter.updateControlRate(f)
+        }
+        assertTrue(
+            "Active centered vocal clarity boost should NOT sink BS.1770 master gain below -0.3 dB (got ${limiter.abGainDbSmooth} dB)",
+            limiter.abGainDbSmooth >= -0.30,
+        )
+
+        // Now force negative baseline gain on a fresh run, switch away from baseline Look, and confirm smooth return toward 0.0 dB
+        limiter.reset()
+        f.vocGateSmooth = 0.0
+        for (n in 0 until (sampleRate * 1.6).toInt()) {
+            val ref = 0.14 * sin(2.0 * PI * 1000.0 * n / sampleRate)
+            f.midOut = ref * 1.55
+            f.refAlignedL = ref; f.refAlignedR = ref
+            f.abGainLinSm = limiter.abGainLin
+            limiter.process(f)
+            if ((n + 1) % 64 == 0) limiter.updateControlRate(f)
+        }
+        val beforeLookSwitch = limiter.abGainDbSmooth
+        assertTrue("Precondition: BS.1770 moved negative (< -1.0 dB, got $beforeLookSwitch)", beforeLookSwitch < -1.0)
+
+        f.isBaselineLook = false
+        for (n in 0 until (sampleRate * 0.6).toInt()) {
+            val ref = 0.14 * sin(2.0 * PI * 1000.0 * n / sampleRate)
+            f.midOut = ref * 1.55
+            f.refAlignedL = ref; f.refAlignedR = ref
+            f.abGainLinSm = limiter.abGainLin
+            limiter.process(f)
+            if ((n + 1) % 64 == 0) limiter.updateControlRate(f)
+        }
+        assertTrue(
+            "Leaving baseline Look must smoothly decay negative gain back toward 0 dB (before=$beforeLookSwitch, after=${limiter.abGainDbSmooth})",
+            limiter.abGainDbSmooth > beforeLookSwitch + 0.5,
+        )
+    }
 }

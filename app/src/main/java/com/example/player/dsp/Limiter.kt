@@ -307,15 +307,18 @@ class Limiter : DspStage {
         val kProcR = kwHpfProc.processR(kwShelfProc.processR(outR))
 
         val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
-        val vBoostPwrComp = if (frame.isNextOrCustom && frame.vBassDelta > 0.0) {
-            1.0 / (1.0 + 0.55 * frame.vBassDelta * frame.vocGateSmooth)
+        val vManComp = if (frame.isNextOrCustom && frame.vBassDelta > 0.0) {
+            0.55 * frame.vBassDelta * frame.vocGateSmooth
         } else {
-            1.0
+            0.0
         }
+        val vAutoComp = if (frame.isNextOrCustom) 0.38 * frame.vocGateSmooth else 0.0
+        val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp)
         val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
-        if (frame.isBaselineLook && refInstPower > 3.2e-6 && procInstPower > 3.2e-6) {
-            val modeIdx = frame.modeIdx
+        val modeIdx = frame.modeIdx
+        val relGateThresh = max(1.0e-5, refKPowerByMode[modeIdx] * 0.10)
+        if (frame.isBaselineLook && refInstPower > relGateThresh && procInstPower > 1.0e-5) {
             refKPowerByMode[modeIdx] += kIntAlpha * (refInstPower - refKPowerByMode[modeIdx])
             procKPowerByMode[modeIdx] += kIntAlpha * (procInstPower - procKPowerByMode[modeIdx])
         }
@@ -395,11 +398,16 @@ class Limiter : DspStage {
     fun updateControlRate(frame: DspFrame) {
         val modeIdx = frame.modeIdx
         if (frame.isNextOrCustom && frame.abMatchEnabled) {
-            if (!frame.abMatchLocked && frame.isBaselineLook) {
-                val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
-                    .coerceIn(-4.5, 4.5)
-                val diff = targetDb - abGainDbSmooth
-                if (abs(diff) > 0.20) {
+            if (!frame.abMatchLocked) {
+                if (frame.isBaselineLook) {
+                    val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
+                        .coerceIn(-3.5, 4.5)
+                    val diff = targetDb - abGainDbSmooth
+                    if (abs(diff) > 0.25) {
+                        abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
+                    }
+                } else {
+                    val diff = -abGainDbSmooth
                     abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
                 }
             }

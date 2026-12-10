@@ -133,7 +133,7 @@ class SidePlane : DspStage {
         if (isNextOrCustom) {
             val sideMidBand = sideVoiceBandLp.process(sideOut)
             val sideAirBand = sideOut - sideMidBand
-            val midBandDuck = (1.0 - (0.24 * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.34))
+            val midBandDuck = (1.0 - (0.18 * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.26))
             sideOut = sideMidBand * midBandDuck + sideAirBand
         }
 
