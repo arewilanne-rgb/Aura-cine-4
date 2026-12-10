@@ -4,7 +4,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "interactive" }); }
+    try { ctx = new AC({ latencyHint: "playback" }); }
     catch (e) { ctx = new AC(); }
     loadWorklets();
     return ctx;

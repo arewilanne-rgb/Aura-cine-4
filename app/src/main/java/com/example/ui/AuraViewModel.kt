@@ -535,13 +535,24 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val pendingAdsBlocked = java.util.concurrent.atomic.AtomicInteger(0)
+    private val lastAdUiFlushMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun onAdBlocked() {
-        _uiState.update { state ->
-            state.copy(
-                telemetry = state.telemetry.copy(
-                    blockedAdsCount = state.telemetry.blockedAdsCount + 1
-                )
-            )
+        pendingAdsBlocked.incrementAndGet()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = lastAdUiFlushMs.get()
+        if (now - prev >= 400L && lastAdUiFlushMs.compareAndSet(prev, now)) {
+            val delta = pendingAdsBlocked.getAndSet(0)
+            if (delta > 0) {
+                _uiState.update { state ->
+                    state.copy(
+                        telemetry = state.telemetry.copy(
+                            blockedAdsCount = state.telemetry.blockedAdsCount + delta
+                        )
+                    )
+                }
+            }
         }
     }
 

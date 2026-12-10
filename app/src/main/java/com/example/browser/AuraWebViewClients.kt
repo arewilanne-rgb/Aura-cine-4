@@ -78,7 +78,13 @@ class AuraWebViewClient(
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
 
     private val relayClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(okhttp3.ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)

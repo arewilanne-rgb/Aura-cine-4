@@ -174,7 +174,9 @@ fun AuraBrowserScreen(
 
     val webView = remember(context, bridge) {
         WebView(context).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // Laisser LAYER_TYPE_NONE : l'accélération matérielle fenêtre reste active
+            // sans allouer un FBO offscreen géant (2960x1848 sur Tab S8 Ultra).
+            setLayerType(View.LAYER_TYPE_NONE, null)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             }

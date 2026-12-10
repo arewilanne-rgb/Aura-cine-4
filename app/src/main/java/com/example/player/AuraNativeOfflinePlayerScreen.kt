@@ -265,16 +265,28 @@ fun AuraNativeOfflinePlayerScreen(
         }
     }
 
-    // Periodic progress polling & checkpoint saving (every 5s)
+    // Immediate sync when HUD becomes visible
+    LaunchedEffect(hudVisible, exoPlayer) {
+        if (hudVisible) {
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (dur > 0L) durationMs = dur
+            if (!isScrubbing) positionMs = pos
+        }
+    }
+
+    // Periodic progress polling (HUD visible only) & checkpoint saving (every 15s)
     LaunchedEffect(exoPlayer, video.id) {
         var tick = 0
         while (true) {
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            if (dur > 0L) durationMs = dur
-            if (!isScrubbing) positionMs = pos
+            if (hudVisible) {
+                if (dur > 0L) durationMs = dur
+                if (!isScrubbing) positionMs = pos
+            }
             tick++
-            if (tick % 10 == 0 && dur > 0L && exoPlayer.isPlaying) {
+            if (tick % 30 == 0 && dur > 0L && exoPlayer.isPlaying) {
                 val finished = pos >= (dur * 0.95).toLong()
                 onSaveProgress(video.id, if (finished) 0L else pos, dur)
             }

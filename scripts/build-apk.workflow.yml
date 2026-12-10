@@ -19,6 +19,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Vérifier le moteur DSP (check-immersion & test-web-dsp)
+        run: |
+          node scripts/check-immersion.cjs
+          node scripts/test-web-dsp.mjs
+
       - name: Générer debug.keystore si absent
         run: |
           if [ ! -f debug.keystore ]; then

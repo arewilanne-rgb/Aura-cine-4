@@ -14,7 +14,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -26,13 +25,14 @@ import kotlin.math.tanh
 /**
  * Real-time native Jetpack Media3 [BaseAudioProcessor] powering the offline Cinema Player.
  *
- * Zero-allocation audio render path supporting:
+ * Optimised low-CPU zero-allocation render path supporting:
  * - 4 live modes: v66 Pur (0), Actuel (1), Sur-Mesure (2), Aura Next (3)
- * - 3-plane Mid/Side separation (voice chest/presence/breath, side ambience + vertical dome air, sub-bass)
- * - Pre-impact dynamic contrast preservation (`calmBed`) in Aura Next / Sur-Mesure
- * - Dedicated 6-stage Samsung Galaxy Tab S8 Ultra 4-speaker acoustic calibration
- *   (active ONLY in Aura Next / Sur-Mesure on built-in speakers; auto-bypassed on headphones & v66/Actuel)
- * - BS.1770-4 K-weighted energy-integrated A/B loudness alignment
+ * - Phase-coherent 100%-series Mid vocal chain (chest 175 Hz, warmth 330 Hz, v66+ 1.8 kHz clarity, 2.35 kHz presence, breath air)
+ * - Side-only Tab S8 Ultra 1450/2850 Hz resonance cleaning so centered dialogue stays clean and projected
+ * - True 2nd-order 105 Hz low-pass sub channel (prevents vocal fundamentals from intermodulating with bass)
+ * - Anti-riser impact discriminator (`riserRamp` / `riserVeto`) & predictive multi-band Gain Sharing
+ * - Control-rate (/64) BS.1770-4 K-weighted A/B loudness alignment with deadband & gentle slew rate (zero pumping)
+ * - 1 Hz objective telemetry (AB gain, scene, True-Peak, Crest Factor in/out, Correlation, Stereo Width)
  */
 @OptIn(UnstableApi::class)
 class AuraNativeDspProcessor(
@@ -120,6 +120,19 @@ class AuraNativeDspProcessor(
             b2 = (1.0 - alpha * a) / a0
             a1 = (-2.0 * cw) / a0
             a2 = (1.0 - alpha / a) / a0
+        }
+
+        fun setLowPass(fs: Double, freq: Double, q: Double) {
+            val f = freq.coerceIn(20.0, fs * 0.45)
+            val w0 = 2.0 * PI * f / fs
+            val cw = cos(w0)
+            val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+            val a0 = 1.0 + alpha
+            b0 = (1.0 - cw) * 0.5 / a0
+            b1 = (1.0 - cw) / a0
+            b2 = (1.0 - cw) * 0.5 / a0
+            a1 = (-2.0 * cw) / a0
+            a2 = (1.0 - alpha) / a0
         }
 
         fun setHighPass(fs: Double, freq: Double, q: Double) {
@@ -261,26 +274,28 @@ class AuraNativeDspProcessor(
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
 
-    // Mid/Side filters
+    // Mid 100%-series vocal EQ chain (zero parallel phase cancellation, zero syllabic pumping)
     private val midVoiceChest = MonoBiquad()
-    private val midVoiceChestResonator = MonoBiquad()
-    private val midVoiceWarmthResonator = MonoBiquad()
-    private val midV66PresenceResonator = MonoBiquad()
-    private val midS8uBoxShield = MonoBiquad()
-    private val midS8uGlareShield = MonoBiquad()
+    private val midVoiceWarmth = MonoBiquad()
+    private val midV66Clarity = MonoBiquad()
     private val midVoicePresence = MonoBiquad()
     private val midBreathAir = MonoBiquad()
     private val midSpeechBand = MonoBiquad()
+
+    // Side chain (ambience + vertical dome + S8U 1450/2850 Hz cuts moved off the centered vocal plane)
     private val sideClarity = MonoBiquad()
     private val sideDomeAir = MonoBiquad()
+    private val sideS8uBoxCut = MonoBiquad()
+    private val sideS8uGlareCut = MonoBiquad()
     private val sideMudBand = MonoBiquad()
 
-    // Dedicated Tab S8 Ultra 4-Speaker 6-stage EQ
+    // Clean 2nd-order 105 Hz low-pass for sub-bass (zero voice fundamentals enter the sub channel)
+    private val subLowPass = StereoBiquad()
+
+    // Dedicated Tab S8 Ultra 4-Speaker contour (punch + warmth + air, without scooping centered vocals)
     private val s8uHpf = StereoBiquad()
     private val s8uLowPunch = StereoBiquad()
     private val s8uWarmMid = StereoBiquad()
-    private val s8uBoxCut = StereoBiquad()
-    private val s8uGlareCut = StereoBiquad()
     private val s8uAirLift = StereoBiquad()
 
     // BS.1770-4 K-Weighting filters (ref & processed)
@@ -289,10 +304,6 @@ class AuraNativeDspProcessor(
     private val kwShelfProc = StereoBiquad()
     private val kwHpfProc = StereoBiquad()
 
-    // One-pole sub & dome helpers + DC blockers
-    private var subLpCoeff = 0.025
-    private var subLpL = 0.0
-    private var subLpR = 0.0
     private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
     private var dcPrevInR = 0.0; private var dcPrevOutR = 0.0
 
@@ -304,16 +315,19 @@ class AuraNativeDspProcessor(
     private var tap2 = 341
     private var tap3 = 547
 
-    // Dynamic envelopes for calm-vs-impact contrast (`calmBed`), anti-riser discriminator & gain sharing
+    // Slow speech/purity envelopes (280 ms -> rock-steady across syllables) + Anti-Riser impact discriminator
     private var fastEnv = 0.0
     private var medEnv = 0.0
     private var slowEnv = 0.0
     private var riserRamp = 0.0
     private var speechEnv = 0.0
+    private var midEnvSlow = 0.0
     private var centerPurityEnv = 0.0
-    private var calmBedGain = 1.0
+    private var vocGateSmooth = 0.0
     private var impactBoost = 1.0
     private var gainShareSmooth = 1.0
+    private var lastAppliedChestBoostDb = Double.NaN
+    private var lastAppliedWarmthBoostDb = Double.NaN
 
     // Objective telemetry trackers (Crest, True-Peak, Correlation, Width)
     private var inPkFast = 0.0
@@ -327,15 +341,16 @@ class AuraNativeDspProcessor(
     private var corrMid = 1e-12
     private var corrSide = 0.0
 
-    // BS.1770 A/B integrated loudness energies & smoothed gain
+    // BS.1770 A/B integrated loudness energies & control-rate smoothed gain (/64 samples)
     private var refKPower = 1e-6
     private var procKPower = 1e-6
     private var abGainDbSmooth = 0.0
     private var abGainLin = 1.0
+    private var ctrlCounter = 0
 
-    // Telemetry throttle
+    // Telemetry throttle (1 Hz)
     private var telemetryCounter = 0
-    private var telemetryIntervalFrames = 9600
+    private var telemetryIntervalFrames = 48000
     private var lastConfigApplied: DspConfig? = null
 
     fun updateConfig(newConfig: DspConfig) {
@@ -349,7 +364,6 @@ class AuraNativeDspProcessor(
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         if (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2) {
-            // Pass through multichannel formats untouched if ever encountered
             return AudioProcessor.AudioFormat.NOT_SET
         }
         sampleRateHz = inputAudioFormat.sampleRate.toDouble().coerceIn(8000.0, 192000.0)
@@ -372,8 +386,7 @@ class AuraNativeDspProcessor(
 
     private fun setupSampleRateDependentBuffers() {
         val fs = sampleRateHz
-        subLpCoeff = 1.0 - exp(-2.0 * PI * 210.0 / fs)
-        telemetryIntervalFrames = (fs / 5.0).toInt().coerceAtLeast(1024)
+        telemetryIntervalFrames = fs.toInt().coerceAtLeast(8000) // ~1 Hz
 
         val neededLen = max(1024, (fs * 0.025).toInt().nextPowerOfTwo())
         if (reflBufL.size != neededLen) {
@@ -384,27 +397,25 @@ class AuraNativeDspProcessor(
         tap2 = ((fs * 0.0071).toInt()).coerceIn(32, reflBufL.size - 8)
         tap3 = ((fs * 0.0114).toInt()).coerceIn(64, reflBufL.size - 8)
 
-        // BS.1770-4 K-Weighting filters (fixed per sample rate)
+        // Clean 2nd-order 105 Hz low-pass for sub-bass (zero voice overlap)
+        subLowPass.setLowPass(fs, 105.0, 0.7071)
+
+        // BS.1770-4 K-Weighting filters
         kwShelfRef.setHighShelf(fs, 1681.97, 0.7071, 4.0)
         kwHpfRef.setHighPass(fs, 38.135, 0.5003)
         kwShelfProc.setHighShelf(fs, 1681.97, 0.7071, 4.0)
         kwHpfProc.setHighPass(fs, 38.135, 0.5003)
 
-        // Dedicated Tab S8 Ultra 4-Speaker 6-stage acoustic EQ (identical to WebView DSP)
-        s8uHpf.setHighPass(fs, 68.0, 0.72)
+        // Dedicated Tab S8 Ultra 4-Speaker calibration:
+        // Punch/Warmth/Air on final L/R, while 1450/2850 Hz cuts act on Side to keep center dialogue crystal clear
+        s8uHpf.setHighPass(fs, 66.0, 0.7071)
         s8uLowPunch.setPeaking(fs, 112.0, 1.05, 1.6)
         s8uWarmMid.setPeaking(fs, 520.0, 1.15, 0.6)
-        s8uBoxCut.setPeaking(fs, 1450.0, 1.25, -1.4)
-        s8uGlareCut.setPeaking(fs, 2850.0, 1.40, -1.3)
         s8uAirLift.setPeaking(fs, 3900.0, 1.25, 0.9)
+        sideS8uBoxCut.setPeaking(fs, 1450.0, 1.25, -1.6)
+        sideS8uGlareCut.setPeaking(fs, 2850.0, 1.40, -1.4)
 
-        // Speech band detector (140 Hz – 2.8 kHz vocal formants) + surgical 110–450 Hz & v66+ vocal resonators
         midSpeechBand.setBandPass(fs, 520.0, 0.55)
-        midVoiceChestResonator.setBandPass(fs, 168.0, 1.10)
-        midVoiceWarmthResonator.setBandPass(fs, 330.0, 1.05)
-        midV66PresenceResonator.setBandPass(fs, 1800.0, 0.58)
-        midS8uBoxShield.setBandPass(fs, 1450.0, 1.35)
-        midS8uGlareShield.setBandPass(fs, 2850.0, 1.45)
         sideMudBand.setBandPass(fs, 240.0, 0.85)
 
         resetDspState()
@@ -412,23 +423,21 @@ class AuraNativeDspProcessor(
 
     private fun resetDspState() {
         midVoiceChest.resetState()
-        midVoiceChestResonator.resetState()
-        midVoiceWarmthResonator.resetState()
-        midV66PresenceResonator.resetState()
-        midS8uBoxShield.resetState()
-        midS8uGlareShield.resetState()
+        midVoiceWarmth.resetState()
+        midV66Clarity.resetState()
         midVoicePresence.resetState()
         midBreathAir.resetState()
         midSpeechBand.resetState()
         sideClarity.resetState()
         sideDomeAir.resetState()
+        sideS8uBoxCut.resetState()
+        sideS8uGlareCut.resetState()
         sideMudBand.resetState()
         s8uHpf.resetState()
         s8uLowPunch.resetState()
         s8uWarmMid.resetState()
-        s8uBoxCut.resetState()
-        s8uGlareCut.resetState()
         s8uAirLift.resetState()
+        subLowPass.resetState()
         kwShelfRef.resetState()
         kwHpfRef.resetState()
         kwShelfProc.resetState()
@@ -436,15 +445,18 @@ class AuraNativeDspProcessor(
         reflBufL.fill(0f)
         reflBufR.fill(0f)
         reflWriteIdx = 0
-        subLpL = 0.0; subLpR = 0.0
         dcPrevInL = 0.0; dcPrevOutL = 0.0
         dcPrevInR = 0.0; dcPrevOutR = 0.0
-        fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0; speechEnv = 0.0; centerPurityEnv = 0.0
-        calmBedGain = 1.0; impactBoost = 1.0; gainShareSmooth = 1.0
+        fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
+        speechEnv = 0.0; midEnvSlow = 0.0; centerPurityEnv = 0.0; vocGateSmooth = 0.0
+        impactBoost = 1.0; gainShareSmooth = 1.0
+        lastAppliedChestBoostDb = Double.NaN
+        lastAppliedWarmthBoostDb = Double.NaN
         inPkFast = 0.0; inPwrSlow = 1e-9; outPkFast = 0.0; outPwrSlow = 1e-9; tpMax = 0.0
         corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
         refKPower = 1e-6; procKPower = 1e-6
         abGainDbSmooth = 0.0; abGainLin = 1.0
+        ctrlCounter = 0
         telemetryCounter = 0
     }
 
@@ -478,7 +490,6 @@ class AuraNativeDspProcessor(
         val isV66 = cfg.calMode == AuraCalMode.V66
         val isNextOrCustom = cfg.calMode == AuraCalMode.NEXT || cfg.calMode == AuraCalMode.CUSTOM
 
-        // Base chest gain stays at 1.00 for non-vocal signals; manual calVoiceBody delta is applied dynamically via vocGate
         val baseVoiceBody = if (isV66) 0.72 else 1.00
         val effSigh = when (cfg.calMode) {
             AuraCalMode.V66 -> 0.78
@@ -492,21 +503,32 @@ class AuraNativeDspProcessor(
         }
 
         val voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
-        val chestGainDb = (1.2 + 2.4 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0)
-        val presenceGainDb = (1.6 + 3.2 * voiceNorm) * (if (isNextOrCustom) 1.08 else 0.92)
-        val breathGainDb = (0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0)
-        val sideClarityDb = (0.6 + 2.2 * cfg.immersion.toDouble()) * effAmb
+        val baseChestGainDb = ((1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0))
+            .coerceIn(-2.0, 5.0)
+        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm) else 0.0
+        val presenceGainDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90))
+            .coerceIn(-2.0, 7.0)
+        val breathGainDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0))
+            .coerceIn(-2.0, 5.0)
+
+        // Side kept subtle in vocal upper-mid band (~1.1 kHz) so center dialogue breathes effortlessly
+        val sideClarityDb = ((0.5 + 1.6 * cfg.immersion.toDouble()) * effAmb).coerceIn(-2.0, 4.0)
         val domeAirDb = if (cfg.heightSound && cfg.space != AuraSpaceMode.STEREO) {
-            (1.1 + 1.8 * cfg.immersion.toDouble()) * (if (isNextOrCustom) 1.15 else 0.75)
+            ((1.0 + 1.6 * cfg.immersion.toDouble()) * (if (isNextOrCustom) 1.12 else 0.75)).coerceIn(0.0, 4.2)
         } else {
             0.0
         }
 
-        midVoiceChest.setPeaking(fs, 162.0, 1.10, chestGainDb.coerceIn(-2.0, 6.0))
-        midVoicePresence.setPeaking(fs, 2150.0, 1.05, presenceGainDb.coerceIn(-2.0, 6.5))
-        midBreathAir.setHighShelf(fs, 4400.0, breathGainDb.coerceIn(-2.0, 5.0))
-        sideClarity.setPeaking(fs, 1850.0, 0.85, sideClarityDb.coerceIn(-2.0, 5.0))
-        sideDomeAir.setHighShelf(fs, 3400.0, domeAirDb.coerceIn(0.0, 4.5))
+        midVoiceChest.setPeaking(fs, 175.0, 1.05, baseChestGainDb)
+        midVoiceWarmth.setPeaking(fs, 330.0, 1.05, 0.0)
+        lastAppliedChestBoostDb = baseChestGainDb
+        lastAppliedWarmthBoostDb = 0.0
+        midV66Clarity.setPeaking(fs, 1800.0, 0.82, v66ClarityDb)
+        midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
+        midBreathAir.setHighShelf(fs, 4600.0, breathGainDb)
+
+        sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
+        sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
         lastConfigApplied = cfg
     }
 
@@ -553,46 +575,50 @@ class AuraNativeDspProcessor(
         }
 
         val spaceWidthMul = when (cfg.space) {
-            AuraSpaceMode.DOLBY -> if (cfg.isExternalOutput) 1.24 else if (cfg.isLandscape) 1.38 else 1.18
-            AuraSpaceMode.AURA -> if (cfg.isExternalOutput) 1.18 else if (cfg.isLandscape) 1.28 else 1.14
+            AuraSpaceMode.DOLBY -> if (cfg.isExternalOutput) 1.20 else if (cfg.isLandscape) 1.30 else 1.15
+            AuraSpaceMode.AURA -> if (cfg.isExternalOutput) 1.15 else if (cfg.isLandscape) 1.24 else 1.12
             AuraSpaceMode.STEREO -> 1.00
         }
         val widthGain = 1.0 + (spaceWidthMul - 1.0) * (0.45 + 0.55 * cfg.immersion.toDouble()) *
-            (if (isV66) 0.85 else 0.90 + 0.22 * effPlaneSep)
+            (if (isV66) 0.85 else 0.90 + 0.20 * effPlaneSep)
         val roomMix = if (cfg.space == AuraSpaceMode.STEREO) {
             0.0
         } else {
-            (0.05 + 0.14 * cfg.room.toDouble()) * (if (cfg.cinema) 1.25 else 1.0) *
-                (if (isNextOrCustom) 1.05 else 0.85)
+            (0.04 + 0.12 * cfg.room.toDouble()) * (if (cfg.cinema) 1.20 else 1.0) *
+                (if (isNextOrCustom) 1.02 else 0.85)
         }
-        val subBoost = (0.12 + 0.36 * cfg.bass.toDouble()) * effSubImpact *
-            (if (cfg.loud && cfg.volumeDb < -12f) 1.18 else 1.0)
-        val punchScale = (0.08 + 0.28 * cfg.punch.toDouble()) * effSubImpact
+        val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact *
+            (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0)
+        val punchScale = (0.08 + 0.26 * cfg.punch.toDouble()) * effSubImpact
+        val midGain = if (isNextOrCustom) 1.06 else 1.00
+        val headroom = 0.85
 
         val mask = reflBufL.size - 1
         val fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
-        val fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.065))
+        val fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
         val medAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
         val medRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.085))
-        val slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.650))
-        val speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.060))
-        val bedSmooth = 1.0 - exp(-1.0 / (sampleRateHz * 0.085))
-        val bedRelease = 1.0 - exp(-1.0 / (sampleRateHz * 0.010))
+        val slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
+        val speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
+        val impactRelease = 1.0 - exp(-1.0 / (sampleRateHz * 0.014))
         val shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
         val shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
-        val kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.6))
-        val abSmoothAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.28))
+        val kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
+
+        val ctrlRateHz = sampleRateHz / 64.0
+        val maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
 
         val isFloat = encoding == C.ENCODING_PCM_FLOAT
         val isStereo = channelCount == 2
 
+        val voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
+        val baseChestDb = ((1.0 + 2.0 * voiceNorm) * (if (isV66) 0.75 else 1.0))
+            .coerceIn(-2.0, 5.0)
         val vBassDelta = if (isNextOrCustom) {
             cfg.calVoiceBody.toDouble().coerceIn(0.50, 1.80) - 1.0
         } else {
             0.0
         }
-        val v66PresScale = if (isNextOrCustom) (0.20 + 0.16 * cfg.voice.toDouble().coerceIn(0.0, 1.0)) else 0.0
-        val s8uShieldScale = if (applyS8uCal) (if (cfg.isLandscape) 0.24 else 0.20) else 0.0
 
         for (i in 0 until frameCount) {
             val inL: Double
@@ -608,14 +634,14 @@ class AuraNativeDspProcessor(
             // Track original dry input crest factor
             val inAbs = max(abs(inL), abs(inR))
             val inPwr = 0.5 * (inL * inL + inR * inR)
-            inPkFast += (if (inAbs > inPkFast) shareAtk else fastRel) * (inAbs - inPkFast)
+            inPkFast += (if (inAbs > inPkFast) shareAtk else slowAlpha) * (inAbs - inPkFast)
             inPwrSlow += slowAlpha * (inPwr - inPwrSlow)
 
             // 1. Mid / Side decomposition
             val mid = (inL + inR) * 0.5
             val side = (inL - inR) * 0.5
 
-            // 2. Dynamic scene, center-voice purity & Anti-Riser impact discriminator
+            // 2. Dynamic scene, slow center-voice purity & Anti-Riser impact discriminator
             val absMid = abs(mid)
             val absSide = abs(side)
             val monoAbs = absMid + 0.35 * absSide
@@ -623,7 +649,6 @@ class AuraNativeDspProcessor(
             medEnv += (if (monoAbs > medEnv) medAtk else medRel) * (monoAbs - medEnv)
             slowEnv += slowAlpha * (monoAbs - slowEnv)
 
-            // Anti-Riser / Anti-Swell discriminator: steady ramps elevate medEnv/slowEnv without sharp fastEnv/medEnv onset
             val midOverSlow = medEnv / (slowEnv + 0.0025)
             val fastOverMed = fastEnv / (medEnv + 0.0025)
             if (fastOverMed > 1.48) {
@@ -646,64 +671,45 @@ class AuraNativeDspProcessor(
             centerPurityEnv += speechAlpha * (instCenterPurity - centerPurityEnv)
 
             val speechSig = midSpeechBand.process(mid)
+            midEnvSlow += speechAlpha * (absMid - midEnvSlow)
             speechEnv += speechAlpha * (abs(speechSig) - speechEnv)
-            val speechProb = (((speechEnv / (fastEnv + 1e-4)) - 0.14) * 2.15).coerceIn(0.0, 1.0)
+            val speechProb = (((speechEnv / (midEnvSlow + 1e-4)) - 0.16) * 2.5).coerceIn(0.0, 1.0)
             val centerGate = ((centerPurityEnv - 0.42) / 0.38).coerceIn(0.0, 1.0)
-            // Strict vocal gate: ~1.0 on centered dialogue, 0.0 on wide stereo music/ambience
-            val vocStrictGate = (speechProb * centerGate).coerceIn(0.0, 1.0)
+            vocGateSmooth = (speechProb * centerGate).coerceIn(0.0, 1.0)
 
-            // Pre-impact calm-bed attenuation (Aura Next / Sur-Mesure ONLY):
-            val isImpact = fastEnv > slowEnv * 1.42 && fastEnv > 0.045 && riserVeto > 0.45
-            val calmTarget = if (isNextOrCustom && !isImpact) {
-                val quietness = ((0.065 - slowEnv) / 0.055).coerceIn(0.0, 1.0)
-                val nonSpeech = 1.0 - 0.72 * speechProb
-                1.0 - 0.24 * quietness * nonSpeech
-            } else {
-                1.0
-            }
-            calmBedGain += (if (calmTarget > calmBedGain) bedRelease else bedSmooth) * (calmTarget - calmBedGain)
-
+            // Anti-riser sub impact boost (never dips/pumps voices or ambience)
+            val isImpact = fastEnv > slowEnv * 1.45 && fastEnv > 0.045 && riserVeto > 0.45
             val impactTarget = if (isImpact) {
-                1.0 + punchScale * riserVeto * ((fastEnv - slowEnv * 1.3) * 3.5).coerceIn(0.0, 1.0)
+                1.0 + punchScale * riserVeto * ((fastEnv - slowEnv * 1.3) * 3.2).coerceIn(0.0, 1.0)
             } else {
                 1.0
             }
-            impactBoost += (if (impactTarget > impactBoost) bedRelease else slowAlpha) * (impactTarget - impactBoost)
+            impactBoost += (if (impactTarget > impactBoost) impactRelease else slowAlpha) * (impactTarget - impactBoost)
 
-            // 3. Center Plane (1st Plane: Voice chest 110–250 Hz + warmth 250–450 Hz + v66 presence 1800 Hz + S8U vocal shield)
-            val chestBand = midVoiceChestResonator.process(mid)
-            val warmthBand = midVoiceWarmthResonator.process(mid)
-            val sideLowMid = sideMudBand.process(side)
-
+            // 3. Center Plane (100% series, zero comb filtering, steady chest/warmth/v66-1.8kHz/presence/air)
             var midOut = midVoiceChest.process(mid)
+            midOut = midVoiceWarmth.process(midOut)
+            midOut = midV66Clarity.process(midOut)
             midOut = midVoicePresence.process(midOut)
             midOut = midBreathAir.process(midOut)
-            val v66PresBand = midV66PresenceResonator.process(midOut)
-            val s8uBoxBand = midS8uBoxShield.process(midOut)
-            val s8uGlareBand = midS8uGlareShield.process(midOut)
-            if (isNextOrCustom && vocStrictGate > 1e-4) {
-                midOut += v66PresBand * v66PresScale * vocStrictGate
-                if (s8uShieldScale > 0.0) {
-                    val shieldGate = max(vocStrictGate, 0.85 * centerGate)
-                    midOut += (s8uBoxBand * 1.15 + s8uGlareBand * 1.05) * s8uShieldScale * shieldGate
-                }
-            }
-            if (vBassDelta != 0.0 && vocStrictGate > 1e-4) {
-                midOut += (chestBand * 1.35 + warmthBand * 1.05) * vBassDelta * vocStrictGate
-            }
+            midOut *= midGain
 
-            // 4. Side & Vertical Dome Plane (2nd & 3rd Planes: Ambience clarity + complementary Z-axis carving + Dialogue Priority)
+            // 4. Side & Vertical Dome Plane (S8U 1450/2850 Hz cuts isolated to Side + Dialogue Priority)
+            val sideLowMid = sideMudBand.process(side)
             var sideOut = sideClarity.process(side)
             sideOut = sideDomeAir.process(sideOut)
-            if (vBassDelta > 0.0 && vocStrictGate > 1e-4) {
-                val mudCarve = (0.24 * vBassDelta * vocStrictGate).coerceAtMost(0.22)
+            if (applyS8uCal) {
+                sideOut = sideS8uBoxCut.process(sideOut)
+                sideOut = sideS8uGlareCut.process(sideOut)
+            }
+            if (vBassDelta > 0.0 && vocGateSmooth > 1e-3) {
+                val mudCarve = (0.20 * vBassDelta * vocGateSmooth).coerceAtMost(0.20)
                 sideOut -= mudCarve * sideLowMid
             }
-            val dlgPriorityMul = if (isNextOrCustom) (1.0 - 0.32 * vocStrictGate) else 1.0
+            val dlgPriorityMul = if (isNextOrCustom) (1.0 - 0.26 * vocGateSmooth) else 1.0
 
-            // Write dry-ish ambience to decorrelated reflection ring buffer (zero vocal bass leak into 3rd plane)
-            val reflInL = (sideOut * 0.7 + mid * 0.22).toFloat()
-            val reflInR = (-sideOut * 0.7 + mid * 0.22).toFloat()
+            val reflInL = (sideOut * 0.72 + mid * 0.16).toFloat()
+            val reflInR = (-sideOut * 0.72 + mid * 0.16).toFloat()
             reflBufL[reflWriteIdx] = reflInL
             reflBufR[reflWriteIdx] = reflInR
 
@@ -711,29 +717,27 @@ class AuraNativeDspProcessor(
                 reflBufL[(reflWriteIdx - tap1) and mask] * 0.52 +
                     reflBufR[(reflWriteIdx - tap2) and mask] * 0.31 -
                     reflBufL[(reflWriteIdx - tap3) and mask] * 0.17
-                ) * roomMix * calmBedGain * dlgPriorityMul
+                ) * roomMix * dlgPriorityMul
             val rR = (
                 reflBufR[(reflWriteIdx - tap1) and mask] * 0.52 -
                     reflBufL[(reflWriteIdx - tap2) and mask] * 0.31 +
                     reflBufR[(reflWriteIdx - tap3) and mask] * 0.17
-                ) * roomMix * calmBedGain * dlgPriorityMul
+                ) * roomMix * dlgPriorityMul
             reflWriteIdx = (reflWriteIdx + 1) and mask
 
-            // 5. Sub-bass plane (< 210 Hz) with warm harmonic body on tablet speakers
-            subLpL += subLpCoeff * (inL - subLpL)
-            subLpR += subLpCoeff * (inR - subLpR)
-            val subBodyL = tanh(subLpL * 1.65) * subBoost * calmBedGain * impactBoost
-            val subBodyR = tanh(subLpR * 1.65) * subBoost * calmBedGain * impactBoost
+            // 5. Sub-bass strictly < 105 Hz (2nd-order linear LPF: zero voice leakage or tanh intermodulation)
+            val subBodyL = subLowPass.processL(inL) * subBoost * impactBoost
+            val subBodyR = subLowPass.processR(inR) * subBoost * impactBoost
 
-            // 6. Recombine planes with Intelligent Predictive Gain Sharing (zero dry-mix compression at 100% immersion)
-            val baseSide = sideOut * calmBedGain
-            val extraSide = sideOut * (widthGain - 1.0).coerceAtLeast(0.0) * calmBedGain * dlgPriorityMul
-            val dirL = midOut + baseSide
-            val dirR = midOut - baseSide
-            val addL = extraSide + rL + subBodyL
-            val addR = -extraSide + rR + subBodyR
+            // 6. Recombine planes with Predictive Gain Sharing & clean headroom
+            val baseSide = sideOut
+            val extraSide = sideOut * (widthGain - 1.0).coerceAtLeast(0.0) * dlgPriorityMul
+            val dirL = (midOut + baseSide) * headroom
+            val dirR = (midOut - baseSide) * headroom
+            val addL = (extraSide + rL + subBodyL) * headroom
+            val addR = (-extraSide + rR + subBodyR) * headroom
             if (isNextOrCustom) {
-                val shareTgt = computeGainShare(dirL, dirR, addL, addR, 0.84 / abGainLin.coerceAtLeast(0.5))
+                val shareTgt = computeGainShare(dirL, dirR, addL, addR, 0.88 / abGainLin.coerceAtLeast(0.5))
                 gainShareSmooth += (if (shareTgt < gainShareSmooth) shareAtk else shareRel) * (shareTgt - gainShareSmooth)
             } else {
                 gainShareSmooth = 1.0
@@ -753,15 +757,11 @@ class AuraNativeDspProcessor(
                 outR = s8uLowPunch.processR(outR)
                 outL = s8uWarmMid.processL(outL)
                 outR = s8uWarmMid.processR(outR)
-                outL = s8uBoxCut.processL(outL)
-                outR = s8uBoxCut.processR(outR)
-                outL = s8uGlareCut.processL(outL)
-                outR = s8uGlareCut.processR(outR)
                 outL = s8uAirLift.processL(outL)
                 outR = s8uAirLift.processR(outR)
             }
 
-            // 8. BS.1770-4 K-Weighted Loudness Matching (compensated for manual Grave Voix boost)
+            // 8. BS.1770-4 K-Weighted energy integration
             val kRefL = kwHpfRef.processL(kwShelfRef.processL(refL))
             val kRefR = kwHpfRef.processR(kwShelfRef.processR(refR))
             val kProcL = kwHpfProc.processL(kwShelfProc.processL(outL))
@@ -769,35 +769,57 @@ class AuraNativeDspProcessor(
 
             val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
             val vBoostPwrComp = if (isNextOrCustom && vBassDelta > 0.0) {
-                1.0 / (1.0 + 0.55 * vBassDelta * vocStrictGate)
+                1.0 / (1.0 + 0.55 * vBassDelta * vocGateSmooth)
             } else {
                 1.0
             }
             val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
-            // Gate silence (-55 dBFS) so quiet gaps don't corrupt loudness matching
             if (refInstPower > 3.2e-6 && procInstPower > 3.2e-6) {
                 refKPower += kIntAlpha * (refInstPower - refKPower)
                 procKPower += kIntAlpha * (procInstPower - procKPower)
             }
 
-            if (isNextOrCustom && cfg.abMatchEnabled) {
-                if (!cfg.abMatchLocked) {
-                    val targetDb = (10.0 * log10((refKPower + 1e-12) / (procKPower + 1e-12)))
-                        .coerceIn(-6.0, 6.0)
-                    abGainDbSmooth += abSmoothAlpha * (targetDb - abGainDbSmooth)
+            // Control-rate (/64): update series Grave Voix EQ + BS.1770 gain cleanly with zero audio-thread overhead
+            ctrlCounter++
+            if (ctrlCounter >= 64) {
+                ctrlCounter = 0
+                val chestDb = (baseChestDb + vBassDelta * 6.0 * vocGateSmooth).coerceIn(-3.0, 7.5)
+                val warmthDb = (vBassDelta * 4.8 * vocGateSmooth).coerceIn(-2.5, 5.5)
+                if (lastAppliedChestBoostDb.isNaN() || abs(chestDb - lastAppliedChestBoostDb) > 0.05) {
+                    midVoiceChest.setPeaking(sampleRateHz, 175.0, 1.05, chestDb)
+                    lastAppliedChestBoostDb = chestDb
                 }
-                abGainLin = 10.0.pow(abGainDbSmooth / 20.0)
-                outL *= abGainLin
-                outR *= abGainLin
-            } else {
-                if (!cfg.abMatchLocked) {
-                    abGainDbSmooth += abSmoothAlpha * (0.0 - abGainDbSmooth)
+                if (lastAppliedWarmthBoostDb.isNaN() || abs(warmthDb - lastAppliedWarmthBoostDb) > 0.05) {
+                    midVoiceWarmth.setPeaking(sampleRateHz, 330.0, 1.05, warmthDb)
+                    lastAppliedWarmthBoostDb = warmthDb
                 }
-                abGainLin = 1.0
+
+                if (isNextOrCustom && cfg.abMatchEnabled) {
+                    if (!cfg.abMatchLocked) {
+                        val targetDb = (10.0 * log10((refKPower + 1e-12) / (procKPower + 1e-12)))
+                            .coerceIn(-4.5, 4.5)
+                        val diff = targetDb - abGainDbSmooth
+                        if (abs(diff) > 0.20) {
+                            abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
+                        }
+                    }
+                    abGainLin = 10.0.pow(abGainDbSmooth / 20.0)
+                } else {
+                    if (!cfg.abMatchLocked) {
+                        val diff = -abGainDbSmooth
+                        abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
+                    }
+                    abGainLin = 1.0
+                }
             }
 
-            // 9. DC blocker + transparent soft ceiling limiter (0-NaN guaranteed)
+            if (isNextOrCustom && cfg.abMatchEnabled) {
+                outL *= abGainLin
+                outR *= abGainLin
+            }
+
+            // 9. DC blocker + transparent soft ceiling limiter (0.90 threshold, 0-NaN guaranteed)
             val dcL = outL - dcPrevInL + 0.996 * dcPrevOutL
             dcPrevInL = outL; dcPrevOutL = dcL
             val dcR = outR - dcPrevInR + 0.996 * dcPrevOutR
@@ -808,7 +830,7 @@ class AuraNativeDspProcessor(
 
             val outAbs = max(abs(finL), abs(finR)).toDouble()
             val outPwr = 0.5 * (finL * finL + finR * finR).toDouble()
-            outPkFast += (if (outAbs > outPkFast) shareAtk else fastRel) * (outAbs - outPkFast)
+            outPkFast += (if (outAbs > outPkFast) shareAtk else slowAlpha) * (outAbs - outPkFast)
             outPwrSlow += slowAlpha * (outPwr - outPwrSlow)
             if (outAbs > tpMax) tpMax = outAbs
             corrLR += finL * finR
@@ -845,7 +867,6 @@ class AuraNativeDspProcessor(
             }
         }
 
-        // Consume any trailing odd bytes safely
         if (inputBuffer.hasRemaining()) {
             outBuf.put(inputBuffer)
         }
@@ -873,8 +894,8 @@ class AuraNativeDspProcessor(
     private fun softLimit(x: Double): Float {
         if (!x.isFinite()) return 0f
         val ax = abs(x)
-        if (ax <= 0.85) return x.toFloat()
-        val knee = 0.85 + 0.13 * tanh((ax - 0.85) / 0.13)
+        if (ax <= 0.90) return x.toFloat()
+        val knee = 0.90 + 0.09 * tanh((ax - 0.90) / 0.09)
         return (if (x >= 0.0) knee else -knee).toFloat()
     }
 

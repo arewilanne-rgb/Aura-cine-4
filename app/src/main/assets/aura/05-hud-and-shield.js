@@ -1170,7 +1170,7 @@
     setTimeout(function () {
       popupSweepQueued = false;
       sweepPopupModals();
-    }, 60);
+    }, 500);
   }
   var isLocalOfflinePageEarly = (location.hostname || "") === "aura.local";
   if (!isLocalOfflinePageEarly) {
@@ -1290,12 +1290,12 @@
           }
         }
       }
-      var adPlayers = document.querySelectorAll(".ad-showing,.ad-interrupting,.ytp-ad-player-overlay,.ytp-ad-player-overlay-layout");
+      var adPlayers = document.querySelectorAll(".ad-showing,.ad-interrupting");
       var inAd = adPlayers.length > 0;
       var vids = document.getElementsByTagName ? document.getElementsByTagName("video") : [];
       for (var v = 0; v < vids.length; v++) {
         var vid = vids[v];
-        var isAdVid = inAd && (vid.closest ? !!(vid.closest(".ad-showing,.ad-interrupting,#movie_player")) : true);
+        var isAdVid = inAd && (vid.closest ? !!(vid.closest(".ad-showing,.ad-interrupting")) : false);
         if (isAdVid) {
           if (!vid.hasAttribute("data-aura-ad-active")) {
             vid.setAttribute("data-aura-ad-active", "1");
