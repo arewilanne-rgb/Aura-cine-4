@@ -100,20 +100,28 @@ class CalibrationAudioEngine(
         }
     }
 
+    companion object {
+        const val DURATION_SECONDS = 15.0
+    }
+
     fun start(
         mode: Mode,
         distMeters: Float,
         spkHalfMeters: Float,
         hrtfProfile: Int,
+        onFinished: (() -> Unit)? = null,
     ) {
         updateParameters(mode, distMeters, spkHalfMeters, hrtfProfile)
-        if (playJob?.isActive == true) return
+        if (playJob?.isActive == true) {
+            stop()
+        }
         stopRequested = false
         isPlaying = true
         requestAudioFocus()
 
         playJob = scope.launch {
             var track: AudioTrack? = null
+            var completedNaturally = false
             try {
                 val minBytes = AudioTrack.getMinBufferSize(
                     sampleRate,
@@ -140,7 +148,7 @@ class CalibrationAudioEngine(
                     .build()
 
                 track.play()
-                renderLoop(track)
+                completedNaturally = renderLoop(track)
             } catch (_: Throwable) {
                 // Safe no-op if audio hardware is unavailable
             } finally {
@@ -152,6 +160,9 @@ class CalibrationAudioEngine(
                     track?.stop()
                     track?.release()
                 } catch (_: Throwable) {
+                }
+                if (completedNaturally && !stopRequested) {
+                    onFinished?.invoke()
                 }
             }
         }
@@ -170,8 +181,11 @@ class CalibrationAudioEngine(
         scope.cancel()
     }
 
-    private fun renderLoop(track: AudioTrack) {
+    private fun renderLoop(track: AudioTrack): Boolean {
         val fs = sampleRate.toDouble()
+        val maxSamples = (DURATION_SECONDS * fs).toLong()
+        val fadeOutStartSample = ((DURATION_SECONDS - 0.14) * fs).toLong()
+        val fadeOutSpan = (maxSamples - fadeOutStartSample).coerceAtLeast(1L).toDouble()
         val blockFrames = 512
         val pcm = FloatArray(blockFrames * 2)
 
@@ -198,7 +212,7 @@ class CalibrationAudioEngine(
         var masterFade = 0.0
         val fadeStep = 1.0 / (fs * 0.035) // 35 ms click-free fade
 
-        while (scope.isActive && !stopRequested) {
+        while (scope.isActive && !stopRequested && sampleIndex < maxSamples) {
             val mode = activeMode
             val dCl = distMeters.toDouble().coerceIn(0.30, 1.10)
             val spkHalf = spkHalfMeters.toDouble().coerceIn(0.10, 0.22)
@@ -233,8 +247,13 @@ class CalibrationAudioEngine(
 
             for (i in 0 until blockFrames) {
                 val t = sampleIndex.toDouble() / fs
-                val cycle = t % 2.4
-                masterFade = (masterFade + fadeStep).coerceAtMost(1.0)
+                val cycle = t % 2.5
+                val tailFade = if (sampleIndex >= fadeOutStartSample) {
+                    ((maxSamples - sampleIndex).toDouble() / fadeOutSpan).coerceIn(0.0, 1.0)
+                } else {
+                    1.0
+                }
+                masterFade = (masterFade + fadeStep).coerceAtMost(1.0) * tailFade
 
                 // Synthesize pleasant acoustic calibration cue:
                 // 0.0-0.75s: centered warm vocal formant anchor (185/555/1480 Hz)
@@ -318,5 +337,6 @@ class CalibrationAudioEngine(
             val written = track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
             if (written < 0) break
         }
+        return sampleIndex >= maxSamples && !stopRequested
     }
 }

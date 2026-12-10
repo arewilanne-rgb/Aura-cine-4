@@ -270,7 +270,8 @@
         var pose = s.pose && s.pose.d > 0 ? s.pose : null;
         var distVal = Math.max(0.30, Math.min(1.10, (pose && isFinite(+pose.d) ? +pose.d : +s.dist) || 0.55));
         var poseXVal = pose && isFinite(+pose.x) ? Math.max(-0.28, Math.min(0.28, +pose.x)) : 0;
-        var hrtfProf = isFinite(+s.hrtfProfile) ? Math.max(0, Math.min(2, Math.round(+s.hrtfProfile))) : 0;
+        var rawHrtf = isFinite(+s.hrtfProfile) ? Math.round(+s.hrtfProfile) : -1;
+        var hrtfProf = (rawHrtf >= 0 && rawHrtf <= 2) ? rawHrtf : (s.space === "aura" ? 2 : (s.cinema ? 1 : 0));
         var dAssist = (dolbyFit || dolbySteer) ? 1 : 0;
         var hOpen = !!(trackingBadge && trackingBadge.calOpen);
         var on = s.on && !s.blocked, imm = Math.max(0, Math.min(1, s.immersion || 0));
@@ -692,11 +693,15 @@
         // Haut-parleurs à l'horizontale : espace « Dolby » (Dolby Atmos spatialise ; on ouvre juste
         // un peu les côtés) ou « Aura 3D » (annulation de diaphonie, Dolby Atmos coupé).
         // Casque : pas de diaphonie à compenser, on ouvre simplement les côtés (jusqu'à +4 dB).
-        wide.set(speakers && !aura3d ? imm * lookWideScale : 0, on && s.external ? Math.pow(10, 4 * imm * lookWideScale / 20) : 1);
+        var rawHrtfB = isFinite(+s.hrtfProfile) ? Math.round(+s.hrtfProfile) : -1;
+        var hrtfProfB = (rawHrtfB >= 0 && rawHrtfB <= 2) ? rawHrtfB : (s.space === "aura" ? 2 : (s.cinema ? 1 : 0));
+        var hrtfWideMul = (on && s.external && isNextOrCustom) ? (hrtfProfB === 2 ? 1.24 : (hrtfProfB === 1 ? 1.12 : 0.94)) : 1.0;
+        wide.set(speakers && !aura3d ? imm * lookWideScale : 0, on && s.external ? Math.pow(10, 4 * imm * lookWideScale * hrtfWideMul / 20) : 1);
         wide.envelop(dolbyEnvelopeDb(s, on));
         // Rendu 3D : le son est déjà calculé pour chaque oreille, l'annulation doit être complète.
         // Sans modules (repli) : annulation dosée par l'Immersion ; son d'essai : effet franc.
-        var geo = s.geo && s.geo.spk > 0 ? { spk: +s.geo.spk, head: +s.geo.head || 0.0875 } : { spk: 0.155, head: 0.0875 };
+        var spkHalfB = isFinite(+s.spkHalf) && +s.spkHalf > 0.05 ? Math.max(0.10, Math.min(0.22, +s.spkHalf)) : (s.geo && s.geo.spk > 0 ? +s.geo.spk : 0.155);
+        var geo = { spk: spkHalfB, head: s.geo && s.geo.head > 0 ? +s.geo.head : 0.0875 };
         if (aura3d) space.setPose(pz, geo);
         space.set(aura3d ? (render ? 1 : (s.test ? Math.max(imm, 0.85) : imm)) : 0, tc);
         // Calibration 4 HP Tab S8 Ultra (actif en Next/Sur-Mesure sur haut-parleurs, portrait 0.82x, paysage 1.0x)

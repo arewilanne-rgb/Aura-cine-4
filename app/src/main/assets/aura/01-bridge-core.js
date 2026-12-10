@@ -685,7 +685,8 @@
     var ab = settings.ab;
     var abSig = ab ? [ab.ref, !!ab.match, !!ab.lock] : null;
     var s8uSig = settings.s8uCal === false ? 0 : 1;
-    var sig = JSON.stringify([settings.look, settings.reliefStrong, settings.dolbyEnv, settings.dolbyFit, settings.dolbySteer, settings.heightSound, settings.pathOn, tGain, tBurst, tEnv, cSig, abSig, s8uSig]);
+    var calWizSig = [settings.dist, settings.spkHalf, settings.hrtfProfile, settings.impactAttackMs, settings.impactBodyMs, settings.deviceProfile];
+    var sig = JSON.stringify([settings.look, settings.reliefStrong, settings.dolbyEnv, settings.dolbyFit, settings.dolbySteer, settings.heightSound, settings.pathOn, tGain, tBurst, tEnv, cSig, abSig, s8uSig, calWizSig]);
     if (sig === lastBridgeDsp) return;
     lastBridgeDsp = sig;
     if (ab && typeof ab === "object") {
@@ -700,11 +701,6 @@
       if (autoLook !== lookName) {
         lookName = autoLook;
         sendTune();
-        if (typeof chains !== "undefined" && chains.length) {
-          for (var ciL = 0; ciL < chains.length; ciL++) {
-            try { chains[ciL].apply(); } catch (e) {}
-          }
-        }
       }
     } else if (typeof settings.look === "string" && LOOKS[settings.look] && settings.look !== lookName) {
       saveLook(settings.look);
@@ -731,6 +727,11 @@
       if (Math.abs(userTune.gain - tGain) > 1e-3 || Math.abs(userTune.burst - tBurst) > 1e-3 || Math.abs(userTune.env - tEnv) > 1e-3) {
         userTune = { gain: tGain, burst: tBurst, env: tEnv };
         saveTune();
+      }
+    }
+    if (typeof chains !== "undefined" && chains.length) {
+      for (var ciSync = 0; ciSync < chains.length; ciSync++) {
+        try { chains[ciSync].apply(); } catch (e) {}
       }
     }
   }
@@ -768,8 +769,9 @@
     if (playing && headStatAt) headStats[state] += Math.min(2000, now - headStatAt);
     headStatAt = now;
     var msg = null;
+    var effSpk = isFinite(+settings.spkHalf) && +settings.spkHalf > 0.05 ? Math.max(0.10, Math.min(0.22, +settings.spkHalf)) : (settings.geo && settings.geo.spk > 0 ? +settings.geo.spk : 0.155);
     if (settings.pose && settings.pose.d > 0) msg = {x:+settings.pose.x || 0, d:+settings.pose.d, dist:+settings.dist || 0.55,
-      spk:settings.geo && settings.geo.spk > 0 ? +settings.geo.spk : 0.155, head:settings.geo && settings.geo.head > 0 ? +settings.geo.head : 0.0875,
+      spk:effSpk, head:settings.geo && settings.geo.head > 0 ? +settings.geo.head : 0.0875,
       rec:!!(settings.on && settings.landscape && !settings.external && settings.space === "dolby")};
     var key = msg ? [Math.round(400 * msg.x), Math.round(100 * msg.d), msg.rec, Math.round(1000 * msg.spk)].join() : "";
     var dSpk = !!(settings.on && settings.landscape && !settings.external && settings.space === "dolby");

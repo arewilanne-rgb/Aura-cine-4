@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -24,7 +25,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -47,19 +50,22 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AuraDeviceProfile
 import com.example.data.AuraSettings
 import com.example.data.AuraSpaceMode
 import com.example.player.CalibrationAudioEngine
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Interactive 10–15 s XTC & HRTF Calibration Assistant integrated into Studio Aura Ciné.
+ * Interactive 15 s XTC & HRTF Calibration Assistant integrated into Studio Aura Ciné.
  * Uses [CalibrationAudioEngine] to play real-time stereo cues even with no video playing,
- * lets the user tune speaker geometry & compare the 3 HRTF profiles, and persists to DataStore.
+ * sweeps & applies speaker geometry / 3 HRTF profiles over 15 seconds, auto-stops at 15 s,
+ * and persists every change immediately to DataStore & active DSP engines.
  */
 @Composable
 fun AuraCalibrationWizardCard(
@@ -71,7 +77,17 @@ fun AuraCalibrationWizardCard(
     val colorScheme = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
 
-    val defaultSpkHalf = if (isLandscape) 0.159f else 0.155f
+    val defaultSpkHalf = when {
+        settings.deviceProfile == AuraDeviceProfile.TAB_S8_ULTRA -> if (isLandscape) 0.159f else 0.138f
+        isLandscape -> 0.159f
+        else -> 0.138f
+    }
+    val optimalDist = when {
+        settings.deviceProfile == AuraDeviceProfile.TAB_S8_ULTRA -> if (isLandscape) 0.52f else 0.45f
+        settings.cinema -> 0.60f
+        isLandscape -> 0.54f
+        else -> 0.46f
+    }
     val suggestedHrtf = when {
         settings.space == AuraSpaceMode.AURA -> 2
         settings.cinema -> 1
@@ -79,16 +95,32 @@ fun AuraCalibrationWizardCard(
     }
 
     var expanded by remember { mutableStateOf(false) }
-    var draftDist by remember(settings.dist) { mutableFloatStateOf(settings.dist.coerceIn(0.30f, 1.10f)) }
-    var draftSpkHalf by remember(settings.spkHalfMeters, defaultSpkHalf) {
+    var draftDist by remember { mutableFloatStateOf(settings.dist.coerceIn(0.30f, 1.10f)) }
+    var draftSpkHalf by remember {
         mutableFloatStateOf(
             if (settings.spkHalfMeters > 0.05f) settings.spkHalfMeters.coerceIn(0.10f, 0.22f)
             else defaultSpkHalf
         )
     }
-    var draftHrtf by remember(settings.hrtfProfile) { mutableIntStateOf(settings.hrtfProfile.coerceIn(-1, 2)) }
+    var draftHrtf by remember { mutableIntStateOf(settings.hrtfProfile.coerceIn(-1, 2)) }
     var playingMode by remember { mutableStateOf<CalibrationAudioEngine.Mode?>(null) }
+    var autoSweepLocked by remember { mutableStateOf(false) }
+    var elapsedSec by remember { mutableFloatStateOf(0f) }
+    var phaseLabel by remember { mutableStateOf("") }
     var savedBanner by remember { mutableStateOf(false) }
+
+    // Keep local sliders in sync if external reset happens while idle
+    LaunchedEffect(settings.dist, settings.spkHalfMeters, settings.hrtfProfile, playingMode) {
+        if (playingMode == null) {
+            draftDist = settings.dist.coerceIn(0.30f, 1.10f)
+            draftSpkHalf = if (settings.spkHalfMeters > 0.05f) {
+                settings.spkHalfMeters.coerceIn(0.10f, 0.22f)
+            } else {
+                defaultSpkHalf
+            }
+            draftHrtf = settings.hrtfProfile.coerceIn(-1, 2)
+        }
+    }
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val engine = remember(context) { CalibrationAudioEngine(context.applicationContext) }
@@ -109,7 +141,7 @@ fun AuraCalibrationWizardCard(
 
     LaunchedEffect(savedBanner) {
         if (savedBanner) {
-            delay(2000)
+            delay(2500)
             savedBanner = false
         }
     }
@@ -126,7 +158,83 @@ fun AuraCalibrationWizardCard(
         )
     }
 
-    // Physical dipole XTC delay preview (matches Spatial.kt exactly)
+    // 15-second guided calibration assistant loop:
+    // Sweeps parameters across 3 acoustic stages (0-5s, 5-10s, 10-15s), updates DSP settings live,
+    // and auto-stops & saves at 15.0 seconds.
+    LaunchedEffect(playingMode) {
+        val active = playingMode
+        if (active == null) {
+            elapsedSec = 0f
+            phaseLabel = ""
+            return@LaunchedEffect
+        }
+        elapsedSec = 0f
+        var lastAppliedStage = -1
+
+        while (playingMode == active && elapsedSec < 15.0f) {
+            val stage = when {
+                elapsedSec < 5.0f -> 0
+                elapsedSec < 10.0f -> 1
+                else -> 2
+            }
+            if (!autoSweepLocked && stage != lastAppliedStage) {
+                lastAppliedStage = stage
+                if (active == CalibrationAudioEngine.Mode.XTC_SPEAKERS) {
+                    when (stage) {
+                        0 -> {
+                            draftDist = 0.42f
+                            draftSpkHalf = (defaultSpkHalf - 0.008f).coerceIn(0.10f, 0.22f)
+                            phaseLabel = "Étape 1/3 · Focalisation proche (42 cm)"
+                        }
+                        1 -> {
+                            draftDist = 0.68f
+                            draftSpkHalf = (defaultSpkHalf + 0.010f).coerceIn(0.10f, 0.22f)
+                            phaseLabel = "Étape 2/3 · Recul grand angle (68 cm)"
+                        }
+                        else -> {
+                            draftDist = optimalDist
+                            draftSpkHalf = defaultSpkHalf
+                            phaseLabel = "Étape 3/3 · Verrouillage dipôle optimal (${(optimalDist * 100).roundToInt()} cm)"
+                        }
+                    }
+                    onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                } else {
+                    when (stage) {
+                        0 -> {
+                            draftHrtf = 0
+                            phaseLabel = "Étape 1/3 · Profil Proximité (205 µs)"
+                        }
+                        1 -> {
+                            draftHrtf = 1
+                            phaseLabel = "Étape 2/3 · Profil Cinéma (310 µs)"
+                        }
+                        else -> {
+                            draftHrtf = 2
+                            phaseLabel = "Étape 3/3 · Profil Large (240 µs)"
+                        }
+                    }
+                    onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                }
+            } else if (autoSweepLocked) {
+                phaseLabel = "Réglage verrouillé en direct"
+            }
+
+            delay(100L)
+            elapsedSec = (elapsedSec + 0.1f).coerceAtMost(15.0f)
+        }
+
+        if (playingMode == active) {
+            engine.stop()
+            if (!autoSweepLocked && active == CalibrationAudioEngine.Mode.HRTF_HEADPHONES) {
+                draftHrtf = suggestedHrtf
+            }
+            playingMode = null
+            onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+            savedBanner = true
+        }
+    }
+
+    // Physical dipole XTC delay preview (matches Spatial.kt & 03-worklet-immersion.js)
     val rNear = hypot(max(0.02, draftSpkHalf.toDouble() - 0.0875), draftDist.toDouble())
     val rFar = hypot(draftSpkHalf.toDouble() + 0.0875, draftDist.toDouble())
     val xtcMicros = (((rFar - rNear) / 343.0).coerceIn(0.00007, 0.00042) * 1_000_000.0).roundToInt()
@@ -201,6 +309,70 @@ fun AuraCalibrationWizardCard(
                 ) {
                     HorizontalDivider(color = colorScheme.outlineVariant)
 
+                    if (playingMode != null) {
+                        val remainingSec = ceil((15.0f - elapsedSec).coerceAtLeast(0f)).toInt()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, colorScheme.secondary.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = phaseLabel,
+                                        style = typography.labelMedium,
+                                        color = colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${remainingSec} s",
+                                        style = typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                        color = colorScheme.secondary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (elapsedSec / 15.0f).coerceIn(0f, 1f) },
+                                    color = colorScheme.secondary,
+                                    trackColor = colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (!autoSweepLocked) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            autoSweepLocked = true
+                                            onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                                            savedBanner = true
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("cal_wizard_lock_step")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(text = "Figer ce réglage maintenant")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // STEP 1: XTC Speakers geometry
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -246,7 +418,11 @@ fun AuraCalibrationWizardCard(
                         }
                         Slider(
                             value = draftDist,
-                            onValueChange = { draftDist = it },
+                            onValueChange = {
+                                autoSweepLocked = true
+                                draftDist = it
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                            },
                             valueRange = 0.30f..1.10f,
                             colors = SliderDefaults.colors(
                                 thumbColor = colorScheme.primary,
@@ -278,7 +454,11 @@ fun AuraCalibrationWizardCard(
                         }
                         Slider(
                             value = draftSpkHalf,
-                            onValueChange = { draftSpkHalf = it },
+                            onValueChange = {
+                                autoSweepLocked = true
+                                draftSpkHalf = it
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                            },
                             valueRange = 0.10f..0.22f,
                             colors = SliderDefaults.colors(
                                 thumbColor = colorScheme.secondary,
@@ -297,7 +477,10 @@ fun AuraCalibrationWizardCard(
                             if (isXtcPlaying) {
                                 engine.stop()
                                 playingMode = null
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                                savedBanner = true
                             } else {
+                                autoSweepLocked = false
                                 playingMode = CalibrationAudioEngine.Mode.XTC_SPEAKERS
                                 engine.start(
                                     mode = CalibrationAudioEngine.Mode.XTC_SPEAKERS,
@@ -365,7 +548,12 @@ fun AuraCalibrationWizardCard(
                                 val displayLabel = if (isSuggested) "$baseLabel · $suggestionTag" else baseLabel
                                 FilterChip(
                                     selected = draftHrtf == profId,
-                                    onClick = { draftHrtf = profId },
+                                    onClick = {
+                                        autoSweepLocked = true
+                                        draftHrtf = profId
+                                        onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                                        savedBanner = true
+                                    },
                                     label = {
                                         Text(
                                             text = displayLabel,
@@ -392,7 +580,10 @@ fun AuraCalibrationWizardCard(
                             if (isHrtfPlaying) {
                                 engine.stop()
                                 playingMode = null
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf)
+                                savedBanner = true
                             } else {
+                                autoSweepLocked = false
                                 playingMode = CalibrationAudioEngine.Mode.HRTF_HEADPHONES
                                 engine.start(
                                     mode = CalibrationAudioEngine.Mode.HRTF_HEADPHONES,
