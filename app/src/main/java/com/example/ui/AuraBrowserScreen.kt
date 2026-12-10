@@ -169,9 +169,7 @@ fun AuraBrowserScreen(
         )
     }
 
-    val defaultUserAgent = remember(context) {
-        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
-    }
+    var defaultUserAgent by remember { mutableStateOf("") }
 
     val auraWebViewClient = remember(context, bridge) {
         AuraWebViewClient(
@@ -187,8 +185,16 @@ fun AuraBrowserScreen(
         )
     }
 
-    val webView = remember(context, bridge, auraWebViewClient) {
-        WebView(context).apply {
+    var webViewInstance by remember(context, bridge, auraWebViewClient) {
+        mutableStateOf<WebView?>(null)
+    }
+
+    fun ensureWebView(): WebView {
+        webViewInstance?.let { return it }
+        if (defaultUserAgent.isEmpty()) {
+            defaultUserAgent = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
+        }
+        val created = WebView(context).apply {
             // Laisser LAYER_TYPE_NONE : l'accélération matérielle fenêtre reste active
             // sans allouer un FBO offscreen géant (2960x1848 sur Tab S8 Ultra).
             setLayerType(View.LAYER_TYPE_NONE, null)
@@ -213,6 +219,7 @@ fun AuraBrowserScreen(
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 javaScriptCanOpenWindowsAutomatically = false
                 setSupportMultipleWindows(true)
+                userAgentString = if (viewModel.currentSettings().desktopMode) DESKTOP_USER_AGENT else defaultUserAgent
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -236,17 +243,20 @@ fun AuraBrowserScreen(
                 onRedirectBlocked = { url, host -> viewModel.onRedirectBlocked(url, host) },
             )
         }
+        webViewInstance = created
+        return created
     }
 
-    // Apply desktop User-Agent setting dynamically
+    // Apply desktop User-Agent setting dynamically once WebView is initialized
     var appliedDesktopMode by remember { mutableStateOf(uiState.settings.desktopMode) }
-    LaunchedEffect(uiState.settings.desktopMode) {
+    LaunchedEffect(uiState.settings.desktopMode, webViewInstance) {
+        val activeWv = webViewInstance ?: return@LaunchedEffect
         val wantDesktop = uiState.settings.desktopMode
-        webView.settings.userAgentString = if (wantDesktop) DESKTOP_USER_AGENT else defaultUserAgent
+        activeWv.settings.userAgentString = if (wantDesktop) DESKTOP_USER_AGENT else defaultUserAgent
         if (wantDesktop != appliedDesktopMode) {
             appliedDesktopMode = wantDesktop
             if (!uiState.isHomeVisible && !uiState.isOfflineLocalPlayer && uiState.currentUrl.isNotBlank()) {
-                webView.reload()
+                activeWv.reload()
             }
         }
     }
@@ -255,7 +265,7 @@ fun AuraBrowserScreen(
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
 
-    DisposableEffect(lifecycleOwner, webView, auraWebViewClient) {
+    DisposableEffect(lifecycleOwner, auraWebViewClient) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
@@ -273,25 +283,29 @@ fun AuraBrowserScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             fullscreenCallback?.onCustomViewHidden()
             auraWebViewClient.shutdown()
-            webView.stopLoading()
-            webView.removeJavascriptInterface("AuraBridge")
-            webView.destroy()
+            webViewInstance?.let { wv ->
+                wv.stopLoading()
+                wv.removeJavascriptInterface("AuraBridge")
+                wv.destroy()
+            }
+            webViewInstance = null
         }
     }
 
     // Coordinate Activity lifecycle & native Media3 offline player so WebView never resumes while paused
-    LaunchedEffect(isActivityResumed, isNativeOfflineActive, webView) {
+    LaunchedEffect(isActivityResumed, isNativeOfflineActive, webViewInstance) {
+        val activeWv = webViewInstance ?: return@LaunchedEffect
         if (isActivityResumed && !isNativeOfflineActive) {
-            webView.onResume()
+            activeWv.onResume()
         } else {
-            webView.onPause()
+            activeWv.onPause()
         }
     }
 
     fun navigateTo(raw: String) {
         val resolved = viewModel.openUrl(raw) ?: return
         focusManager.clearFocus()
-        webView.loadUrl(resolved)
+        ensureWebView().loadUrl(resolved)
     }
 
     val localVideoPicker = rememberLauncherForActivityResult(
@@ -317,8 +331,8 @@ fun AuraBrowserScreen(
                 fullscreenView = null
                 fullscreenCallback = null
             }
-            webView.canGoBack() -> {
-                webView.goBack()
+            webViewInstance?.canGoBack() == true -> {
+                webViewInstance?.goBack()
             }
             else -> {
                 viewModel.showHome()
@@ -361,12 +375,17 @@ fun AuraBrowserScreen(
                     onSubmit = { navigateTo(urlInput) },
                     onClearUrl = { urlInput = "" },
                     onBack = {
-                        if (webView.canGoBack()) webView.goBack() else viewModel.showHome()
+                        val wv = webViewInstance
+                        if (wv != null && wv.canGoBack()) wv.goBack() else viewModel.showHome()
                     },
-                    onForward = { if (webView.canGoForward()) webView.goForward() },
+                    onForward = {
+                        val wv = webViewInstance
+                        if (wv != null && wv.canGoForward()) wv.goForward()
+                    },
                     onReloadOrStop = {
-                        if (uiState.isLoading) webView.stopLoading()
-                        else if (!uiState.isHomeVisible) webView.reload()
+                        val wv = webViewInstance
+                        if (uiState.isLoading) wv?.stopLoading()
+                        else if (!uiState.isHomeVisible) wv?.reload()
                     },
                     onToggleBookmark = { viewModel.toggleCurrentPageBookmark() },
                     onOpenFavorites = { viewModel.showHome(HomeTab.FAVORITES) },
@@ -376,17 +395,20 @@ fun AuraBrowserScreen(
                 )
             }
 
-            // Main content area: persistent WebView + Start Hub overlay
+            // Main content area: lazily created WebView + Start Hub overlay
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             ) {
-                AndroidView(
-                    factory = { webView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                val activeWebView = webViewInstance
+                if (activeWebView != null) {
+                    AndroidView(
+                        factory = { activeWebView },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = uiState.isHomeVisible && !isFullscreen,
@@ -427,7 +449,7 @@ fun AuraBrowserScreen(
                             onAllow = {
                                 val allowedUrl = viewModel.allowBlockedRedirect()
                                 if (allowedUrl != null) {
-                                    webView.loadUrl(allowedUrl)
+                                    ensureWebView().loadUrl(allowedUrl)
                                 }
                             },
                             onDismiss = viewModel::dismissBlockedRedirect,
@@ -485,13 +507,13 @@ fun AuraBrowserScreen(
             onToggleAdBlock = { enabled ->
                 viewModel.toggleAdBlock(enabled)
                 if (!uiState.isHomeVisible && !uiState.isOfflineLocalPlayer && uiState.currentUrl.isNotBlank()) {
-                    webView.reload()
+                    webViewInstance?.reload()
                 }
             },
             onToggleSiteBypass = {
                 viewModel.toggleCurrentHostBypass()
                 if (!uiState.isHomeVisible && !uiState.isOfflineLocalPlayer && uiState.currentUrl.isNotBlank()) {
-                    webView.reload()
+                    webViewInstance?.reload()
                 }
             },
             onSelectSpace = viewModel::setSpaceMode,
