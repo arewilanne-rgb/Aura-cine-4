@@ -275,6 +275,7 @@ class StftDialogueAnalyzer {
             var eDiffU = 1e-20
             var eVoc = 1e-20
             var eVocFl = 1e-20
+            var eSubLow = 1e-20
             var cohWeightedSum = 0.0
             var cohWeight = 1e-20
             var centroidNum = 0.0
@@ -325,6 +326,10 @@ class StftDialogueAnalyzer {
                 val sp = ((pmS / (stftFlC[k] + 1e-20) - 1.50) / 4.4).coerceIn(0.0, 1.0)
                 stftSpC[k] += (if (sp > stftSpC[k]) 0.46 else aSpRel) * (sp - stftSpC[k])
 
+                val fHz = k * binHz
+                if (fHz < 165.0) {
+                    eSubLow += 0.5 * (pll + prr)
+                }
                 val wv = stftWVoc[k]
                 if (wv > 0.0) {
                     eMidU += pmc
@@ -436,11 +441,13 @@ class StftDialogueAnalyzer {
             stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
             val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
             val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
+            val subDomGuard = smoothStep(0.012, 0.055, eVoc / (eSubLow + eVoc + 1e-20))
             val vocTgt = smoothStep(0.0025, 0.0090, rmsVoc) *
                 smoothStep(0.35, 0.68, stftCenterPurity) *
                 smoothStep(2.0, 9.0, snrVoc) *
                 coherenceGuard *
-                harmonicGuard
+                harmonicGuard *
+                subDomGuard
             val vocAtk = if (speakerChangeScore > 0.35) 0.58 else 0.30
             stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.10) * (vocTgt - stftVocGate)
 

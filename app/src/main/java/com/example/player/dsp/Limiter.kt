@@ -49,6 +49,7 @@ class Limiter : DspStage {
     private var shareLowSm = 1.0
     private var shareMidSm = 1.0
     private var shareHighSm = 1.0
+    private var lowTrimSm = 1.0
     private var crestGuardSm = 1.0
 
     // DC blocker & final transparent limiter
@@ -106,7 +107,7 @@ class Limiter : DspStage {
         hrtfPinnaNotch.resetState()
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
-        shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; crestGuardSm = 1.0
+        shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0
         dcPrevInL = 0.0; dcPrevOutL = 0.0; dcPrevInR = 0.0; dcPrevOutR = 0.0
         finLimGain = 1.0
         refKPowerByMode.fill(1e-6)
@@ -175,12 +176,19 @@ class Limiter : DspStage {
             shareMidSm += (if (tgtMid < shareMidSm) shareAtk else shareRel) * (tgtMid - shareMidSm)
             shareHighSm += (if (tgtHigh < shareHighSm) shareAtk else shareRel) * (tgtHigh - shareHighSm)
 
-            // Apply per-band headroom directly to phase-coherent low (<165 Hz), mid (195 Hz–4 kHz), and high (>3.5 kHz) stems
-            val candAddL = shareLowSm * addLowL + shareMidSm * addMidL + shareHighSm * addHighL
-            val candAddR = shareLowSm * addLowR + shareMidSm * addMidR + shareHighSm * addHighR
+            // Apply per-band headroom directly to phase-coherent low (<165 Hz), mid (195 Hz–4 kHz), and high (>3.5 kHz) stems.
+            // Absorb any remaining broadband peak excess in the low stem FIRST (ahead of the 0.89 final limiter, with a
+            // sub-cycle-stable release) so sub overload never triggers broadband pumping on mid vocals or high air.
+            val bbCeil = baseCeil * (1.0 - 0.06 * dynMargin)
+            val nonLowL = dirL + shareMidSm * addMidL + shareHighSm * addHighL
+            val nonLowR = dirR + shareMidSm * addMidR + shareHighSm * addHighR
+            val lowTgt = computeGainShare(nonLowL, nonLowR, shareLowSm * addLowL, shareLowSm * addLowR, bbCeil * 0.94)
+            lowTrimSm += (if (lowTgt < lowTrimSm) shareAtk else shareRel * 0.25) * (lowTgt - lowTrimSm)
+
+            val candAddL = (shareLowSm * lowTrimSm) * addLowL + shareMidSm * addMidL + shareHighSm * addHighL
+            val candAddR = (shareLowSm * lowTrimSm) * addLowR + shareMidSm * addMidR + shareHighSm * addHighR
 
             // Dynamic climax crest guard: trims additive floor ONLY on high-crest climaxes when output crest lags input
-            val bbCeil = baseCeil * (1.0 - 0.06 * dynMargin)
             val bbShare = computeGainShare(dirL, dirR, candAddL, candAddR, bbCeil)
             val outCrestLive = 20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 24.0))
             val crestDeficit = (frame.inCrestDbLive - outCrestLive).coerceAtLeast(0.0)
@@ -195,7 +203,7 @@ class Limiter : DspStage {
             outL = (dirL + crestGuardSm * candAddL) * frame.lookOutGainLinSm
             outR = (dirR + crestGuardSm * candAddR) * frame.lookOutGainLinSm
         } else {
-            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; crestGuardSm = 1.0
+            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0
             outL = (dirL + addL) * frame.lookOutGainLinSm
             outR = (dirR + addR) * frame.lookOutGainLinSm
         }
