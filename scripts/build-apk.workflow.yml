@@ -19,14 +19,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Configurer Node.js (20)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Vérifier le moteur DSP (check-immersion & test-web-dsp)
         run: |
           node scripts/check-immersion.cjs
           node scripts/test-web-dsp.mjs
 
-      - name: Générer debug.keystore si absent
+      - name: Préparer debug.keystore
         run: |
-          if [ ! -f debug.keystore ]; then
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
             keytool -genkey -v \
               -keystore debug.keystore \
               -storepass android \
@@ -44,8 +51,8 @@ jobs:
       - name: Rendre gradlew exécutable
         run: chmod +x ./gradlew
 
-      - name: Compiler l'APK Debug
-        run: ./gradlew assembleDebug
+      - name: Tester et compiler l'APK Debug
+        run: ./gradlew :app:testDebugUnitTest assembleDebug
 
       - name: Publier l'APK en Artifact
         uses: actions/upload-artifact@v4
