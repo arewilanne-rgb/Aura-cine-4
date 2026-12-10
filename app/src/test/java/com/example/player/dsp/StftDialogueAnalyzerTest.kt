@@ -263,4 +263,50 @@ class StftDialogueAnalyzerTest {
             maxStepOnToggle < 0.04,
         )
     }
+
+    @Test
+    fun stft1024ResolutionAndSyllabicFormantModulationOutscoresSteadyInstrument() {
+        val stftSpeech = StftDialogueAnalyzer().apply { prepare(sampleRate) }
+        val stftSteady = StftDialogueAnalyzer().apply { prepare(sampleRate) }
+
+        assertTrue(
+            "STFT window at 48 kHz must use N=1024 (46.9 Hz/bin) for crisp male F0 separation (got ${stftSpeech.vfN})",
+            stftSpeech.vfN == 1024 && stftSpeech.vfH == 512,
+        )
+
+        val frames = (sampleRate * 1.4).toInt()
+        var speechSyllSum = 0.0
+        var steadySyllSum = 0.0
+        var count = 0
+        val measureStart = (sampleRate * 0.45).toInt()
+
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val baseTone = 0.12 * sin(2.0 * PI * 180.0 * t) +
+                0.11 * sin(2.0 * PI * 720.0 * t) +
+                0.10 * sin(2.0 * PI * 1440.0 * t) +
+                0.08 * sin(2.0 * PI * 2160.0 * t)
+            // Natural 4.5 Hz syllabic speech envelope (0.12..1.0) vs steady centered harmonic instrument
+            val syllEnv = 0.56 + 0.44 * sin(2.0 * PI * 4.5 * t)
+            val sp = baseTone * syllEnv
+            val st = baseTone * 0.65
+
+            stftSpeech.pushSample(sp, sp, 1.0, 1.0, 0.75, 0.6, reducedCpuTier = false)
+            stftSteady.pushSample(st, st, 1.0, 1.0, 0.75, 0.6, reducedCpuTier = false)
+
+            if (n >= measureStart) {
+                speechSyllSum += stftSpeech.stftSyllabicMod
+                steadySyllSum += stftSteady.stftSyllabicMod
+                count++
+            }
+        }
+
+        val avgSpeechSyll = speechSyllSum / count
+        val avgSteadySyll = steadySyllSum / count
+        assertTrue(
+            "4.5 Hz syllabic speech formants must score much higher stftSyllabicMod than steady instrument " +
+                "(speech=$avgSpeechSyll, steady=$avgSteadySyll)",
+            avgSpeechSyll > avgSteadySyll + 0.30 && avgSpeechSyll > 0.40 && avgSteadySyll < 0.15,
+        )
+    }
 }

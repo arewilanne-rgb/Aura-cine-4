@@ -789,6 +789,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAbLock(locked: Boolean) = updateSettings {
         it.copy(abMatchEnabled = true, abMatchLocked = locked)
     }
+    fun toggleStrictAbReference(enabled: Boolean) = updateSettings {
+        it.copy(strictAbReference = enabled)
+    }
     fun toggleTabS8UltraCal(enabled: Boolean) = updateSettings {
         it.copy(tabS8UltraCalEnabled = enabled)
     }

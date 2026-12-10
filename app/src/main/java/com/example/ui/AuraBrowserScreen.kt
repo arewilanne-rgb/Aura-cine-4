@@ -551,6 +551,7 @@ fun AuraBrowserScreen(
             onSelectAbRef = viewModel::setAbRefMode,
             onToggleAbMatch = viewModel::toggleAbMatch,
             onToggleAbLock = viewModel::toggleAbLock,
+            onToggleStrictAbReference = viewModel::toggleStrictAbReference,
             onToggleTabS8UltraCal = viewModel::toggleTabS8UltraCal,
             onSelectDeviceProfile = viewModel::setDeviceProfile,
             onSaveCalibration = viewModel::saveCalibration,

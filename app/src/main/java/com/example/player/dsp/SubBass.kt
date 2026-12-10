@@ -1,31 +1,30 @@
 package com.example.player.dsp
 
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sqrt
-import kotlin.math.tan
 
 /**
  * Sub-Bass & Impact Shaping stage:
  * - Clean 2nd-order 105 Hz low-pass sub path (zero bleed into >165 Hz vocal zone)
- * - Tight Quadrature Bass Harmonics confined strictly < 165 Hz (omits 222 Hz vocal chest zone)
+ * - Broadband 8th-order Hilbert Quadrature Bass Harmonics (`35–105 Hz` at 90° ± 1.5°):
+ *   pitch-faithful, phase-locked 2nd harmonic across every bass note + `<56 Hz`-only 3rd harmonic,
+ *   followed by a 4th-order 158 Hz brickwall low-pass so harmonics stay strictly `< 165 Hz` (zero 222 Hz vocal chest bleed)
  * - Anti-Riser discriminator (`riserRamp` / `riserVeto`) + > 2 kHz spectral rise verifier rejecting low-only swells
  * - Independent `impactAttackMs` (3–10 ms transient front) and `impactBodyMs` (40–120 ms physical tail)
  * - Dedicated Anti-IMD Sub-Bus limiter protecting vocal intelligibility on heavy peaks
  */
 class SubBass : DspStage {
     private val subLowPass = StereoBiquad()
-    private val quadBp1 = MonoBiquad()
-    private val quadBp2 = MonoBiquad()
+    private val subBandHpf = MonoBiquad()
+    private val subThirdLpf = MonoBiquad()
+    val hilbertSplitter = HilbertSubPhaseSplitter()
+    private val hilbertThird = HilbertSubPhaseSplitter()
     private val quadHarmBp = MonoBiquad()
-    private val quadHarmLpf = MonoBiquad()
+    private val quadHarmLpf1 = MonoBiquad()
+    private val quadHarmLpf2 = MonoBiquad()
     private val impactHfHpf = MonoBiquad()
-
-    private var apB1 = 0.0; private var apB1X = 0.0; private var apB1Y = 0.0
-    private var apB2 = 0.0; private var apB2X = 0.0; private var apB2Y = 0.0
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -65,17 +64,17 @@ class SubBass : DspStage {
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
         subLowPass.setLowPass(sampleRateHz, 105.0, 0.7071)
-        quadBp1.setBandPass(sampleRateHz, 46.0, 1.55)
-        quadBp2.setBandPass(sampleRateHz, 74.0, 1.75)
-        quadHarmBp.setBandPass(sampleRateHz, 112.0, 1.05)
-        quadHarmLpf.setLowPass(sampleRateHz, 165.0, 0.7071)
+        subBandHpf.setHighPass(sampleRateHz, 32.0, 0.7071)
+        // Only sub-fundamentals < 54 Hz feed 3rd harmonic so 3*f0 stays strictly <= 162 Hz (never 222 Hz chest!)
+        subThirdLpf.setLowPass(sampleRateHz, 54.0, 0.7071)
+        hilbertSplitter.configure(sampleRateHz)
+        hilbertThird.configure(sampleRateHz)
+        quadHarmBp.setBandPass(sampleRateHz, 110.0, 0.92)
+        // 4th-order LR/Butterworth 158 Hz brickwall filter guarantees zero bleed into > 180 Hz vocal body
+        quadHarmLpf1.setLowPass(sampleRateHz, 158.0, 0.7071)
+        quadHarmLpf2.setLowPass(sampleRateHz, 158.0, 0.7071)
         // > 2 kHz spectral rise verifier confirming wide-band impact front (rejects low-only swells)
         impactHfHpf.setHighPass(sampleRateHz, 2000.0, 0.7071)
-
-        val tan1 = tan(PI * min(46.0, sampleRateHz * 0.44) / sampleRateHz)
-        apB1 = (tan1 - 1.0) / (tan1 + 1.0)
-        val tan2 = tan(PI * min(74.0, sampleRateHz * 0.44) / sampleRateHz)
-        apB2 = (tan2 - 1.0) / (tan2 + 1.0)
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -102,13 +101,14 @@ class SubBass : DspStage {
 
     override fun reset() {
         subLowPass.resetState()
-        quadBp1.resetState()
-        quadBp2.resetState()
+        subBandHpf.resetState()
+        subThirdLpf.resetState()
+        hilbertSplitter.resetState()
+        hilbertThird.resetState()
         quadHarmBp.resetState()
-        quadHarmLpf.resetState()
+        quadHarmLpf1.resetState()
+        quadHarmLpf2.resetState()
         impactHfHpf.resetState()
-        apB1X = 0.0; apB1Y = 0.0
-        apB2X = 0.0; apB2Y = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
@@ -186,7 +186,6 @@ class SubBass : DspStage {
         } else {
             0.0
         }
-        // Shorter attackMs -> sharper initial transient bite; longer bodyMs -> fuller sustained <105 Hz tail
         val attackSharpness = (1.28 - 0.055 * (frame.impactAttackMs - 3.0)).coerceIn(0.72, 1.32)
         val bodyWeight = (0.55 + 0.0115 * (frame.impactBodyMs - 40.0)).coerceIn(0.55, 1.50)
         val atkTarget = rawImpactDrive * attackSharpness
@@ -199,7 +198,7 @@ class SubBass : DspStage {
         frame.isImpact = isImpact
         frame.impactBoost = impactBoost
 
-        // 4. Clean < 105 Hz Sub-Bass + Tight < 165 Hz Quadrature Bass Harmonics (zero vocal chest bleed)
+        // 4. Clean < 105 Hz Sub-Bass + Broadband 35–105 Hz Hilbert Quadrature Harmonics (strictly < 165 Hz)
         val subCleanL = subLowPass.processL(frame.sigL)
         val subCleanR = subLowPass.processR(frame.sigR)
         val lowM = 0.5 * (subCleanL + subCleanR)
@@ -213,27 +212,31 @@ class SubBass : DspStage {
                 riserVeto * (1.0 - 0.86 * vocGate)
             subArticEnv = if (subSurge > subArticEnv) subSurge else subArticEnv * subArticDec
 
-            val b1x = quadBp1.process(lowM)
-            val b1y = apB1 * b1x + apB1X - apB1 * apB1Y
-            apB1X = b1x; apB1Y = b1y
-            val r1sq = b1x * b1x + b1y * b1y
-            val r1 = sqrt(r1sq + 1e-12)
-            val g1n = r1 / (r1 + 0.0045)
-            val h1_2 = g1n * (b1x * b1x - b1y * b1y) / r1
-            val h1_3 = g1n * b1x * (b1x * b1x - 3.0 * b1y * b1y) / (r1sq + 1e-12)
+            // Broadband 32–105 Hz Hilbert analytic signal -> flat, pitch-faithful 2*f0 across every bass note
+            val subBand = subBandHpf.process(lowM)
+            hilbertSplitter.process(subBand)
+            val hx = hilbertSplitter.iOut
+            val hy = hilbertSplitter.qOut
+            val rSq = hx * hx + hy * hy
+            val r = sqrt(rSq + 1e-12)
+            val gn = r / (r + 0.0045)
+            // Pure phase-locked 2nd harmonic cos(2*phi) with zero DC & flat amplitude across 35-105 Hz
+            val h2 = gn * (hx * hx - hy * hy) / r
 
-            val b2x = quadBp2.process(lowM)
-            val b2y = apB2 * b2x + apB2X - apB2 * apB2Y
-            apB2X = b2x; apB2Y = b2y
-            val r2sq = b2x * b2x + b2y * b2y
-            val r2 = sqrt(r2sq + 1e-12)
-            val g2n = r2 / (r2 + 0.0045)
-            val h2_2 = g2n * (b2x * b2x - b2y * b2y) / r2
+            // 3rd harmonic fed strictly from < 54 Hz fundamentals so 3*f0 <= 162 Hz (never 222 Hz vocal chest!)
+            val lowDeep = subThirdLpf.process(subBand)
+            hilbertThird.process(lowDeep)
+            val tx = hilbertThird.iOut
+            val ty = hilbertThird.qOut
+            val rtSq = tx * tx + ty * ty
+            val rt = sqrt(rtSq + 1e-12)
+            val gtn = rt / (rt + 0.0045)
+            val h3 = gtn * tx * (tx * tx - 3.0 * ty * ty) / (rtSq + 1e-12)
 
-            // Omit h2_3 (222 Hz vocal chest zone), keep constructive phase and confine strictly < 165 Hz
-            val phaseLock = 0.16 * (g1n * b1x + g2n * b2x)
-            val bandHarm = quadHarmBp.process(0.78 * h1_2 + 0.36 * h1_3 - 0.44 * h2_2 + phaseLock)
-            val rawHarm = quadHarmLpf.process(bandHarm)
+            // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 158 Hz keeps vocal body 100% pure
+            val phaseLock = 0.14 * gn * hx
+            val bandHarm = quadHarmBp.process(0.76 * h2 + 0.34 * h3 + phaseLock)
+            val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
             val subScale = (frame.subBoostSm / 0.24).coerceIn(0.28, lk.quadCap)
             val devScale = if (!frame.isExternalEffective) lk.quadDevSpk else lk.quadDevHp
             val subDyn = (0.56 + 0.74 * subArticEnv + 0.42 * (impactBoost - 1.0).coerceAtLeast(0.0)).coerceIn(0.45, 1.60)

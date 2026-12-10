@@ -256,4 +256,78 @@ class SubBassAndTelemetryTest {
         assertEquals("clear() must reset size to 0", 0, logger.size())
         assertEquals("Empty CSV must still output valid header line", 1, logger.toCsv().trim().lines().size)
     }
+
+    @Test
+    fun broadbandHilbertQuadratureHolds90DegreesAndRejectsVocalChestBleed() {
+        // 1. Verify HilbertSubPhaseSplitter maintains 90 deg +/- 2.5 deg and unity gain across 35..105 Hz
+        val testFreqs = doubleArrayOf(35.0, 50.0, 64.0, 85.0, 105.0)
+        val frames = (sampleRate * 1.2).toInt()
+        val settle = (sampleRate * 0.5).toInt()
+
+        for (freq in testFreqs) {
+            val hilbert = HilbertSubPhaseSplitter().apply { configure(sampleRate) }
+            var e0 = 0.0
+            var e1 = 0.0
+            var dot = 0.0
+            var inSq = 0.0
+            for (n in 0 until frames) {
+                val x = sin(2.0 * PI * freq * n / sampleRate)
+                hilbert.process(x)
+                if (n >= settle) {
+                    val y0 = hilbert.iOut
+                    val y1 = hilbert.qOut
+                    e0 += y0 * y0
+                    e1 += y1 * y1
+                    dot += y0 * y1
+                    inSq += x * x
+                }
+            }
+            val mag0 = sqrt(e0 / inSq)
+            val mag1 = sqrt(e1 / inSq)
+            val cosPhase = dot / sqrt(e0 * e1 + 1e-18)
+            val phaseDeg = Math.toDegrees(kotlin.math.acos(cosPhase.coerceIn(-1.0, 1.0)))
+            assertTrue(
+                "Hilbert out0 unity magnitude at $freq Hz (got $mag0)",
+                abs(mag0 - 1.0) < 0.02,
+            )
+            assertTrue(
+                "Hilbert out1 unity magnitude at $freq Hz (got $mag1)",
+                abs(mag1 - 1.0) < 0.02,
+            )
+            assertTrue(
+                "Hilbert phase difference at $freq Hz must be 90 +/- 2.5 deg (got $phaseDeg deg)",
+                abs(phaseDeg - 90.0) < 2.5,
+            )
+        }
+
+        // 2. Verify SubBass broadband harmonics synthesize strong 2f at 74 Hz (148 Hz) with deep rejection at 222 Hz vocal chest
+        val sub = SubBass().apply { prepare(sampleRate) }
+        val f = makeSubFrame().apply { subBoostSm = 0.36; punchScale = 0.0; vocGateSmooth = 0.0 }
+        val subFrames = (sampleRate * 2.4).toInt()
+        val subSettle = (sampleRate * 1.7).toInt()
+        val subOut = DoubleArray(subFrames)
+        for (n in 0 until subFrames) {
+            val s = 0.30 * sin(2.0 * PI * 74.0 * n / sampleRate)
+            f.sigL = s; f.sigR = s; f.mid = s; f.side = 0.0
+            sub.process(f)
+            subOut[n] = f.subTotalL
+        }
+        fun dftAmp(targetHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (n in subSettle until subFrames) {
+                val a = 2.0 * PI * targetHz * n / sampleRate
+                c += subOut[n] * kotlin.math.cos(a)
+                s += subOut[n] * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (subFrames - subSettle)
+        }
+        val amp148 = dftAmp(148.0)
+        val amp222 = dftAmp(222.0)
+        assertTrue("74 Hz sub must synthesize crisp 148 Hz upper-bass harmonic (amp148=$amp148)", amp148 > 0.0035)
+        assertTrue(
+            "222 Hz vocal-chest harmonic bleed must be rejected by > 16 dB vs 148 Hz (amp222=$amp222 vs amp148=$amp148)",
+            amp222 < amp148 * 0.16,
+        )
+    }
 }

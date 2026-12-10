@@ -206,7 +206,7 @@
     // au lieu de la réduction simple, pour que le Dolby puisse les rendre derrière.
     var autoIn = gain(ac, 1), ltIn = gain(ac, 0), surLtGain = gain(ac, 0), split6 = ac.createChannelSplitter(6); src.connect(autoIn); autoIn.connect(stereo); src.connect(split6);
     var ltL = gain(ac, 1), ltR = gain(ac, 1), ltM = ac.createChannelMerger(2); split6.connect(ltL, 0); route(ac, split6, 2, 0.7071, ltL); split6.connect(ltR, 1); route(ac, split6, 2, 0.7071, ltR); ltL.connect(ltM, 0, 0); ltR.connect(ltM, 0, 1); ltM.connect(ltIn); ltIn.connect(stereo);
-    var immersionFrames = immersionNode ? (ac.sampleRate > 96000 ? 2048 : ac.sampleRate > 50000 ? 1024 : 512) : 0;
+    var immersionFrames = immersionNode ? ((ac.sampleRate > 96000 ? 2048 : ac.sampleRate > 50000 ? 1024 : 512) + Math.max(1, Math.round(0.003 * ac.sampleRate))) : 0;
     var envelopeFrames = protector ? Math.max(1, Math.round(.004 * ac.sampleRate)) : 0;
     var sceneLatency = (immersionFrames + envelopeFrames) / ac.sampleRate;
     var surL = gain(ac, 1), surR = gain(ac, 1), surM = ac.createChannelMerger(2), surAlign = ac.createDelay(.1); route(ac, split6, 4, -0.6164, surL); route(ac, split6, 5, -0.3464, surL); route(ac, split6, 4, 0.3464, surR); route(ac, split6, 5, 0.6164, surR); surL.connect(surM, 0, 0); surR.connect(surM, 0, 1); surAlign.delayTime.value = sceneLatency; surM.connect(surAlign); surAlign.connect(surLtGain);
@@ -266,16 +266,21 @@
         var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28) * 100) / 100;
         var s8uCalOn = s.s8uCal !== false;
         var isLandNow = s.landscape !== false;
-        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(poseXVal * 200) + "|" + hrtfProf + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0);
+        var spkHalfVal = isFinite(+s.spkHalf) && +s.spkHalf > 0.05 ? Math.max(0.10, Math.min(0.22, +s.spkHalf)) : 0;
+        var impAtkMs = isFinite(+s.impactAttackMs) ? Math.max(3.0, Math.min(10.0, +s.impactAttackMs)) : 6.0;
+        var impBodyMs = isFinite(+s.impactBodyMs) ? Math.max(40.0, Math.min(120.0, +s.impactBodyMs)) : 75.0;
+        var strictRefOn = !!(s.ab && s.ab.strictRef);
+        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0);
         var key = JSON.stringify([lookName, dolbyEnv, dolbyFit, dolbySteer, tuneEnvOverride, userTune.env, s.rearCue, s.on, s.blocked, s.landscape, s.external, s.voice, s.immersion, s.bass, s.punch, s.room, s.loud, s.vol, s.hear, s.space, monitor.surround,
           pose && Math.round(200 * (+pose.x || 0)), pose && Math.round(20 * pose.d), calSig]);
         if (key === lastSettings) return;
         lastSettings = key;
-        centre.set(on && s.landscape && !s.external && s.space === "dolby" ? pose : null, s.geo && s.geo.spk > 0 ? +s.geo.spk : 0.155);
-        var matrix = on && monitor.surround && s.landscape && !s.external && s.space === "dolby";
+        centre.set(on && !strictRefOn && s.landscape && !s.external && s.space === "dolby" ? pose : null, spkHalfVal > 0.05 ? spkHalfVal : (s.geo && s.geo.spk > 0 ? +s.geo.spk : 0.155));
+        var matrix = on && !strictRefOn && monitor.surround && s.landscape && !s.external && s.space === "dolby";
         glide(ac, autoIn.gain, matrix ? 0 : 1); glide(ac, ltIn.gain, matrix ? 1 : 0); glide(ac, surLtGain.gain, matrix ? 1 : 0);
-        glide(ac, processed.gain, on ? 1 : 0);
-        glide(ac, dry.gain, on ? 0 : 1);
+        var wetActive = on && !strictRefOn;
+        glide(ac, processed.gain, wetActive ? 1 : 0);
+        glide(ac, dry.gain, wetActive ? 0 : 1);
         speech.set(speechAmtNow);
         wide.set(s.landscape && !s.external ? imm : 0, s.external ? Math.pow(10, 4 * imm / 20) : 1);
         wide.envelop(envDbNow);
@@ -290,7 +295,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, poseX: poseXVal, hrtfProfile: hrtfProf, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));

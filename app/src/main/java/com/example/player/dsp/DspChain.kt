@@ -28,6 +28,10 @@ class DspChain {
     val frame = DspFrame()
     private var ctrlCounter = 0
 
+    /** Exact end-to-end algorithmic latency in samples (STFT + lookahead limiter). */
+    val totalLatencySamples: Int
+        get() = if (frame.isNextOrCustom) stft.vfN + limiter.lookaheadSamples else 0
+
     // Filter-key cache so biquad recomputation happens ONLY when relevant settings change
     private var filterKeyInitialized = false
     private var lastFilterCalMode: AuraCalMode? = null
@@ -160,6 +164,7 @@ class DspChain {
             f.stftHarmonicity = stft.stftHarmonicity
             f.stftCoherence = stft.stftCoherence
             f.stftSpeakerChange = stft.speakerChangeScore
+            f.stftSyllabicMod = stft.stftSyllabicMod
             f.barkSideDuckAvg = stft.barkSideDuckAvg
         } else {
             f.sigL = rawL
@@ -171,6 +176,7 @@ class DspChain {
             f.stftHarmonicity = 0.0
             f.stftCoherence = 1.0
             f.stftSpeakerChange = 0.0
+            f.stftSyllabicMod = 0.0
             f.barkSideDuckAvg = 0.0
         }
 

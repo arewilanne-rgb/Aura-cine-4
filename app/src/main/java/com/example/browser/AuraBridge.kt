@@ -310,6 +310,7 @@ class AuraBridge(
             put("ref", if (s.abRefMode == AuraCalMode.CURRENT) "current" else "v66")
             put("match", s.abMatchEnabled)
             put("lock", s.abMatchLocked)
+            put("strictRef", s.strictAbReference)
         }
         val json = JSONObject().apply {
             put("on", s.enabled)

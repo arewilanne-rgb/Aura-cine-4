@@ -124,6 +124,7 @@ data class AuraSettings(
     val abRefMode: AuraCalMode = AuraCalMode.V66,
     val abMatchEnabled: Boolean = true,
     val abMatchLocked: Boolean = false,
+    val strictAbReference: Boolean = false,
     val tabS8UltraCalEnabled: Boolean = true,
     val enhance: Int = 0,
     val bright: Int = 0,

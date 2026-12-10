@@ -72,6 +72,7 @@ class AuraNativeDspProcessor(
         val volumeDb: Float = -6f,
         val dist: Float = 0.55f,
         val spkHalfMeters: Float = 0f, // 0f = use active DeviceProfile default (0.159m S8U landscape, 0.155m generic)
+        val headOffsetMeters: Float = 0f, // lateral head offset in meters (-0.20..+0.20) for asymmetric XTC
         val hrtfProfile: Int = -1, // -1 = auto suggestion, 0 = Proximite, 1 = Cinema, 2 = Large
         val impactAttackMs: Float = 6.0f, // 3..10 ms
         val impactBodyMs: Float = 75.0f, // 40..120 ms
@@ -82,6 +83,7 @@ class AuraNativeDspProcessor(
         val tuneGain: Float = 1.00f,
         val tuneBurst: Float = 1.00f,
         val tuneEnvDb: Float = 2.80f,
+        val strictAbReference: Boolean = false, // Pure linear latency-aligned A/B reference (zero non-linearities)
     ) {
         companion object {
             fun from(
@@ -125,6 +127,7 @@ class AuraNativeDspProcessor(
                 tuneGain = settings.tuneGain,
                 tuneBurst = settings.tuneBurst,
                 tuneEnvDb = settings.tuneEnvDb,
+                strictAbReference = settings.strictAbReference,
             )
         }
     }
@@ -144,10 +147,15 @@ class AuraNativeDspProcessor(
     @Volatile var lastVocGate: Float = 0f; private set
     @Volatile var lastHarmonicity: Float = 0f; private set
     @Volatile var lastSpeakerChangeScore: Float = 0f; private set
+    @Volatile var lastSyllabicMod: Float = 0f; private set
     @Volatile var lastCpuLoadPct: Float = 0f; private set
     @Volatile var lastQualityTier: Int = 0; private set
 
     private val chain = DspChain()
+
+    /** Exact end-to-end processing latency in samples (for strict latency-aligned A/B verification). */
+    val totalLatencySamples: Int
+        get() = chain.totalLatencySamples
     private val cpuGuard = CpuBudgetGuard()
     private val windowMetricsBuf = FloatArray(5)
 
@@ -174,6 +182,7 @@ class AuraNativeDspProcessor(
     private var deviceEqMixSm = 0.0
     private var dolbyEnvGainSm = 0.0
     private var abGainLinSm = 1.0
+    private var strictAbRefMixSm = 0.0
     private var wetSmooth = 1.0
     private var bypassPassthroughActive = false
     private var wetWarmupFrames = 0
@@ -306,7 +315,7 @@ class AuraNativeDspProcessor(
             bypassPassthroughActive = false
             chain.reset()
             wetSmooth = 0.0
-            wetWarmupFrames = chain.stft.vfN + chain.stft.vfH
+            wetWarmupFrames = chain.stft.vfN + chain.stft.vfH + chain.limiter.lookaheadSamples
         }
 
         val bytesPerSample = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
@@ -394,17 +403,30 @@ class AuraNativeDspProcessor(
         val midGain = if (isNextOrCustom) 1.06 * lk.midMul else 1.00
         val fdnPollLp = 1.0 - exp(-2.0 * PI * lk.fdnCutHz / sampleRateHz)
 
-        // Geometric XTC using user-calibrated dist & spkHalfMeters (or DeviceProfile default)
+        // Asymmetric Band-Regularized XTC + Geometry-Coupled Early Reflections
         val dCl = cfg.dist.toDouble().coerceIn(0.30, 1.10)
         val spkHalf = if (cfg.spkHalfMeters > 0.05f) {
             cfg.spkHalfMeters.toDouble().coerceIn(0.10, 0.22)
         } else {
             devProfile.defaultSpkHalf(cfg.isLandscape)
         }
-        val rNear = hypot(max(0.02, spkHalf - 0.0875), dCl)
-        val rFar = hypot(spkHalf + 0.0875, dCl)
-        val xtcTauS = ((rFar - rNear) / 343.0).coerceIn(0.00007, 0.00042)
-        val xtcTapF = (xtcTauS * sampleRateHz).coerceIn(1.0, (chain.spatial.xtcBufSize - 4).toDouble())
+        val hx = if (isNextOrCustom) cfg.headOffsetMeters.toDouble().coerceIn(-0.20, 0.20) else 0.0
+        val rLNear = hypot(max(0.02, spkHalf + hx - 0.0875), dCl)
+        val rLFar = hypot(spkHalf + hx + 0.0875, dCl)
+        val rRNear = hypot(max(0.02, spkHalf - hx - 0.0875), dCl)
+        val rRFar = hypot(spkHalf - hx + 0.0875, dCl)
+        val xtcTauL = ((rLFar - rLNear) / 343.0).coerceIn(0.00007, 0.00042)
+        val xtcTauR = ((rRFar - rRNear) / 343.0).coerceIn(0.00007, 0.00042)
+        val xtcTauS = 0.5 * (xtcTauL + xtcTauR)
+        val maxXtcTap = (chain.spatial.xtcBufSize - 4).toDouble()
+        val xtcTapF = (xtcTauS * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        val xtcTapFL = (xtcTauL * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        val xtcTapFR = (xtcTauR * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        val headIld = if (isNextOrCustom) (hx * 0.45).coerceIn(-0.12, 0.12) else 0.0
+        val xtcIldL = 1.0 - headIld
+        val xtcIldR = 1.0 + headIld
+        chain.spatial.updateGeometry(spkHalf, dCl)
+        chain.spatial.updateXtcRegularization(xtcTauS)
         val xtcBaseFc = if (cfg.isLandscape) devProfile.xtcBaseFcLandscapeHz else devProfile.xtcBaseFcPortraitHz
         val xtcFc = xtcBaseFc + 950.0 * ((0.85 - dCl) / 0.50).coerceIn(0.0, 1.0)
         val xtcLpA = 1.0 - exp(-2.0 * PI * xtcFc / sampleRateHz)
@@ -485,6 +507,10 @@ class AuraNativeDspProcessor(
         f.voiceChestSpanDb = (1.0 + 2.0 * f.voiceNorm) * (if (isV66) 0.75 else 1.0)
         f.vBassDelta = if (isNextOrCustom) cfg.calVoiceBody.toDouble().coerceIn(0.50, 1.80) - 1.0 else 0.0
         f.xtcTapF = xtcTapF
+        f.xtcTapFL = xtcTapFL
+        f.xtcTapFR = xtcTapFR
+        f.xtcIldL = xtcIldL
+        f.xtcIldR = xtcIldR
         f.xtcLpA = xtcLpA
         f.xtcTauS = xtcTauS
         f.punchScale = punchScale
@@ -493,7 +519,9 @@ class AuraNativeDspProcessor(
         f.fdnPollLp = fdnPollLp
 
         val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
+        val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
         val wetTarget = if (cfg.enabled) 1.0 else 0.0
+        val strictAbRefTarget = if (cfg.strictAbReference) 1.0 else 0.0
         if (!paramsInitialized) {
             widthGainSm = widthGain
             roomMixSm = roomMix
@@ -508,6 +536,7 @@ class AuraNativeDspProcessor(
             deviceEqMixSm = deviceEqMixTarget
             dolbyEnvGainSm = dolbyEnvGainTarget
             abGainLinSm = chain.limiter.abGainLin
+            strictAbRefMixSm = strictAbRefTarget
             wetSmooth = wetTarget
             paramsInitialized = true
         }
@@ -530,6 +559,12 @@ class AuraNativeDspProcessor(
             deviceEqMixSm += paramAlpha * (deviceEqMixTarget - deviceEqMixSm)
             dolbyEnvGainSm += paramAlpha * (dolbyEnvGainTarget - dolbyEnvGainSm)
             abGainLinSm += paramAlpha * (chain.limiter.abGainLin - abGainLinSm)
+            strictAbRefMixSm += strictAbAlpha * (strictAbRefTarget - strictAbRefMixSm)
+            if (strictAbRefMixSm >= 0.9995 && strictAbRefTarget >= 1.0) {
+                strictAbRefMixSm = 1.0
+            } else if (strictAbRefMixSm <= 1e-4 && strictAbRefTarget <= 0.0) {
+                strictAbRefMixSm = 0.0
+            }
 
             if (wetWarmupFrames > 0) {
                 wetWarmupFrames--
@@ -558,6 +593,7 @@ class AuraNativeDspProcessor(
             f.deviceEqMixSm = deviceEqMixSm
             f.dolbyEnvGainSm = dolbyEnvGainSm
             f.abGainLinSm = abGainLinSm
+            f.strictAbRefMixSm = strictAbRefMixSm
             f.wetSmooth = wetSmooth
             f.fdnCpuFade = cpuGuard.fdnFade
             f.xtcCpuFade = cpuGuard.xtcFade
@@ -582,16 +618,30 @@ class AuraNativeDspProcessor(
                 reducedCpuTier = reducedCpuTier,
             )
 
+            // Strict Latency-Aligned A/B Reference (zero non-linearities, exact vfN + lookahead alignment)
+            val procL: Double
+            val procR: Double
+            if (strictAbRefMixSm >= 0.9999) {
+                procL = f.refLatencyAlignedL
+                procR = f.refLatencyAlignedR
+            } else if (strictAbRefMixSm > 1e-4) {
+                procL = f.outL.toDouble() * (1.0 - strictAbRefMixSm) + f.refLatencyAlignedL * strictAbRefMixSm
+                procR = f.outR.toDouble() * (1.0 - strictAbRefMixSm) + f.refLatencyAlignedR * strictAbRefMixSm
+            } else {
+                procL = f.outL.toDouble()
+                procR = f.outR.toDouble()
+            }
+
             // Click-free wet/dry crossfade on master toggle + 10 ms soft fade-in after flush/seek
             var finL = if (wetSmooth >= 0.9999) {
-                f.outL
+                procL.toFloat()
             } else {
-                (rawL * (1.0 - wetSmooth) + f.outL.toDouble() * wetSmooth).toFloat()
+                (rawL * (1.0 - wetSmooth) + procL * wetSmooth).toFloat()
             }
             var finR = if (wetSmooth >= 0.9999) {
-                f.outR
+                procR.toFloat()
             } else {
-                (rawR * (1.0 - wetSmooth) + f.outR.toDouble() * wetSmooth).toFloat()
+                (rawR * (1.0 - wetSmooth) + procR * wetSmooth).toFloat()
             }
             if (flushFadePos < flushFadeFrames) {
                 val fade = (flushFadePos.toDouble() / flushFadeFrames.toDouble()).toFloat()
@@ -630,6 +680,7 @@ class AuraNativeDspProcessor(
         lastVocGate = f.vocGateSmooth.toFloat()
         lastHarmonicity = f.stftHarmonicity.toFloat()
         lastSpeakerChangeScore = f.stftSpeakerChange.toFloat()
+        lastSyllabicMod = f.stftSyllabicMod.toFloat()
         lastXtcUs = (xtcTauS * 1e6).toFloat()
     }
 

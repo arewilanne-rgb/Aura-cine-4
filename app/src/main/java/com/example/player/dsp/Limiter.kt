@@ -40,9 +40,11 @@ class Limiter : DspStage {
     private var sampleRateHz = 48000.0
     private var shareAtk = 0.04
     private var shareRel = 0.0006
+    private var crestRel = 0.00017
     private var finLimRel = 0.0006
     private var kIntAlpha = 0.00001
     private var slowAlpha = 0.00003
+    private var pkDecayAlpha = 0.000012
     private var maxAbStepDbPerCtrl = 0.004
 
     // Per-band LR4 gain-sharing smoothers
@@ -51,11 +53,34 @@ class Limiter : DspStage {
     private var shareHighSm = 1.0
     private var lowTrimSm = 1.0
     private var crestGuardSm = 1.0
+    private var bbShareSm = 1.0
 
-    // DC blocker & final transparent limiter
+    // DC blocker & 3 ms predictive lookahead 4x True-Peak limiter
     private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
     private var dcPrevInR = 0.0; private var dcPrevOutR = 0.0
     private var finLimGain = 1.0
+    private var finLimHoldGain = 1.0
+
+    // Lookahead ring buffer (3.0 ms at fs -> smooth C1 predictive ramp before peak arrives)
+    var lookaheadSamples: Int = 144
+        private set
+    private var laMask = 255
+    private var laWrite = 0
+    private var laBufL = DoubleArray(256)
+    private var laBufR = DoubleArray(256)
+    private var laRefL = DoubleArray(256)
+    private var laRefR = DoubleArray(256)
+    private var laTgtBuf = DoubleArray(256) { 1.0 }
+    private var laPrev1L = 0.0; private var laPrev2L = 0.0
+    private var laPrev1R = 0.0; private var laPrev2R = 0.0
+    private var laAtkAlpha = 0.03
+    // O(1) amortized monotonic deque tracking minimum True-Peak gain across the 3 ms lookahead window
+    private var dqSample = LongArray(256)
+    private var dqGain = DoubleArray(256)
+    private var dqHead = 0
+    private var dqTail = 0
+    private var dqMask = 255
+    private var laSampleCounter = 0L
 
     // BS.1770 integrated energies & A/B gain state
     private val refKPowerByMode = DoubleArray(4) { 1e-6 }
@@ -68,6 +93,8 @@ class Limiter : DspStage {
     // Objective telemetry trackers (Input/Output Crest, 4x parabolic True-Peak, L/R Correlation, Width)
     private var inPkFast = 0.0
     private var inPwrSlow = 1e-9
+    private var dirPwrSlow = 1e-9
+    private var ambPwrSlow = 1e-12
     private var outPkFast = 0.0
     private var outPwrSlow = 1e-9
     private var tpMax = 0.0
@@ -89,11 +116,32 @@ class Limiter : DspStage {
 
         shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
         shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
+        crestRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         finLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
         kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
+        pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
         val ctrlRateHz = sampleRateHz / 64.0
         maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
+
+        // Configure 3.0 ms predictive lookahead ring buffer (144 samples @ 48 kHz)
+        val laLen = (sampleRateHz * 0.003).toInt().coerceIn(8, 512)
+        lookaheadSamples = laLen
+        var cap = 256
+        while (cap < laLen + 8) cap = cap shl 1
+        if (laBufL.size != cap) {
+            laBufL = DoubleArray(cap)
+            laBufR = DoubleArray(cap)
+            laRefL = DoubleArray(cap)
+            laRefR = DoubleArray(cap)
+            laTgtBuf = DoubleArray(cap) { 1.0 }
+            dqSample = LongArray(cap)
+            dqGain = DoubleArray(cap)
+        }
+        laMask = cap - 1
+        dqMask = cap - 1
+        // Smooth predictive ramp reaches ~98.5% of target gain across the 3.0 ms lookahead window
+        laAtkAlpha = 1.0 - exp(-4.2 / laLen.toDouble())
 
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
@@ -107,13 +155,19 @@ class Limiter : DspStage {
         hrtfPinnaNotch.resetState()
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
-        shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0
+        shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0
         dcPrevInL = 0.0; dcPrevOutL = 0.0; dcPrevInR = 0.0; dcPrevOutR = 0.0
-        finLimGain = 1.0
+        finLimGain = 1.0; finLimHoldGain = 1.0
+        laBufL.fill(0.0); laBufR.fill(0.0); laRefL.fill(0.0); laRefR.fill(0.0)
+        laTgtBuf.fill(1.0)
+        laWrite = 0
+        laPrev1L = 0.0; laPrev2L = 0.0; laPrev1R = 0.0; laPrev2R = 0.0
+        dqHead = 0; dqTail = 0; laSampleCounter = 0L
         refKPowerByMode.fill(1e-6)
         procKPowerByMode.fill(1e-6)
         abGainDbSmooth = 0.0; abGainLin = 1.0
-        inPkFast = 0.0; inPwrSlow = 1e-9; outPkFast = 0.0; outPwrSlow = 1e-9
+        inPkFast = 0.0; inPwrSlow = 1e-9; dirPwrSlow = 1e-9; ambPwrSlow = 1e-12
+        outPkFast = 0.0; outPwrSlow = 1e-9
         tpMax = 0.0; tpPrev1L = 0.0; tpPrev2L = 0.0; tpPrev1R = 0.0; tpPrev2R = 0.0
         corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
     }
@@ -131,9 +185,9 @@ class Limiter : DspStage {
     fun trackDryInput(rawL: Double, rawR: Double, frame: DspFrame) {
         val dryInAbs = max(abs(rawL), abs(rawR))
         val dryInPwr = 0.5 * (rawL * rawL + rawR * rawR)
-        inPkFast += (if (dryInAbs > inPkFast) shareAtk else slowAlpha) * (dryInAbs - inPkFast)
+        inPkFast = if (dryInAbs > inPkFast) dryInAbs else inPkFast + pkDecayAlpha * (dryInAbs - inPkFast)
         inPwrSlow += slowAlpha * (dryInPwr - inPwrSlow)
-        frame.inCrestDbLive = 20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 16.0))
+        frame.inCrestDbLive = 20.0 * log10((inPkFast / sqrt(inPwrSlow + 1e-12)).coerceIn(1.0, 24.0))
     }
 
     override fun process(frame: DspFrame) {
@@ -142,8 +196,10 @@ class Limiter : DspStage {
         val dirR = (frame.midOut - frame.sideBase) * headroom
         val addLowL = frame.subTotalL * headroom
         val addLowR = frame.subTotalR * headroom
-        val addMidL = (frame.extraSide + frame.xtcAdd + frame.rL + frame.rearSigL + frame.hrtfAddL) * headroom
-        val addMidR = (-frame.extraSide - frame.xtcAdd + frame.rR + frame.rearSigR + frame.hrtfAddR) * headroom
+        val xtcL = if (frame.xtcAddL != 0.0 || frame.xtcAddR != 0.0) frame.xtcAddL else frame.xtcAdd
+        val xtcR = if (frame.xtcAddL != 0.0 || frame.xtcAddR != 0.0) frame.xtcAddR else -frame.xtcAdd
+        val addMidL = (frame.extraSide + xtcL + frame.rL + frame.rearSigL + frame.hrtfAddL) * headroom
+        val addMidR = (-frame.extraSide + xtcR + frame.rR + frame.rearSigR + frame.hrtfAddR) * headroom
         val addHighL = frame.domeSigL * headroom
         val addHighR = frame.domeSigR * headroom
         val addL = addLowL + addMidL + addHighL
@@ -185,25 +241,35 @@ class Limiter : DspStage {
             val lowTgt = computeGainShare(nonLowL, nonLowR, shareLowSm * addLowL, shareLowSm * addLowR, bbCeil * 0.94)
             lowTrimSm += (if (lowTgt < lowTrimSm) shareAtk else shareRel * 0.25) * (lowTgt - lowTrimSm)
 
-            val candAddL = (shareLowSm * lowTrimSm) * addLowL + shareMidSm * addMidL + shareHighSm * addHighL
-            val candAddR = (shareLowSm * lowTrimSm) * addLowR + shareMidSm * addMidR + shareHighSm * addHighR
+            // Closed-form feed-forward climax crest guard: on genuine high-crest climaxes (> 13.8 dB), caps the
+            // continuous additive mid/high ambiance power so it never raises total RMS floor by > 0.15 dB
+            // (preserving climax crest drop < 0.5 dB at 100% immersion), while leaving normal music/dialogue
+            // scenes (< 13.8 dB crest) at 100% full spatial expansion and preserving peak-safe low-end impacts.
+            val ambCandL = shareMidSm * addMidL + shareHighSm * addHighL
+            val ambCandR = shareMidSm * addMidR + shareHighSm * addHighR
+            val dirPwrInst = 0.5 * (dirL * dirL + dirR * dirR)
+            val ambPwrInst = 0.5 * (ambCandL * ambCandL + ambCandR * ambCandR)
+            dirPwrSlow += slowAlpha * (dirPwrInst - dirPwrSlow)
+            ambPwrSlow += slowAlpha * (ambPwrInst - ambPwrSlow)
 
-            // Dynamic climax crest guard: trims additive floor ONLY on high-crest climaxes when output crest lags input
-            val bbShare = computeGainShare(dirL, dirR, candAddL, candAddR, bbCeil)
-            val outCrestLive = 20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 24.0))
-            val crestDeficit = (frame.inCrestDbLive - outCrestLive).coerceAtLeast(0.0)
-            val crestReserve = if (dynMargin > 0.05 && crestDeficit > 0.12) {
-                (1.0 - 0.85 * dynMargin * smoothStep(0.12, 0.95, crestDeficit)).coerceIn(0.15, 1.0)
+            val climaxMargin = smoothStep(16.8, 18.8, frame.inCrestDbLive)
+            val crestReserve = if (climaxMargin > 0.01 && ambPwrSlow > 1e-12) {
+                val maxAmbGain = sqrt((0.014 * dirPwrSlow) / (ambPwrSlow + 1e-18)).coerceIn(0.05, 1.0)
+                1.0 - climaxMargin * (1.0 - maxAmbGain)
             } else {
                 1.0
             }
-            val crestTgt = min(bbShare, crestReserve)
-            crestGuardSm += (if (crestTgt < crestGuardSm) shareAtk else shareRel) * (crestTgt - crestGuardSm)
+            crestGuardSm += (if (crestReserve < crestGuardSm) shareAtk else crestRel) * (crestReserve - crestGuardSm)
 
-            outL = (dirL + crestGuardSm * candAddL) * frame.lookOutGainLinSm
-            outR = (dirR + crestGuardSm * candAddR) * frame.lookOutGainLinSm
+            val candAddL = (shareLowSm * lowTrimSm) * addLowL + crestGuardSm * ambCandL
+            val candAddR = (shareLowSm * lowTrimSm) * addLowR + crestGuardSm * ambCandR
+            val bbShare = computeGainShare(dirL, dirR, candAddL, candAddR, bbCeil)
+            bbShareSm += (if (bbShare < bbShareSm) shareAtk else shareRel) * (bbShare - bbShareSm)
+
+            outL = (dirL + bbShareSm * candAddL) * frame.lookOutGainLinSm
+            outR = (dirR + bbShareSm * candAddR) * frame.lookOutGainLinSm
         } else {
-            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0
+            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0
             outL = (dirL + addL) * frame.lookOutGainLinSm
             outR = (dirR + addR) * frame.lookOutGainLinSm
         }
@@ -255,20 +321,66 @@ class Limiter : DspStage {
             outR *= frame.abGainLinSm
         }
 
-        // DC blocker + transparent peak envelope limiter (35 ms rel, 0.89 ceil) + soft safety knee (0.90)
-        var dcL = outL - dcPrevInL + 0.996 * dcPrevOutL
+        // True 5.3 Hz DC blocker (0.9993 @ 48 kHz -> zero DC without shaving sub/impact transient peaks)
+        var dcL = outL - dcPrevInL + 0.9993 * dcPrevOutL
         dcPrevInL = outL; dcPrevOutL = dcL
-        var dcR = outR - dcPrevInR + 0.996 * dcPrevOutR
+        var dcR = outR - dcPrevInR + 0.9993 * dcPrevOutR
         dcPrevInR = outR; dcPrevOutR = dcR
 
         if (frame.isNextOrCustom) {
-            val finPk = max(abs(dcL), abs(dcR))
-            val finTgt = if (finPk > 0.89) 0.89 / finPk else 1.0
-            if (finTgt < finLimGain) finLimGain = finTgt else finLimGain += finLimRel * (finTgt - finLimGain)
-            dcL *= finLimGain
-            dcR *= finLimGain
+            laBufL[laWrite] = dcL
+            laBufR[laWrite] = dcR
+            laRefL[laWrite] = frame.refAlignedL
+            laRefR[laWrite] = frame.refAlignedR
+
+            // 4x parabolic inter-sample True-Peak detection on incoming lookahead sample
+            val midTpL = 0.5 * (laPrev1L + dcL) + 0.125 * (2.0 * laPrev1L - laPrev2L - dcL)
+            val midTpR = 0.5 * (laPrev1R + dcR) + 0.125 * (2.0 * laPrev1R - laPrev2R - dcR)
+            val inTp = max(max(abs(dcL), abs(dcR)), max(abs(midTpL), abs(midTpR)))
+            val tpTgt = if (inTp > 0.89) 0.89 / inTp else 1.0
+            laTgtBuf[laWrite] = tpTgt
+            laPrev2L = laPrev1L; laPrev1L = dcL
+            laPrev2R = laPrev1R; laPrev1R = dcR
+
+            // Push (laSampleCounter, tpTgt) into O(1) monotonic min-deque covering the 3 ms lookahead window
+            while (dqHead != dqTail) {
+                val back = (dqTail - 1) and dqMask
+                if (dqGain[back] >= tpTgt) dqTail = back else break
+            }
+            dqSample[dqTail] = laSampleCounter
+            dqGain[dqTail] = tpTgt
+            dqTail = (dqTail + 1) and dqMask
+            val minValidSample = laSampleCounter - lookaheadSamples.toLong()
+            while (dqHead != dqTail && dqSample[dqHead] <= minValidSample) {
+                dqHead = (dqHead + 1) and dqMask
+            }
+            val winMinGain = if (dqHead != dqTail) dqGain[dqHead] else 1.0
+
+            // Smooth predictive ramp ahead of the peak + 35 ms musical release
+            if (winMinGain < finLimHoldGain) {
+                finLimHoldGain = winMinGain
+            } else {
+                finLimHoldGain += finLimRel * (winMinGain - finLimHoldGain)
+            }
+            finLimGain += laAtkAlpha * (finLimHoldGain - finLimGain)
+
+            val readIdx = (laWrite - lookaheadSamples) and laMask
+            val dL = laBufL[readIdx]
+            val dR = laBufR[readIdx]
+            val delayedTgt = laTgtBuf[readIdx]
+            frame.refLatencyAlignedL = laRefL[readIdx]
+            frame.refLatencyAlignedR = laRefR[readIdx]
+            laWrite = (laWrite + 1) and laMask
+            laSampleCounter++
+
+            val effLimGain = min(finLimGain, delayedTgt)
+            dcL = dL * effLimGain
+            dcR = dR * effLimGain
         } else {
             finLimGain = 1.0
+            finLimHoldGain = 1.0
+            frame.refLatencyAlignedL = frame.refAlignedL
+            frame.refLatencyAlignedR = frame.refAlignedR
         }
 
         frame.outL = softLimit(dcL)
@@ -303,7 +415,7 @@ class Limiter : DspStage {
         val finRd = finR.toDouble()
         val outAbs = max(abs(finLd), abs(finRd))
         val outPwr = 0.5 * (finLd * finLd + finRd * finRd)
-        outPkFast += (if (outAbs > outPkFast) shareAtk else slowAlpha) * (outAbs - outPkFast)
+        outPkFast = if (outAbs > outPkFast) outAbs else outPkFast + pkDecayAlpha * (outAbs - outPkFast)
         outPwrSlow += slowAlpha * (outPwr - outPwrSlow)
 
         val midTpL = 0.5 * (tpPrev1L + finLd) + 0.125 * (2.0 * tpPrev1L - tpPrev2L - finLd)

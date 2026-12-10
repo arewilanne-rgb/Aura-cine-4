@@ -22,6 +22,8 @@ class SidePlane : DspStage {
 
     private var sampleRateHz = 48000.0
     private var configuredProfile: DeviceProfileSpec? = null
+    private var curSideClarityDb = Double.NaN
+    private var curDomeAirDb = Double.NaN
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
@@ -44,6 +46,8 @@ class SidePlane : DspStage {
         sideDevGlareCut.resetState()
         sideMudBand.resetState()
         sideVoiceBandLp.resetState()
+        curSideClarityDb = Double.NaN
+        curDomeAirDb = Double.NaN
     }
 
     fun configureDeviceProfile(profile: DeviceProfileSpec) {
@@ -63,12 +67,24 @@ class SidePlane : DspStage {
     ) {
         val fs = sampleRateHz
         val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
-        val sideClarityDb = ((0.5 + 1.6 * immersion) * effAmb + look.sideClarityExtraDb).coerceIn(-3.0, 4.8)
-        val domeAirDb = if (heightSound && space != AuraSpaceMode.STEREO) {
+        val tgtClarityDb = ((0.5 + 1.6 * immersion) * effAmb + look.sideClarityExtraDb).coerceIn(-3.0, 4.8)
+        val tgtDomeAirDb = if (heightSound && space != AuraSpaceMode.STEREO) {
             ((1.0 + 1.6 * immersion) * (if (isNextOrCustom) 1.12 else 0.75) + look.domeAirExtraDb).coerceIn(-2.5, 5.4)
         } else {
             0.0
         }
+        val sideClarityDb = if (curSideClarityDb.isNaN()) {
+            tgtClarityDb
+        } else {
+            curSideClarityDb + (tgtClarityDb - curSideClarityDb).coerceIn(-1.2, 1.2)
+        }
+        val domeAirDb = if (curDomeAirDb.isNaN()) {
+            tgtDomeAirDb
+        } else {
+            curDomeAirDb + (tgtDomeAirDb - curDomeAirDb).coerceIn(-1.2, 1.2)
+        }
+        curSideClarityDb = sideClarityDb
+        curDomeAirDb = domeAirDb
         sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
         sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
     }

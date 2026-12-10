@@ -638,13 +638,15 @@ class AuraNativeDspProcessorTest {
             denseMix,
         )
 
-        // Compare vocal SNR improvement (burst window vs music-only pause) between Next (STFT Wiener) and Current
+        // Compare vocal SNR improvement (burst window vs music-only pause) between Next (STFT Wiener + lookahead latency) and Current (0-latency)
+        val nextLat = 1024 + 144
         val burstStart = (sampleRate * 2 / 3) + 400
         val burstEnd = burstStart + (sampleRate / 10)
         val pauseStart = burstEnd + 800
         val pauseEnd = pauseStart + (sampleRate / 10)
 
-        val nextContrastDb = rmsDb(outNext, burstStart, burstEnd) - rmsDb(outNext, pauseStart, pauseEnd)
+        val nextContrastDb = rmsDb(outNext, burstStart + nextLat, burstEnd + nextLat) -
+            rmsDb(outNext, pauseStart + nextLat, pauseEnd + nextLat)
         val currContrastDb = rmsDb(outCurrent, burstStart, burstEnd) - rmsDb(outCurrent, pauseStart, pauseEnd)
         assertTrue(
             "STFT Wiener unmasking in Aura Next should separate transient centered speech above dense music better than Actuel (next=${nextContrastDb} dB, curr=${currContrastDb} dB)",
@@ -1657,8 +1659,9 @@ class AuraNativeDspProcessorTest {
         val slowAttack = runProcessorFloat(base.copy(impactAttackMs = 10.0f, impactBodyMs = 75f), impactSignal)
         val fastAttack = runProcessorFloat(base.copy(impactAttackMs = 3.0f, impactBodyMs = 75f), impactSignal)
 
-        val tailStart = hitFrame + (sampleRate * 0.045).toInt()
-        val tailEnd = hitFrame + (sampleRate * 0.115).toInt()
+        val nextLat = 1024 + 144
+        val tailStart = hitFrame + nextLat + (sampleRate * 0.045).toInt()
+        val tailEnd = hitFrame + nextLat + (sampleRate * 0.115).toInt()
         val shortTailDb = rmsDb(shortBody, tailStart, tailEnd)
         val longTailDb = rmsDb(longBody, tailStart, tailEnd)
         assertTrue(
@@ -1666,8 +1669,8 @@ class AuraNativeDspProcessorTest {
             longTailDb > shortTailDb + 0.10,
         )
 
-        val attackStart = hitFrame
-        val attackEnd = hitFrame + (sampleRate * 0.020).toInt()
+        val attackStart = hitFrame + nextLat
+        val attackEnd = hitFrame + nextLat + (sampleRate * 0.025).toInt()
         var attackDiff = 0.0
         for (n in attackStart until attackEnd) {
             val d = abs(fastAttack[n * 2] - slowAttack[n * 2]).toDouble()
@@ -1852,6 +1855,116 @@ class AuraNativeDspProcessorTest {
         assertTrue("CSV data row must have 15 columns (got ${firstRowCols.size})", firstRowCols.size == 15)
         assertTrue("CSV timestamp_ms must be numeric", firstRowCols[0].toLongOrNull() != null)
         assertTrue("CSV quality_tier must be numeric", firstRowCols[14].toIntOrNull() != null)
+    }
+
+    @Test
+    fun strictAbReferenceMatchesExactLatencyAlignedInputWithZeroNonlinearity() {
+        val processor = AuraNativeDspProcessor()
+        val cfgStrict = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            space = com.example.data.AuraSpaceMode.AURA,
+            immersion = 1.0f,
+            bass = 0.90f,
+            voice = 0.85f,
+            punch = 0.90f,
+            abMatchEnabled = true,
+            tabS8UltraCalEnabled = true,
+            strictAbReference = true,
+        )
+        val cfgProcessed = cfgStrict.copy(strictAbReference = false)
+
+        processor.updateConfig(cfgStrict)
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val blockFrames = 512
+        val totalBlocks = 40 // ~426 ms
+        val totalFrames = blockFrames * totalBlocks
+        val inputL = FloatArray(totalFrames)
+        val inputR = FloatArray(totalFrames)
+        val outL = FloatArray(totalFrames)
+        val outR = FloatArray(totalFrames)
+
+        var outIdx = 0
+        var sampleCounter = 0
+        val toggleOffBlock = 16
+        val toggleOnBlock = 28
+
+        for (b in 0 until totalBlocks) {
+            if (b == toggleOffBlock) processor.updateConfig(cfgProcessed)
+            if (b == toggleOnBlock) processor.updateConfig(cfgStrict)
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = sampleCounter.toDouble() / sampleRate
+                // Complex stereo signal with sub + speech + high harmonics
+                val l = (0.28 * sin(2.0 * PI * 75.0 * t) + 0.22 * sin(2.0 * PI * 1150.0 * t) + 0.14 * cos(2.0 * PI * 5400.0 * t)).toFloat()
+                val r = (0.28 * sin(2.0 * PI * 75.0 * t) + 0.22 * sin(2.0 * PI * 1150.0 * t) - 0.14 * cos(2.0 * PI * 5400.0 * t)).toFloat()
+                inputL[sampleCounter] = l
+                inputR[sampleCounter] = r
+                inBuf.putFloat(l)
+                inBuf.putFloat(r)
+                sampleCounter++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            while (outBuf.remaining() >= 8 && outIdx < totalFrames) {
+                outL[outIdx] = outBuf.float
+                outR[outIdx] = outBuf.float
+                outIdx++
+            }
+        }
+
+        val latency = processor.totalLatencySamples
+        assertTrue(
+            "Aura Next latency must equal STFT (1024) + 3 ms lookahead (144) = 1168 samples (got $latency)",
+            latency == 1024 + 144,
+        )
+
+        // 1. Settled Strict Reference window (after flush fade-in + latency, before toggleOff) must match exact delayed input to < -80 dB
+        val checkStart = latency + 600
+        val checkEnd = toggleOffBlock * blockFrames - 16
+        var maxResidual = 0.0
+        for (n in checkStart until checkEnd) {
+            val errL = abs(outL[n].toDouble() - inputL[n - latency].toDouble())
+            val errR = abs(outR[n].toDouble() - inputR[n - latency].toDouble())
+            if (errL > maxResidual) maxResidual = errL
+            if (errR > maxResidual) maxResidual = errR
+        }
+        assertTrue(
+            "Strict A/B Reference must match raw input delayed by exact $latency samples to < 1e-4 (-80 dB) (maxResidual=$maxResidual)",
+            maxResidual < 1e-4,
+        )
+
+        // 2. Settled re-enabled Strict Reference at end of run must also return to exact < -80 dB match
+        val recheckStart = (toggleOnBlock + 7) * blockFrames
+        var maxResidualEnd = 0.0
+        for (n in recheckStart until totalFrames) {
+            val errL = abs(outL[n].toDouble() - inputL[n - latency].toDouble())
+            val errR = abs(outR[n].toDouble() - inputR[n - latency].toDouble())
+            if (errL > maxResidualEnd) maxResidualEnd = errL
+            if (errR > maxResidualEnd) maxResidualEnd = errR
+        }
+        assertTrue(
+            "Re-engaged Strict A/B Reference must settle back to exact latency-aligned dry input (maxResidualEnd=$maxResidualEnd)",
+            maxResidualEnd < 1e-4,
+        )
+
+        // 3. Switching into/out of Strict A/B Reference must crossfade without hard clicks
+        var maxStepAroundToggle = 0.0
+        val w1 = (toggleOffBlock * blockFrames - 64)..(toggleOffBlock * blockFrames + 1024)
+        val w2 = (toggleOnBlock * blockFrames - 64)..(toggleOnBlock * blockFrames + 1024)
+        for (n in 1 until totalFrames) {
+            if (n in w1 || n in w2) {
+                val step = maxOf(abs(outL[n] - outL[n - 1]).toDouble(), abs(outR[n] - outR[n - 1]).toDouble())
+                if (step > maxStepAroundToggle) maxStepAroundToggle = step
+            }
+        }
+        assertTrue(
+            "Live toggling Strict A/B Reference must stay smooth without hard click (maxStep=$maxStepAroundToggle)",
+            maxStepAroundToggle < 0.25,
+        )
     }
 }
 

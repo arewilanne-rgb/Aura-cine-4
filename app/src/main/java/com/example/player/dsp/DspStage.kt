@@ -307,6 +307,10 @@ class DspFrame {
     var domeMixSm: Double = 0.0
     var xtcMixSm: Double = 0.0
     var xtcTapF: Double = 6.5
+    var xtcTapFL: Double = 6.5
+    var xtcTapFR: Double = 6.5
+    var xtcIldL: Double = 1.0
+    var xtcIldR: Double = 1.0
     var xtcLpA: Double = 0.28
     var xtcTauS: Double = 0.000137
     var hrtfXfGainSm: Double = 0.0
@@ -322,6 +326,7 @@ class DspFrame {
     var fdnPollLp: Double = 0.36
     var abGainLinSm: Double = 1.0
     var wetSmooth: Double = 1.0
+    var strictAbRefMixSm: Double = 0.0
 
     // Adaptive CPU quality crossfade weights (0..1) from CpuBudgetGuard
     var fdnCpuFade: Double = 1.0
@@ -335,6 +340,8 @@ class DspFrame {
     var sigR: Double = 0.0
     var refAlignedL: Double = 0.0
     var refAlignedR: Double = 0.0
+    var refLatencyAlignedL: Double = 0.0
+    var refLatencyAlignedR: Double = 0.0
 
     // Mid/Side decomposition
     var mid: Double = 0.0
@@ -346,6 +353,7 @@ class DspFrame {
     var stftHarmonicity: Double = 0.0
     var stftCoherence: Double = 1.0
     var stftSpeakerChange: Double = 0.0
+    var stftSyllabicMod: Double = 0.0
     var barkSideDuckAvg: Double = 0.0
 
     // Inter-stage state written by VocalPlane
@@ -373,6 +381,8 @@ class DspFrame {
     var sideBase: Double = 0.0
     var extraSide: Double = 0.0
     var xtcAdd: Double = 0.0
+    var xtcAddL: Double = 0.0
+    var xtcAddR: Double = 0.0
     var rL: Double = 0.0
     var rR: Double = 0.0
     var rearSigL: Double = 0.0

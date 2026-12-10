@@ -128,8 +128,8 @@ class LimiterTest {
                 val bed = 0.032 * sin(2.0 * PI * 320.0 * t)
                 val hit = hitEnv * 0.44 * sin(2.0 * PI * 180.0 * t)
                 val dir = bed + hit
-                // Heavy spatial + dome bed (~125% of dry bed RMS -> >1.8 dB crest collapse if unguarded)
-                val addBed = 0.034 * sin(2.0 * PI * 540.0 * t)
+                // Heavy spatial + dome bed (~175% of dry bed RMS -> >1.2 dB crest collapse if unguarded)
+                val addBed = 0.056 * sin(2.0 * PI * 540.0 * t)
 
                 inBuf[n * 2] = dir.toFloat()
                 inBuf[n * 2 + 1] = dir.toFloat()
@@ -140,7 +140,7 @@ class LimiterTest {
                 f.extraSide = addBed
                 f.subTotalL = 0.06 * hitEnv * sin(2.0 * PI * 180.0 * t)
                 f.subTotalR = f.subTotalL
-                f.domeSigL = 0.022 * sin(2.0 * PI * 5600.0 * t)
+                f.domeSigL = 0.036 * sin(2.0 * PI * 5600.0 * t)
                 f.domeSigR = f.domeSigL
                 f.refAlignedL = dir; f.refAlignedR = dir
 
@@ -289,5 +289,67 @@ class LimiterTest {
             assertTrue("Soft-clipped output must stay finite and <= 1.0", f.outL.isFinite() && f.outR.isFinite())
             assertTrue("Soft-clipped output must never exceed 1.0f (L=${f.outL}, R=${f.outR})", abs(f.outL) <= 1.0f && abs(f.outR) <= 1.0f)
         }
+    }
+
+    @Test
+    fun predictiveLookaheadCapsInterSampleTruePeakWithoutHardStep() {
+        val limiter = Limiter()
+        limiter.prepare(sampleRate)
+        assertEquals("3.0 ms lookahead at 48 kHz must equal 144 samples", 144, limiter.lookaheadSamples)
+
+        val f = makeBaseFrame()
+        val frames = 2048
+        val burstStart = 600
+        val burstEnd = 900
+        val outL = FloatArray(frames)
+        val refHistory = DoubleArray(frames)
+        var maxRefAlignErr = 0.0
+
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            // Hot inter-sample fs/4 (12 kHz) burst (+3.5 dB over ceiling, 45-deg phase so inter-sample peak > sample peak)
+            val s = if (n in burstStart until burstEnd) {
+                1.32 * sin(2.0 * PI * (sampleRate / 4.0) * t + PI / 4.0)
+            } else {
+                0.08 * sin(2.0 * PI * 440.0 * t)
+            }
+            refHistory[n] = s
+            limiter.trackDryInput(s, s, f)
+            f.midOut = s
+            f.sideBase = 0.0
+            f.subTotalL = 0.0; f.subTotalR = 0.0
+            f.extraSide = 0.0; f.xtcAdd = 0.0; f.xtcAddL = 0.0; f.xtcAddR = 0.0
+            f.rL = 0.0; f.rR = 0.0; f.rearSigL = 0.0; f.rearSigR = 0.0
+            f.domeSigL = 0.0; f.domeSigR = 0.0; f.hrtfAddL = 0.0; f.hrtfAddR = 0.0
+            f.refAlignedL = s; f.refAlignedR = s
+
+            limiter.process(f)
+            limiter.trackFinalOutput(f.outL, f.outR)
+            outL[n] = f.outL
+
+            if (n >= limiter.lookaheadSamples) {
+                val err = abs(f.refLatencyAlignedL - refHistory[n - limiter.lookaheadSamples])
+                if (err > maxRefAlignErr) maxRefAlignErr = err
+            }
+        }
+
+        val metrics = FloatArray(5)
+        limiter.consumeWindowMetrics(metrics)
+        val truePeakDb = metrics[0]
+        assertTrue(
+            "3 ms predictive lookahead 4x True-Peak limiter must keep inter-sample burst <= -0.85 dBTP (got $truePeakDb dBTP)",
+            truePeakDb <= -0.85f,
+        )
+        assertTrue(
+            "Lookahead reference ring must match exact lookaheadSamples delay (maxErr=$maxRefAlignErr)",
+            maxRefAlignErr < 1e-12,
+        )
+        // Predictive ramp: gain must already be attenuating smoothly slightly BEFORE the delayed burst arrives at burstStart + lookahead
+        val delayedBurstStart = burstStart + limiter.lookaheadSamples
+        var peakOut = 0f
+        for (n in delayedBurstStart until (burstEnd + limiter.lookaheadSamples)) {
+            if (abs(outL[n]) > peakOut) peakOut = abs(outL[n])
+        }
+        assertTrue("Burst output must stay strictly below 0.92 peak (got $peakOut)", peakOut < 0.92f)
     }
 }

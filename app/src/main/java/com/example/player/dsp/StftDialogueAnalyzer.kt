@@ -82,9 +82,19 @@ class StftDialogueAnalyzer {
     var barkSideDuckAvg: Double = 0.0
         private set
 
+    var stftSyllabicMod: Double = 0.0
+        private set
+
     private var prevSpeakerF0Hz = 0.0
     private var prevSpeakerCentroidHz = 0.0
     private var activeSpeechHops = 0
+    private var syllFastEnv = 0.0
+    private var syllSlowEnv = 0.0
+    private var syllModEnv = 0.0
+    private var aSyllFast = 0.35
+    private var aSyllSlow = 0.06
+    private var aSyllModAtk = 0.14
+    private var aSyllModRel = 0.05
 
     // Sample outputs from last pushSample call (zero-alloc)
     var outSigL: Double = 0.0
@@ -100,7 +110,7 @@ class StftDialogueAnalyzer {
         sampleRateHz = fs
         val n = when {
             fs > 100000.0 -> 2048
-            fs > 50000.0 -> 1024
+            fs >= 32000.0 -> 1024
             else -> 512
         }
         val h = n shr 1
@@ -173,13 +183,18 @@ class StftDialogueAnalyzer {
             stftBarkIdx[k] = bFound
         }
 
-        stftACoh = exp(-hopS / 0.032)
+        stftACoh = exp(-hopS / 0.056)
         stftAFlM = exp(-hopS / 0.018)
         stftFlRise = 10.0.pow(2.5 * hopS / 10.0)
         stftASpRel = 1.0 - exp(-hopS / 0.145)
         stftABarkUp = 1.0 - exp(-hopS / 0.026)
         stftABarkDn = 1.0 - exp(-hopS / 0.220)
         speakerDecay = exp(-hopS / 0.180)
+        // 3–8 Hz syllabic modulation tracker on 500 Hz–2.5 kHz speech formants
+        aSyllFast = 1.0 - exp(-hopS / 0.020)
+        aSyllSlow = 1.0 - exp(-hopS / 0.120)
+        aSyllModAtk = 1.0 - exp(-hopS / 0.085)
+        aSyllModRel = 1.0 - exp(-hopS / 0.110)
         reset()
     }
 
@@ -196,10 +211,14 @@ class StftDialogueAnalyzer {
         stftHarmonicity = 0.0
         stftCoherence = 1.0
         speakerChangeScore = 0.0
+        stftSyllabicMod = 0.0
         barkSideDuckAvg = 0.0
         prevSpeakerF0Hz = 0.0
         prevSpeakerCentroidHz = 0.0
         activeSpeechHops = 0
+        syllFastEnv = 0.0
+        syllSlowEnv = 0.0
+        syllModEnv = 0.0
         outSigL = 0.0; outSigR = 0.0
         outRefAlignedL = 0.0; outRefAlignedR = 0.0
     }
@@ -276,6 +295,7 @@ class StftDialogueAnalyzer {
             var eVoc = 1e-20
             var eVocFl = 1e-20
             var eSubLow = 1e-20
+            var eFormant = 1e-20
             var cohWeightedSum = 0.0
             var cohWeight = 1e-20
             var centroidNum = 0.0
@@ -329,6 +349,8 @@ class StftDialogueAnalyzer {
                 val fHz = k * binHz
                 if (fHz < 165.0) {
                     eSubLow += 0.5 * (pll + prr)
+                } else if (fHz in 500.0..2500.0) {
+                    eFormant += pmc
                 }
                 val wv = stftWVoc[k]
                 if (wv > 0.0) {
@@ -435,31 +457,58 @@ class StftDialogueAnalyzer {
                 activeSpeechHops = max(0, activeSpeechHops - 1)
             }
 
-            // Combine salience, inter-channel coherence & harmonicity to reject centered noise / sub-bass
+            // 3–8 Hz syllabic envelope modulation in speech formants (500 Hz–2.5 kHz):
+            // Separates natural speech cadences from sustained centered instruments (cello, synth, organ)
+            // without dropping held spoken vowels.
+            val formantAmp = sqrt(eFormant * norm)
+            if (syllSlowEnv < 1e-5 && formantAmp > 0.0012) {
+                // Seed envelopes on first onset from silence so steady tones never produce a false step-response spike
+                syllFastEnv = formantAmp
+                syllSlowEnv = formantAmp
+            } else {
+                syllFastEnv += aSyllFast * (formantAmp - syllFastEnv)
+                syllSlowEnv += aSyllSlow * (formantAmp - syllSlowEnv)
+            }
+            val instSyllRatio = if (syllSlowEnv > 0.0018) {
+                (abs(syllFastEnv - syllSlowEnv) / (syllSlowEnv + 0.0020)).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            syllModEnv += (if (instSyllRatio > syllModEnv) aSyllModAtk else aSyllModRel) * (instSyllRatio - syllModEnv)
+            stftSyllabicMod = smoothStep(0.07, 0.28, syllModEnv) * smoothStep(0.0018, 0.0055, syllSlowEnv)
+
+            // Combine salience, inter-channel coherence, harmonicity, sub-dominance guard & syllabic modulation
             val snrVoc = 4.342944819 * ln(eVoc / (eVocFl + 1e-20))
             val mPurityRaw = min(1.0, eMidU / (eMidU + 0.55 * eDiffU + 1e-18))
             stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
             val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
             val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
+            val effHarmGuard = max(harmonicGuard, 0.72 * stftSyllabicMod * coherenceGuard)
             val subDomGuard = smoothStep(0.012, 0.055, eVoc / (eSubLow + eVoc + 1e-20))
-            val vocTgt = smoothStep(0.0025, 0.0090, rmsVoc) *
+            val effSnrGate = smoothStep(2.0 - 0.75 * stftSyllabicMod, 9.0 - 2.0 * stftSyllabicMod, snrVoc)
+            val vocTgt = (smoothStep(0.0025, 0.0090, rmsVoc) *
                 smoothStep(0.35, 0.68, stftCenterPurity) *
-                smoothStep(2.0, 9.0, snrVoc) *
+                effSnrGate *
                 coherenceGuard *
-                harmonicGuard *
-                subDomGuard
+                effHarmGuard *
+                subDomGuard *
+                (0.96 + 0.14 * stftSyllabicMod)).coerceIn(0.0, 1.0)
             val vocAtk = if (speakerChangeScore > 0.35) 0.58 else 0.30
             stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.10) * (vocTgt - stftVocGate)
 
-            // 8-band Bark (150 Hz–5 kHz) Dialogue Priority ducking curves
+            // 8-band Bark (150 Hz–5 kHz) Dialogue Priority ducking curves with Zwicker adjacent-band spreading
+            // (strictly confined to bands 0..7 so < 150 Hz bass and > 5 kHz air remain 100% untouched)
             val dlgEff = max(stftVocGate, prevVocGateSmooth)
-            val maxUnmask = (0.34 * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, 0.44)
+            val maxUnmask = (0.36 * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, 0.46)
             var barkSum = 0.0
             val barkAtk = if (speakerChangeScore > 0.35) min(0.55, stftABarkUp * 2.2) else stftABarkUp
             for (b in 0 until 8) {
-                val tD = if (dlgEff > 0.04 && eBarkC[b] * norm > 1e-9) {
-                    val mrB = eBarkBg[b] / (eBarkC[b] + 1e-18)
-                    dlgEff * smoothStep(0.14, 1.40, mrB) * maxUnmask
+                val ePrev = if (b > 0) eBarkC[b - 1] else 0.0
+                val eNext = if (b < 7) eBarkC[b + 1] else 0.0
+                val eSpreadC = 0.56 * eBarkC[b] + 0.22 * (ePrev + eNext)
+                val tD = if (dlgEff > 0.04 && eSpreadC * norm > 1e-9) {
+                    val mrB = eBarkBg[b] / (eSpreadC + 1e-18)
+                    dlgEff * smoothStep(0.12, 1.35, mrB) * maxUnmask
                 } else {
                     0.0
                 }

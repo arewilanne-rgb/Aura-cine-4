@@ -67,6 +67,7 @@ fun AuraDspProSection(
     onSelectAbRef: (AuraCalMode) -> Unit,
     onToggleAbMatch: (Boolean) -> Unit,
     onToggleAbLock: (Boolean) -> Unit,
+    onToggleStrictAbReference: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
     onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
     onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int) -> Unit,
@@ -294,20 +295,38 @@ fun AuraDspProSection(
                         color = colorScheme.onSurfaceVariant
                     )
                     FilterChip(
-                        selected = settings.abRefMode == AuraCalMode.V66,
-                        onClick = { onSelectAbRef(AuraCalMode.V66) },
-                        label = { Text(stringResource(R.string.cal_mode_v66), maxLines = 1) },
+                        selected = !settings.strictAbReference && settings.abRefMode == AuraCalMode.V66,
+                        onClick = {
+                            if (settings.strictAbReference) onToggleStrictAbReference(false)
+                            onSelectAbRef(AuraCalMode.V66)
+                        },
+                        label = { Text(stringResource(R.string.cal_mode_v66), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ab_ref_v66")
                     )
                     FilterChip(
-                        selected = settings.abRefMode == AuraCalMode.CURRENT,
-                        onClick = { onSelectAbRef(AuraCalMode.CURRENT) },
-                        label = { Text(stringResource(R.string.cal_mode_current), maxLines = 1) },
+                        selected = !settings.strictAbReference && settings.abRefMode == AuraCalMode.CURRENT,
+                        onClick = {
+                            if (settings.strictAbReference) onToggleStrictAbReference(false)
+                            onSelectAbRef(AuraCalMode.CURRENT)
+                        },
+                        label = { Text(stringResource(R.string.cal_mode_current), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ab_ref_current")
+                    )
+                    FilterChip(
+                        selected = settings.strictAbReference,
+                        onClick = { onToggleStrictAbReference(!settings.strictAbReference) },
+                        label = { Text(stringResource(R.string.ab_strict_ref), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colorScheme.tertiaryContainer,
+                            selectedLabelColor = colorScheme.tertiary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ab_strict_ref_chip")
                     )
                 }
 

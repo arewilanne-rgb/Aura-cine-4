@@ -116,6 +116,7 @@
     <string name="ab_status_auto">Auto</string>
     <string name="ab_status_locked">Figé</string>
     <string name="ab_status_raw">Brut</string>
+    <string name="ab_strict_ref">Réf. stricte</string>
     <string name="cd_ab_quick_toggle">Basculer A et B à niveau perçu égal</string>
     <string name="home_tab_offline">Hors ligne</string>
     <string name="home_offline_title">Lecteur hors ligne</string>

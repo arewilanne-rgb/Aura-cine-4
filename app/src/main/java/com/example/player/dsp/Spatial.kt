@@ -1,28 +1,45 @@
 package com.example.player.dsp
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.tanh
 
 /**
  * 3D Spatialization stage:
- * - 6 asymmetric prime early reflections
+ * - 6 asymmetric prime early reflections coupled dynamically to tablet speaker geometry (`spkHalf` & `dist`)
  * - Blauert Rear Wrap (anti-phase enveloping) & Blauert Overhead Dome (median-plane correlated >3.1 kHz)
  * - 4x4 Hadamard Micro-FDN room diffusion (smoothly crossfaded by [DspFrame.fdnCpuFade] under high CPU)
- * - Calibrated Geometric Stereo-Dipole XTC (>220 Hz Side, smoothly crossfaded by [DspFrame.xtcCpuFade])
- * - 3-Profile Headphone Binaural HRTF Crossfeed + Concha resonance
+ * - Asymmetric Band-Regularized Geometric Stereo-Dipole XTC (`xtcTapFL/FR` + ILD + comb-notch damping)
+ * - 3-Profile 64-Tap Short Binaural HRIR / BRIR Headphone Engine ([HrirBank])
  */
 class Spatial : DspStage {
     private val sideXtcHp = MonoBiquad()
+    private val xtcRegNotchL = MonoBiquad()
+    private val xtcRegNotchR = MonoBiquad()
     private val rearBlauertContour = StereoBiquad()
     private val hrtfConcha = StereoBiquad()
+    val hrirBank = HrirBank()
+
+    private var sampleRateHz = 48000.0
+    private var lastGeomSpkHalf = -1.0
+    private var lastGeomDist = -1.0
+    private var curRegCombHz = -1.0
+    private var targetRegCombHz = 3650.0
 
     private var reflBufL = FloatArray(2048)
     private var reflBufR = FloatArray(2048)
     private var reflWriteIdx = 0
-    private var tapL1 = 207; private var tapL2 = 379; private var tapL3 = 607
-    private var tapR1 = 245; private var tapR2 = 451; private var tapR3 = 725
+    var tapL1 = 207; private set
+    var tapL2 = 379; private set
+    var tapL3 = 607; private set
+    var tapR1 = 245; private set
+    var tapR2 = 451; private set
+    var tapR3 = 725; private set
+    private var curTapL1 = 207.0; private var curTapL2 = 379.0; private var curTapL3 = 607.0
+    private var curTapR1 = 245.0; private var curTapR2 = 451.0; private var curTapR3 = 725.0
+    private var geomTapAlpha = 0.0005
     private var tapRear1 = 912; private var tapRear2 = 1392; private var tapRear3 = 984; private var tapRear4 = 1512
     private var tapDome1 = 178; private var tapDome2 = 235; private var tapDome3 = 341; private var tapDome4 = 398
     private var rearShadowLpL = 0.0; private var rearShadowLpR = 0.0; private var rearShadowLpA = 0.32
@@ -40,33 +57,32 @@ class Spatial : DspStage {
     var xtcBufSize: Int = 64
         private set
     private var xtcMask = 63
-    private var xtcBuf = FloatArray(64)
+    private var xtcBufL = FloatArray(64)
+    private var xtcBufR = FloatArray(64)
     private var xtcW = 0
-    private var xtcLp = 0.0
+    private var xtcLpL = 0.0
+    private var xtcLpR = 0.0
+    private var curXtcTapFL = -1.0
+    private var curXtcTapFR = -1.0
 
-    private var xfMask = 63
-    private var xfBufL = FloatArray(64)
-    private var xfBufR = FloatArray(64)
-    private var xfW = 0
-    private var xfLpL = 0.0; private var xfLpR = 0.0; private var xfLpA = 0.09
-    private var xfMidLpL = 0.0; private var xfMidLpR = 0.0; private var xfMidLpA = 0.21
     var xfTap0 = 12; private set
     var xfTap1 = 15; private set
     var xfTap2 = 10; private set
 
     override fun prepare(sampleRateHz: Double) {
         val fs = sampleRateHz
-        val neededLen = max(2048, (fs * 0.042).toInt().nextPowerOfTwo())
+        this.sampleRateHz = fs
+        val neededLen = max(2048, (fs * 0.048).toInt().nextPowerOfTwo())
         if (reflBufL.size != neededLen) {
             reflBufL = FloatArray(neededLen)
             reflBufR = FloatArray(neededLen)
         }
-        tapL1 = ((fs * 0.0043).toInt()).coerceIn(16, reflBufL.size - 8)
-        tapL2 = ((fs * 0.0079).toInt()).coerceIn(32, reflBufL.size - 8)
-        tapL3 = ((fs * 0.0127).toInt()).coerceIn(64, reflBufL.size - 8)
-        tapR1 = ((fs * 0.0051).toInt()).coerceIn(16, reflBufL.size - 8)
-        tapR2 = ((fs * 0.0094).toInt()).coerceIn(32, reflBufL.size - 8)
-        tapR3 = ((fs * 0.0151).toInt()).coerceIn(64, reflBufL.size - 8)
+        lastGeomSpkHalf = -1.0
+        lastGeomDist = -1.0
+        geomTapAlpha = 1.0 - exp(-1.0 / (fs * 0.045))
+        updateGeometry(spkHalfMeters = 0.159, distMeters = 0.55)
+        snapGeometryTaps()
+
         tapRear1 = ((fs * 0.0190).toInt()).coerceIn(64, reflBufL.size - 8)
         tapRear2 = ((fs * 0.0290).toInt()).coerceIn(96, reflBufL.size - 8)
         tapRear3 = ((fs * 0.0205).toInt()).coerceIn(64, reflBufL.size - 8)
@@ -79,8 +95,11 @@ class Spatial : DspStage {
         domeHpA = 1.0 - exp(-2.0 * PI * 3100.0 / fs)
 
         sideXtcHp.setHighPass(fs, 220.0, 0.7071)
+        curRegCombHz = -1.0
+        updateXtcRegularization(xtcTauS = 0.000137)
         rearBlauertContour.setPeaking(fs, 1100.0, 0.85, 2.8)
         hrtfConcha.setPeaking(fs, 2750.0, 1.35, 2.2)
+        hrirBank.prepare(fs)
 
         val fdnLen = if (fs > 96000.0) 8192 else if (fs > 50000.0) 4096 else 2048
         if (fdnBuf0.size != fdnLen) {
@@ -97,16 +116,12 @@ class Spatial : DspStage {
         fdnD3 = (1187.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
 
         val xtcLen = if (fs > 96000.0) 128 else 64
-        if (xtcBuf.size != xtcLen) {
-            xtcBuf = FloatArray(xtcLen)
-            xfBufL = FloatArray(xtcLen)
-            xfBufR = FloatArray(xtcLen)
+        if (xtcBufL.size != xtcLen) {
+            xtcBufL = FloatArray(xtcLen)
+            xtcBufR = FloatArray(xtcLen)
         }
         xtcBufSize = xtcLen
         xtcMask = xtcLen - 1
-        xfMask = xtcLen - 1
-        xfLpA = 1.0 - exp(-2.0 * PI * 720.0 / fs)
-        xfMidLpA = 1.0 - exp(-2.0 * PI * 1850.0 / fs)
         xfTap0 = (0.00024 * fs).toInt().coerceIn(1, xtcLen - 4)
         xfTap1 = (0.00031 * fs).toInt().coerceIn(1, xtcLen - 4)
         xfTap2 = (0.000205 * fs).toInt().coerceIn(1, xtcLen - 4)
@@ -116,16 +131,76 @@ class Spatial : DspStage {
 
     override fun reset() {
         sideXtcHp.resetState()
+        xtcRegNotchL.resetState()
+        xtcRegNotchR.resetState()
         rearBlauertContour.resetState()
         hrtfConcha.resetState()
+        hrirBank.reset()
         reflBufL.fill(0f); reflBufR.fill(0f); reflWriteIdx = 0
         rearShadowLpL = 0.0; rearShadowLpR = 0.0
         domeLpL = 0.0; domeLpR = 0.0
         fdnBuf0.fill(0f); fdnBuf1.fill(0f); fdnBuf2.fill(0f); fdnBuf3.fill(0f)
         fdnW = 0; fdnLp0 = 0.0; fdnLp1 = 0.0; fdnLp2 = 0.0; fdnLp3 = 0.0
-        xtcBuf.fill(0f); xtcW = 0; xtcLp = 0.0
-        xfBufL.fill(0f); xfBufR.fill(0f); xfW = 0
-        xfLpL = 0.0; xfLpR = 0.0; xfMidLpL = 0.0; xfMidLpR = 0.0
+        xtcBufL.fill(0f); xtcBufR.fill(0f); xtcW = 0; xtcLpL = 0.0; xtcLpR = 0.0
+        curXtcTapFL = -1.0; curXtcTapFR = -1.0
+        snapGeometryTaps()
+    }
+
+    private fun snapGeometryTaps() {
+        curTapL1 = tapL1.toDouble(); curTapL2 = tapL2.toDouble(); curTapL3 = tapL3.toDouble()
+        curTapR1 = tapR1.toDouble(); curTapR2 = tapR2.toDouble(); curTapR3 = tapR3.toDouble()
+    }
+
+    private fun readInterp(buf: FloatArray, mask: Int, tapF: Double): Double {
+        val ti = tapF.toInt()
+        val fr = tapF - ti
+        val a = buf[(reflWriteIdx - ti) and mask].toDouble()
+        val b = buf[(reflWriteIdx - ti - 1) and mask].toDouble()
+        return a + (b - a) * fr
+    }
+
+    /**
+     * Couples the 6 asymmetric early reflection taps dynamically to calibrated speaker half-spacing
+     * and viewing distance so the virtual room scales naturally with physical listening geometry.
+     */
+    fun updateGeometry(spkHalfMeters: Double, distMeters: Double) {
+        val spk = spkHalfMeters.coerceIn(0.10, 0.22)
+        val dist = distMeters.coerceIn(0.30, 1.10)
+        if (abs(spk - lastGeomSpkHalf) < 0.001 && abs(dist - lastGeomDist) < 0.005) return
+        lastGeomSpkHalf = spk
+        lastGeomDist = dist
+
+        val fs = sampleRateHz
+        val maxTap = reflBufL.size - 8
+        // Distance scales virtual room depth (0.78x at 30 cm -> 1.32x at 110 cm); speaker width tunes L/R asymmetry
+        val depthScale = (0.78 + 0.68 * ((dist - 0.30) / 0.80)).coerceIn(0.75, 1.35)
+        val widthAsym = (1.14 + 0.45 * ((spk - 0.10) / 0.12)).coerceIn(1.12, 1.24)
+        tapL1 = ((fs * 0.0043 * depthScale).toInt()).coerceIn(16, maxTap)
+        tapL2 = ((fs * 0.0079 * depthScale).toInt()).coerceIn(32, maxTap)
+        tapL3 = ((fs * 0.0127 * depthScale).toInt()).coerceIn(64, maxTap)
+        tapR1 = ((fs * 0.0043 * depthScale * widthAsym).toInt()).coerceIn(16, maxTap)
+        tapR2 = ((fs * 0.0079 * depthScale * widthAsym).toInt()).coerceIn(32, maxTap)
+        tapR3 = ((fs * 0.0127 * depthScale * widthAsym).toInt()).coerceIn(64, maxTap)
+    }
+
+    /**
+     * Regularizes the XTC dipole feedback path at the natural comb frequency `f_comb = 1 / (2 * tau)`
+     * so cancellation avoids metallic ringing without shrinking the sweet spot.
+     * Slews notch center frequency smoothly in bounded increments so rapid live distance sweeps stay click-free.
+     */
+    fun updateXtcRegularization(xtcTauS: Double) {
+        val combHz = (1.0 / (2.0 * xtcTauS.coerceIn(0.00007, 0.00042))).coerceIn(1100.0, 6500.0)
+        targetRegCombHz = combHz
+        val nextHz = if (curRegCombHz < 0.0) {
+            combHz
+        } else {
+            val delta = combHz - curRegCombHz
+            if (abs(delta) < 40.0) return
+            curRegCombHz + delta.coerceIn(-180.0, 180.0)
+        }
+        curRegCombHz = nextHz
+        xtcRegNotchL.setPeaking(sampleRateHz, nextHz, 1.40, -2.6)
+        xtcRegNotchR.setPeaking(sampleRateHz, nextHz, 1.40, -2.6)
     }
 
     override fun process(frame: DspFrame) {
@@ -135,19 +210,27 @@ class Spatial : DspStage {
         val dlgPriorityMul = frame.dlgPriorityMul
         val mask = reflBufL.size - 1
 
-        // 1. Early reflections buffer write
-        val midSeedMul = if (isNextOrCustom) (1.0 - 0.92 * vocGate) * 0.08 else 0.16
+        // 1. Early reflections buffer write (zero bleed on pure centered mono dialogue)
+        val sidePresent = smoothStep(0.0002, 0.0025, abs(sideOut))
+        val midSeedMul = if (isNextOrCustom) (1.0 - 0.92 * vocGate) * 0.08 * sidePresent else 0.16
         val reflInL = (sideOut * 0.80 + frame.mid * midSeedMul).toFloat()
         val reflInR = (-sideOut * 0.80 + frame.mid * midSeedMul).toFloat()
         reflBufL[reflWriteIdx] = reflInL
         reflBufR[reflWriteIdx] = reflInR
 
-        val earlyRefL = reflBufL[(reflWriteIdx - tapL1) and mask] * 0.48 +
-            reflBufR[(reflWriteIdx - tapL2) and mask] * 0.32 -
-            reflBufL[(reflWriteIdx - tapL3) and mask] * 0.20
-        val earlyRefR = reflBufR[(reflWriteIdx - tapR1) and mask] * 0.48 -
-            reflBufL[(reflWriteIdx - tapR2) and mask] * 0.32 +
-            reflBufR[(reflWriteIdx - tapR3) and mask] * 0.20
+        curTapL1 += geomTapAlpha * (tapL1 - curTapL1)
+        curTapL2 += geomTapAlpha * (tapL2 - curTapL2)
+        curTapL3 += geomTapAlpha * (tapL3 - curTapL3)
+        curTapR1 += geomTapAlpha * (tapR1 - curTapR1)
+        curTapR2 += geomTapAlpha * (tapR2 - curTapR2)
+        curTapR3 += geomTapAlpha * (tapR3 - curTapR3)
+
+        val earlyRefL = readInterp(reflBufL, mask, curTapL1) * 0.48 +
+            readInterp(reflBufR, mask, curTapL2) * 0.32 -
+            readInterp(reflBufL, mask, curTapL3) * 0.20
+        val earlyRefR = readInterp(reflBufR, mask, curTapR1) * 0.48 -
+            readInterp(reflBufL, mask, curTapR2) * 0.32 +
+            readInterp(reflBufR, mask, curTapR3) * 0.20
 
         // 2. Blauert Rear Wrap (reflBufR carries -sideOut -> keep +rScale on R for negative L/R correlation)
         val rearSigL: Double
@@ -232,28 +315,58 @@ class Spatial : DspStage {
         }
         fdnW = (fdnW + 1) and fdnMask
 
-        // 5. Geometric Stereo-Dipole XTC on >220 Hz Side (crossfaded by xtcCpuFade under CPU Tier >= 3)
+        // 5. Asymmetric Band-Regularized Geometric Stereo-Dipole XTC on >220 Hz Side
         val sideForXtc = sideXtcHp.process(sideOut)
         val effXtcMix = frame.xtcMixSm * frame.xtcCpuFade
-        val xtcAdd = if (effXtcMix > 1e-4) {
-            val tapF = frame.xtcTapF
-            val tapI = tapF.toInt()
-            val tapFr = tapF - tapI
-            val dXtc = xtcBuf[(xtcW - tapI) and xtcMask] * (1.0 - tapFr) +
-                xtcBuf[(xtcW - tapI - 1) and xtcMask] * tapFr
-            xtcLp += frame.xtcLpA * (dXtc - xtcLp)
-            val rawFb = effXtcMix * (1.0 - 0.30 * vocGate) * xtcLp
-            val satFb = 0.54 * tanh(rawFb / 0.54)
-            xtcBuf[xtcW] = (sideForXtc + satFb).toFloat()
-            satFb
+        val xtcAddL: Double
+        val xtcAddR: Double
+        if (effXtcMix > 1e-4) {
+            val tgtTapFL = if (frame.xtcTapFL > 0.5) frame.xtcTapFL else frame.xtcTapF
+            val tgtTapFR = if (frame.xtcTapFR > 0.5) frame.xtcTapFR else frame.xtcTapF
+            if (curXtcTapFL < 0.0) {
+                curXtcTapFL = tgtTapFL
+                curXtcTapFR = tgtTapFR
+            } else {
+                curXtcTapFL += geomTapAlpha * (tgtTapFL - curXtcTapFL)
+                curXtcTapFR += geomTapAlpha * (tgtTapFR - curXtcTapFR)
+            }
+            val tapFL = curXtcTapFL
+            val tapFR = curXtcTapFR
+            val tapIL = tapFL.toInt(); val tapFrL = tapFL - tapIL
+            val tapIR = tapFR.toInt(); val tapFrR = tapFR - tapIR
+
+            val dXtcL = xtcBufL[(xtcW - tapIL) and xtcMask] * (1.0 - tapFrL) +
+                xtcBufL[(xtcW - tapIL - 1) and xtcMask] * tapFrL
+            val dXtcR = xtcBufR[(xtcW - tapIR) and xtcMask] * (1.0 - tapFrR) +
+                xtcBufR[(xtcW - tapIR - 1) and xtcMask] * tapFrR
+
+            xtcLpL += frame.xtcLpA * (dXtcL - xtcLpL)
+            xtcLpR += frame.xtcLpA * (dXtcR - xtcLpR)
+
+            val regL = xtcRegNotchL.process(xtcLpL)
+            val regR = xtcRegNotchR.process(xtcLpR)
+
+            val vocScale = 1.0 - 0.30 * vocGate
+            val rawFbL = effXtcMix * vocScale * frame.xtcIldL * regL
+            val rawFbR = effXtcMix * vocScale * frame.xtcIldR * regR
+            val satFbL = 0.54 * tanh(rawFbL / 0.54)
+            val satFbR = 0.54 * tanh(rawFbR / 0.54)
+
+            xtcBufL[xtcW] = (sideForXtc + satFbL).toFloat()
+            xtcBufR[xtcW] = (-sideForXtc + satFbR).toFloat()
+            xtcAddL = satFbL
+            xtcAddR = satFbR
         } else {
-            xtcBuf[xtcW] = 0f
-            xtcLp *= 0.98
-            0.0
+            xtcBufL[xtcW] = 0f
+            xtcBufR[xtcW] = 0f
+            xtcLpL *= 0.98
+            xtcLpR *= 0.98
+            xtcAddL = 0.0
+            xtcAddR = 0.0
         }
         xtcW = (xtcW + 1) and xtcMask
 
-        // 6. Width & 3-Profile Binaural Headphone HRTF Crossfeed + Concha
+        // 6. Width & 3-Profile 64-Tap Short Binaural HRIR Headphone Engine
         val effWidthGain = frame.widthGainSm * frame.autoWidthMul
         val widthKeep = if (effWidthGain < 1.0) effWidthGain else 1.0
         val sideBase = if (isNextOrCustom) {
@@ -267,30 +380,23 @@ class Spatial : DspStage {
         var hrtfAddL = 0.0
         var hrtfAddR = 0.0
         if (frame.hrtfXfGainSm > 1e-4) {
-            xfBufL[xfW] = (frame.midOut + sideBase + extraSide).toFloat()
-            xfBufR[xfW] = (frame.midOut - sideBase - extraSide).toFloat()
-            val xfdL = xfBufL[(xfW - frame.hrtfTap) and xfMask].toDouble()
-            val xfdR = xfBufR[(xfW - frame.hrtfTap) and xfMask].toDouble()
-            xfLpL += xfLpA * (xfdL - xfLpL)
-            xfLpR += xfLpA * (xfdR - xfLpR)
-            xfMidLpL += xfMidLpA * (xfdL - xfMidLpL)
-            xfMidLpR += xfMidLpA * (xfdR - xfMidLpR)
-            val cL = hrtfConcha.processL(xfdL)
-            val cR = hrtfConcha.processR(xfdR)
-            hrtfAddL = frame.hrtfXfGainSm * ((xfLpR - xfLpL) + frame.hrtfIldMid * (xfMidLpR - xfMidLpL)) +
-                frame.hrtfConchaMixSm * (cL - 0.35 * cR)
-            hrtfAddR = frame.hrtfXfGainSm * ((xfLpL - xfLpR) + frame.hrtfIldMid * (xfMidLpL - xfMidLpR)) +
-                frame.hrtfConchaMixSm * (cR - 0.35 * cL)
+            val dryHpL = frame.midOut + sideBase + extraSide
+            val dryHpR = frame.midOut - sideBase - extraSide
+            hrirBank.process(dryHpL, dryHpR, frame.hrtfIdx)
+            val hrirBlend = (frame.hrtfXfGainSm * 3.1).coerceIn(0.0, 1.0)
+            val cL = hrtfConcha.processL(dryHpL)
+            val cR = hrtfConcha.processR(dryHpR)
+            hrtfAddL = hrirBlend * hrirBank.outDeltaL + frame.hrtfConchaMixSm * 0.45 * (cL - 0.35 * cR)
+            hrtfAddR = hrirBlend * hrirBank.outDeltaR + frame.hrtfConchaMixSm * 0.45 * (cR - 0.35 * cL)
         } else {
-            xfBufL[xfW] = 0f; xfBufR[xfW] = 0f
-            xfLpL *= 0.98; xfLpR *= 0.98
-            xfMidLpL *= 0.98; xfMidLpR *= 0.98
+            hrirBank.reset()
         }
-        xfW = (xfW + 1) and xfMask
 
         frame.sideBase = sideBase
         frame.extraSide = extraSide
-        frame.xtcAdd = xtcAdd
+        frame.xtcAddL = xtcAddL
+        frame.xtcAddR = xtcAddR
+        frame.xtcAdd = 0.5 * (xtcAddL - xtcAddR)
         frame.rL = rL
         frame.rR = rR
         frame.rearSigL = rearSigL
