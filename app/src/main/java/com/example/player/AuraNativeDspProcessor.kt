@@ -7,6 +7,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.example.data.AuraCalMode
 import com.example.data.AuraSettings
+import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -67,6 +68,7 @@ class AuraNativeDspProcessor(
         val volumeDb: Float = -6f,
         val dist: Float = 0.55f,
         val hrtfProfile: Int = -1,
+        val look: AuraSoundLook = AuraSoundLook.AUTO,
     ) {
         companion object {
             fun from(
@@ -104,6 +106,7 @@ class AuraNativeDspProcessor(
                     settings.cinema -> 1
                     else -> 0
                 },
+                look = settings.look,
             )
         }
     }
@@ -294,6 +297,7 @@ class AuraNativeDspProcessor(
     private val midV66Clarity = MonoBiquad()
     private val midVoicePresence = MonoBiquad()
     private val midBreathAir = MonoBiquad()
+    private val midEmoHarshGuard = MonoBiquad()
     private val midSpeechBand = MonoBiquad()
 
     // Side chain (ambience + vertical dome + S8U 1450/2850 Hz cuts moved off the centered vocal plane)
@@ -629,6 +633,7 @@ class AuraNativeDspProcessor(
         midV66Clarity.resetState()
         midVoicePresence.resetState()
         midBreathAir.resetState()
+        midEmoHarshGuard.resetState()
         midSpeechBand.resetState()
         sideClarity.resetState()
         sideDomeAir.resetState()
@@ -721,30 +726,33 @@ class AuraNativeDspProcessor(
             AuraCalMode.CUSTOM -> cfg.calAmbClarity.toDouble().coerceIn(0.50, 1.80)
         }
 
+        val isEmo = cfg.look == AuraSoundLook.EMOTION
+        val emoBoostDb = if (isEmo) 1.0 else 0.0
         val voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
-        val baseChestGainDb = ((1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0))
-            .coerceIn(-2.0, 5.0)
-        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm) else 0.0
-        val presenceGainDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90))
-            .coerceIn(-2.0, 7.0)
-        val breathGainDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0))
-            .coerceIn(-2.0, 5.0)
+        val baseChestGainDb = ((1.0 + 2.0 * voiceNorm) * baseVoiceBody * (if (isV66) 0.75 else 1.0) + 1.6 * emoBoostDb)
+            .coerceIn(-2.0, 6.2)
+        val v66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + 0.65 * emoBoostDb) else 0.0
+        val presenceGainDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + 0.70 * emoBoostDb)
+            .coerceIn(-2.0, 7.2)
+        val breathGainDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + 2.2 * emoBoostDb)
+            .coerceIn(-2.0, 6.2)
 
         // Side kept subtle in vocal upper-mid band (~1.1 kHz) so center dialogue breathes effortlessly
-        val sideClarityDb = ((0.5 + 1.6 * cfg.immersion.toDouble()) * effAmb).coerceIn(-2.0, 4.0)
+        val sideClarityDb = ((0.5 + 1.6 * cfg.immersion.toDouble()) * effAmb + 1.2 * emoBoostDb).coerceIn(-2.0, 4.8)
         val domeAirDb = if (cfg.heightSound && cfg.space != AuraSpaceMode.STEREO) {
-            ((1.0 + 1.6 * cfg.immersion.toDouble()) * (if (isNextOrCustom) 1.12 else 0.75)).coerceIn(0.0, 4.2)
+            ((1.0 + 1.6 * cfg.immersion.toDouble()) * (if (isNextOrCustom) 1.12 else 0.75) + 2.0 * emoBoostDb).coerceIn(0.0, 5.4)
         } else {
             0.0
         }
 
         midVoiceChest.setPeaking(fs, 175.0, 1.05, baseChestGainDb)
-        midVoiceWarmth.setPeaking(fs, 330.0, 1.05, 0.0)
+        midVoiceWarmth.setPeaking(fs, 330.0, 1.05, if (isEmo) 1.3 else 0.0)
         lastAppliedChestBoostDb = baseChestGainDb
-        lastAppliedWarmthBoostDb = 0.0
+        lastAppliedWarmthBoostDb = if (isEmo) 1.3 else 0.0
         midV66Clarity.setPeaking(fs, 1800.0, 0.82, v66ClarityDb)
         midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
-        midBreathAir.setHighShelf(fs, 4600.0, breathGainDb)
+        midBreathAir.setHighShelf(fs, if (isEmo) 6200.0 else 4600.0, breathGainDb)
+        midEmoHarshGuard.setPeaking(fs, 3300.0, 1.05, if (isEmo) -3.4 else 0.0)
 
         sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
         sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
@@ -793,24 +801,30 @@ class AuraNativeDspProcessor(
             AuraCalMode.CUSTOM -> cfg.calSubImpact.toDouble().coerceIn(0.50, 1.80)
         }
 
+        val isEmo = cfg.look == AuraSoundLook.EMOTION
         val spaceWidthMul = when (cfg.space) {
             AuraSpaceMode.DOLBY -> if (cfg.isExternalOutput) 1.20 else if (cfg.isLandscape) 1.30 else 1.15
             AuraSpaceMode.AURA -> if (cfg.isExternalOutput) 1.15 else if (cfg.isLandscape) 1.24 else 1.12
             AuraSpaceMode.STEREO -> 1.00
         }
-        val widthGain = 1.0 + (spaceWidthMul - 1.0) * (0.45 + 0.55 * cfg.immersion.toDouble()) *
-            (if (isV66) 0.85 else 0.90 + 0.20 * effPlaneSep)
+        val emoWidthMul = if (isEmo) 1.24 else 1.0
+        val emoRoomMul = if (isEmo) 1.52 else 1.0
+        val emoSubMul = if (isEmo) 1.52 else 1.0
+        val emoPunchMul = if (isEmo) 1.38 else 1.0
+        val widthGain = (1.0 + (spaceWidthMul - 1.0) * (0.45 + 0.55 * cfg.immersion.toDouble()) *
+            (if (isV66) 0.85 else 0.90 + 0.20 * effPlaneSep)) * emoWidthMul
         val roomMix = if (cfg.space == AuraSpaceMode.STEREO) {
-            0.0
+            if (isEmo) 0.04 else 0.0
         } else {
             (0.04 + 0.12 * cfg.room.toDouble()) * (if (cfg.cinema) 1.20 else 1.0) *
-                (if (isNextOrCustom) 1.02 else 0.85)
+                (if (isNextOrCustom) 1.02 else 0.85) * emoRoomMul
         }
-        val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact *
+        val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact * emoSubMul *
             (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0)
-        val punchScale = (0.08 + 0.26 * cfg.punch.toDouble()) * effSubImpact
-        val midGain = if (isNextOrCustom) 1.06 else 1.00
+        val punchScale = (0.08 + 0.26 * cfg.punch.toDouble()) * effSubImpact * emoPunchMul
+        val midGain = if (isNextOrCustom) (if (isEmo) 1.10 else 1.06) else 1.00
         val headroom = 0.85
+        val fdnPollLp = if (isEmo) 1.0 - exp(-2.0 * PI * 2650.0 / sampleRateHz) else fdnLpA
 
         // Geometric XTC & 3-Profile Headphone HRTF parameters (Zero allocation)
         val dCl = cfg.dist.toDouble().coerceIn(0.30, 1.10)
@@ -884,8 +898,10 @@ class AuraNativeDspProcessor(
         val isStereo = channelCount == 2
 
         val voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
-        val baseChestDb = ((1.0 + 2.0 * voiceNorm) * (if (isV66) 0.75 else 1.0))
-            .coerceIn(-2.0, 5.0)
+        val emoChestExtra = if (isEmo) 1.6 else 0.0
+        val emoWarmthExtra = if (isEmo) 1.3 else 0.0
+        val baseChestDb = ((1.0 + 2.0 * voiceNorm) * (if (isV66) 0.75 else 1.0) + emoChestExtra)
+            .coerceIn(-2.0, 6.2)
         val vBassDelta = if (isNextOrCustom) {
             cfg.calVoiceBody.toDouble().coerceIn(0.50, 1.80) - 1.0
         } else {
@@ -985,12 +1001,15 @@ class AuraNativeDspProcessor(
             }
             impactBoost += (if (impactTarget > impactBoost) impactRelease else slowAlpha) * (impactTarget - impactBoost)
 
-            // 4. Center Plane (100% series, zero comb filtering, steady chest/warmth/v66-1.8kHz/presence/air)
+            // 4. Center Plane (100% series, zero comb filtering, steady chest/warmth/v66-1.8kHz/presence/air + zero-fatigue EMOTION guard)
             var midOut = midVoiceChest.process(mid)
             midOut = midVoiceWarmth.process(midOut)
             midOut = midV66Clarity.process(midOut)
             midOut = midVoicePresence.process(midOut)
             midOut = midBreathAir.process(midOut)
+            if (isEmo) {
+                midOut = midEmoHarshGuard.process(midOut)
+            }
             midOut *= midGain
 
             // 5. Side & Vertical Dome Plane (S8U cuts isolated to Side + 4x4 Hadamard Micro-FDN + Geometric XTC)
@@ -1028,15 +1047,15 @@ class AuraNativeDspProcessor(
                 val d1 = fdnBuf1[(fdnW - fdnD1) and fdnMask].toDouble()
                 val d2 = fdnBuf2[(fdnW - fdnD2) and fdnMask].toDouble()
                 val d3 = fdnBuf3[(fdnW - fdnD3) and fdnMask].toDouble()
-                fdnLp0 += fdnLpA * (d0 - fdnLp0)
-                fdnLp1 += fdnLpA * (d1 - fdnLp1)
-                fdnLp2 += fdnLpA * (d2 - fdnLp2)
-                fdnLp3 += fdnLpA * (d3 - fdnLp3)
+                fdnLp0 += fdnPollLp * (d0 - fdnLp0)
+                fdnLp1 += fdnPollLp * (d1 - fdnLp1)
+                fdnLp2 += fdnPollLp * (d2 - fdnLp2)
+                fdnLp3 += fdnPollLp * (d3 - fdnLp3)
                 val s01 = fdnLp0 + fdnLp1
                 val d01 = fdnLp0 - fdnLp1
                 val s23 = fdnLp2 + fdnLp3
                 val d23 = fdnLp2 - fdnLp3
-                val fb = 0.145 * dlgPriorityMul
+                val fb = (if (isEmo) 0.175 else 0.145) * dlgPriorityMul
                 fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
                 fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
                 fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
@@ -1099,8 +1118,8 @@ class AuraNativeDspProcessor(
 
                 // Invert 74 Hz band harmonic polarity so 46 Hz & 74 Hz sum constructively across 55–68 Hz
                 val rawHarm = quadHarmBp.process(0.86 * h1_2 + 0.30 * h1_3 - 0.68 * h2_2 - 0.16 * h2_3)
-                val subScale = (subBoost / 0.24).coerceIn(0.35, 1.45)
-                val devScale = if (!cfg.isExternalOutput) 0.52 else 0.14
+                val subScale = (subBoost / 0.24).coerceIn(0.35, if (isEmo) 1.70 else 1.45)
+                val devScale = if (!cfg.isExternalOutput) (if (isEmo) 0.68 else 0.52) else (if (isEmo) 0.22 else 0.14)
                 rawHarm * subScale * devScale * riserVeto * (1.0 - 0.85 * vocGateSmooth) * (0.65 + 0.35 * impactBoost)
             } else {
                 0.0
@@ -1186,8 +1205,8 @@ class AuraNativeDspProcessor(
             ctrlCounter++
             if (ctrlCounter >= 64) {
                 ctrlCounter = 0
-                val chestDb = (baseChestDb + vBassDelta * 6.0 * vocGateSmooth).coerceIn(-3.0, 7.5)
-                val warmthDb = (vBassDelta * 4.8 * vocGateSmooth).coerceIn(-2.5, 5.5)
+                val chestDb = (baseChestDb + vBassDelta * 6.0 * vocGateSmooth).coerceIn(-3.0, 7.8)
+                val warmthDb = (emoWarmthExtra + vBassDelta * 4.8 * vocGateSmooth).coerceIn(-2.5, 6.2)
                 if (lastAppliedChestBoostDb.isNaN() || abs(chestDb - lastAppliedChestBoostDb) > 0.05) {
                     midVoiceChest.setPeaking(sampleRateHz, 175.0, 1.05, chestDb)
                     lastAppliedChestBoostDb = chestDb
@@ -1255,7 +1274,7 @@ class AuraNativeDspProcessor(
             if (telemetryCounter >= telemetryIntervalFrames) {
                 telemetryCounter = 0
                 val reportedDb = if (isNextOrCustom && cfg.abMatchEnabled) abGainDbSmooth.toFloat() else 0f
-                val scene = buildSceneLabel(speechProb, isImpact, applyS8uCal, cfg.isExternalOutput)
+                val scene = buildSceneLabel(speechProb, isImpact, applyS8uCal, cfg.isExternalOutput, isEmo)
                 lastAbGainDb = reportedDb
                 lastAbScene = scene
                 lastTruePeakDb = if (tpMax > 1e-6) (20.0 * log10(tpMax)).toFloat() else -96f
@@ -1522,8 +1541,12 @@ class AuraNativeDspProcessor(
         isImpact: Boolean,
         s8uActive: Boolean,
         isExternal: Boolean,
+        isEmo: Boolean = false,
     ): String {
         val base = when {
+            isEmo && isImpact -> "Émotion · Impact"
+            isEmo && speechProb > 0.45 -> "Émotion · Voix"
+            isEmo -> "Émotion"
             isImpact -> "Impact"
             speechProb > 0.45 -> "Voix"
             else -> "Cinéma"

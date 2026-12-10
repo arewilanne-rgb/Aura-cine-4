@@ -651,6 +651,80 @@ class AuraNativeDspProcessorTest {
             nextContrastDb > currContrastDb + 0.25,
         )
     }
+
+    @Test
+    fun emotionLookDeliversDramaticSensationWithZeroHarshFatigue() {
+        val frames = (sampleRate * 1.4).toInt()
+        // Mixed dramatic scene: deep sub (62 Hz) + warm cello/voice (175 Hz) + wide strings + harsh 3.3 kHz bite
+        val emoScene = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val sub = 0.16 * sin(2 * PI * 62.0 * t)
+            val warm = 0.14 * sin(2 * PI * 175.0 * t)
+            val stringsL = 0.10 * sin(2 * PI * 540.0 * t)
+            val stringsR = -0.10 * sin(2 * PI * 540.0 * t)
+            val harsh3k3 = 0.12 * sin(2 * PI * 3300.0 * t)
+            emoScene[n * 2] = (sub + warm + stringsL + harsh3k3).toFloat()
+            emoScene[n * 2 + 1] = (sub + warm + stringsR + harsh3k3).toFloat()
+        }
+
+        val outAuto = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                look = com.example.data.AuraSoundLook.AUTO,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+            ),
+            emoScene,
+        )
+        val outEmo = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                look = com.example.data.AuraSoundLook.EMOTION,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+            ),
+            emoScene,
+        )
+
+        fun bandAmplitudeAt(buf: FloatArray, freqHz: Double, useSide: Boolean = false): Double {
+            val start = (sampleRate * 0.4).toInt()
+            var cosSum = 0.0
+            var sinSum = 0.0
+            val count = frames - start
+            for (n in start until frames) {
+                val sample = if (useSide) {
+                    0.5 * (buf[n * 2] - buf[n * 2 + 1])
+                } else {
+                    0.5 * (buf[n * 2] + buf[n * 2 + 1])
+                }
+                val angle = 2.0 * PI * freqHz * n / sampleRate
+                cosSum += sample * cos(angle)
+                sinSum += sample * sin(angle)
+            }
+            return sqrt(cosSum * cosSum + sinSum * sinSum) / count.coerceAtLeast(1)
+        }
+
+        val warmAuto = bandAmplitudeAt(outAuto, 175.0)
+        val warmEmo = bandAmplitudeAt(outEmo, 175.0)
+        val wideAuto = bandAmplitudeAt(outAuto, 540.0, useSide = true)
+        val wideEmo = bandAmplitudeAt(outEmo, 540.0, useSide = true)
+        val harshAuto = bandAmplitudeAt(outAuto, 3300.0)
+        val harshEmo = bandAmplitudeAt(outEmo, 3300.0)
+
+        assertTrue(
+            "EMOTION must boost lush chest warmth (emo=$warmEmo vs auto=$warmAuto)",
+            warmEmo > warmAuto * 1.15,
+        )
+        assertTrue(
+            "EMOTION must open wide enveloping Side stage (emo=$wideEmo vs auto=$wideAuto)",
+            wideEmo > wideAuto * 1.15,
+        )
+        assertTrue(
+            "EMOTION must actively soften 3.3 kHz harshness for zero ear fatigue (emo=$harshEmo vs auto=$harshAuto)",
+            harshEmo < harshAuto * 0.88,
+        )
+    }
 }
 
 

@@ -1709,7 +1709,7 @@ pico.instantiate_detection_memory = function(size)
     none:    {name:"Aucun", gain:1, burst:1, env:0, warm:0, harsh:0, pres:0, air:0, bass:0},
     fantasy: {name:"C-drama / Fantasy", gain:1.24, burst:1.18, env:2.2, warm:1.1, harsh:-1.6, pres:0.6, air:2.7, bass:2.2},
     action:  {name:"Action", gain:1.42, burst:1.70, env:1.5, warm:0.0, harsh:-1.3, pres:1.0, air:1.6, bass:2.6},
-    emotion: {name:"Émotion", gain:1.14, burst:1.08, env:2.2, warm:1.7, harsh:-1.8, pres:1.2, air:2.4, bass:2.4},
+    emotion: {name:"Émotion", gain:1.36, burst:1.34, env:3.8, warm:2.7, harsh:-3.2, pres:2.0, air:3.5, bass:4.2},
     voice:   {name:"Voix / Nuit", gain:0.78, burst:0.65, env:0.4, warm:1.1, harsh:-2.2, pres:1.3, air:0.6, bass:-0.6},
     concert: {name:"Concert / OST", gain:1.08, burst:0.98, env:1.9, warm:0.9, harsh:-0.9, pres:0.3, air:1.6, bass:1.8}
   };
