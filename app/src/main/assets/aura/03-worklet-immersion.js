@@ -753,7 +753,7 @@ const tFan=lookId===1?1:0,tAct=lookId===2?1:0,tEmo=lookId===3?1:0,tVoi=lookId===
 if(!this.inited){this.inited=true;this.immS=pImm;this.voiceS=pVoice;this.bloomS=pBloom;this.reflS=pRefl;this.subS=pSub;this.spkMix=pSpk;this.d20Mix=pD20;this.volS=pVol;this.wFan=tFan;this.wAct=tAct;this.wEmo=tEmo;this.wVoi=tVoi;this.wCon=tCon;this.activeDrive=(pImm+pVoice+pBloom+pRefl+pSub)>0?1:0;}
 if(this.refBypass||(pImm+pVoice+pBloom+pRefl+pSub===0&&this.immS+this.voiceS+this.bloomS+this.reflS+this.subS<1e-6)){
 if(!this.byp){this.byp=true;this.cutHops=this.cutSettle=0;this.roomSpread=this.targetSpread=0;this.tailWrite=0;this.tailHistory.fill(0);this.tailDry=this.tailDiffuse=this.mixTail=this.tailDamping=this.tailDampingSmooth=0;this.accL.fill(0);this.accR.fill(0);this.accS.fill(0);this.accW.fill(0);this.vnBuf.fill(0);this.xtcBuf.fill(0);this.fdnBuf0.fill(0);this.fdnBuf1.fill(0);this.fdnBuf2.fill(0);this.fdnBuf3.fill(0);this.tdBuf.fill(1);this.tdBufP.fill(1);this.tdBufPL.fill(1);this.tdBufPR.fill(1);this.bqS.fill(0);this.hX0.fill(0);this.hY0.fill(0);this.hX1.fill(0);this.hY1.fill(0);this.h3X0.fill(0);this.h3Y0.fill(0);this.h3X1.fill(0);this.h3Y1.fill(0);this.laBufL.fill(0);this.laBufR.fill(0);this.laRefL.fill(0);this.laRefR.fill(0);this.laTgt.fill(1);this.dqHead=this.dqTail=0;this.laHold=1;this.laPrev1L=this.laPrev2L=this.laPrev1R=this.laPrev2R=0;this.dcOutL=0;this.dcOutR=0;this.limLo=1;this.limHi=1;this.limFin=1;this.shareLo=1;this.shareHi=1;this.diagCount=0;this.finalLimitSamples=0;if(this.port&&this.port.postMessage&&!this.refBypass)this.port.postMessage(null);}
-for(let i=0;i<n;i++){const a0=inL[i],b0=inR[i],a=a0===a0&&a0>-32&&a0<32?a0:0,b=b0===b0&&b0>-32&&b0<32?b0:0;const write=this.inW;const rL=this.inL[write],rR=this.inR[write];this.inL[write]=a;this.inR[write]=b;this.inW=(write+1)&this.vfNM;this.laRefL[this.laW]=rL;this.laRefR[this.laW]=rR;const rIdx=(this.laW-this.laLen)&this.laMask;outL[i]=this.laRefL[rIdx];outR[i]=this.laRefR[rIdx];this.laW=(this.laW+1)&this.laMask;}
+for(let i=0;i<n;i++){const a0=inL[i],b0=inR[i],a=a0===a0&&a0>-32&&a0<32?a0:0,b=b0===b0&&b0>-32&&b0<32?b0:0;const write=this.inW;outL[i]=this.inL[write];outR[i]=this.inR[write];this.inL[write]=a;this.inR[write]=b;this.inW=(write+1)&this.vfNM;}
 return true;
 }
 this.byp=false;
@@ -1115,32 +1115,17 @@ preL+=this.s8uMix*(yL-preL);preR+=this.s8uMix*(yR-preR);
 }
 this.abGainLin+=abAlpha*(this.abGainTgt-this.abGainLin);
 let oL=preL*this.abGainLin,oR=preR*this.abGainLin;
-let refLatL=refAlignL,refLatR=refAlignR;
+const refLatL=refAlignL,refLatR=refAlignR;
 if(isNextP){
-// Limiteur prédictif True-Peak 4x (lookahead 3 ms, file monotone O(1)) + alignement strict A/B (vfN + laLen)
-const laW=this.laW,laMask=this.laMask;
-this.laBufL[laW]=oL;this.laBufR[laW]=oR;
-this.laRefL[laW]=refAlignL;this.laRefR[laW]=refAlignR;
+// Limiteur True-Peak 4x (interpolation parabolique inter-échantillons à latence additionnelle nulle, aligné exactement sur vfN)
 const mTpL=.5*(this.laPrev1L+oL)+.125*(2*this.laPrev1L-this.laPrev2L-oL);
 const mTpR=.5*(this.laPrev1R+oR)+.125*(2*this.laPrev1R-this.laPrev2R-oR);
 const inTp=Math.max(Math.abs(oL),Math.abs(oR),Math.abs(mTpL),Math.abs(mTpR));
 const tpTgt=inTp>fCeil?fCeil/inTp:1;
-this.laTgt[laW]=tpTgt;
 this.laPrev2L=this.laPrev1L;this.laPrev1L=oL;this.laPrev2R=this.laPrev1R;this.laPrev1R=oR;
-while(this.dqHead!==this.dqTail){const bk=(this.dqTail-1)&laMask;if(this.dqGain[bk]>=tpTgt)this.dqTail=bk;else break;}
-this.dqSample[this.dqTail]=this.laCnt;this.dqGain[this.dqTail]=tpTgt;this.dqTail=(this.dqTail+1)&laMask;
-const minValid=this.laCnt-this.laLen;
-while(this.dqHead!==this.dqTail&&this.dqSample[this.dqHead]<=minValid)this.dqHead=(this.dqHead+1)&laMask;
-const winMin=this.dqHead!==this.dqTail?this.dqGain[this.dqHead]:1;
-if(winMin<this.laHold)this.laHold=winMin;else this.laHold+=this.aLimFinR*(winMin-this.laHold);
-this.limFin+=this.laAtk*(this.laHold-this.limFin);
-const rIdx=(laW-this.laLen)&laMask;
-const dL=this.laBufL[rIdx],dR=this.laBufR[rIdx],dTgt=this.laTgt[rIdx];
-refLatL=this.laRefL[rIdx];refLatR=this.laRefR[rIdx];
-this.laW=(laW+1)&laMask;this.laCnt++;
-const effLim=this.limFin<dTgt?this.limFin:dTgt;
-if(effLim<.96)this.finalLimitSamples++;
-oL=dL*effLim;oR=dR*effLim;
+if(tpTgt<this.limFin)this.limFin=tpTgt;else this.limFin+=this.aLimFinR*(tpTgt-this.limFin);
+if(this.limFin<.96)this.finalLimitSamples++;
+oL*=this.limFin;oR*=this.limFin;
 }else{
 const fPk=Math.max(Math.abs(oL),Math.abs(oR)),fTgt=fPk>fCeil?fCeil/fPk:1;
 if(fTgt<this.limFin)this.limFin=fTgt;else this.limFin+=this.aLimFinR*(fTgt-this.limFin);

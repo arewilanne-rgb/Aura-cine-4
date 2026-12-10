@@ -206,7 +206,7 @@
     // au lieu de la réduction simple, pour que le Dolby puisse les rendre derrière.
     var autoIn = gain(ac, 1), ltIn = gain(ac, 0), surLtGain = gain(ac, 0), split6 = ac.createChannelSplitter(6); src.connect(autoIn); autoIn.connect(stereo); src.connect(split6);
     var ltL = gain(ac, 1), ltR = gain(ac, 1), ltM = ac.createChannelMerger(2); split6.connect(ltL, 0); route(ac, split6, 2, 0.7071, ltL); split6.connect(ltR, 1); route(ac, split6, 2, 0.7071, ltR); ltL.connect(ltM, 0, 0); ltR.connect(ltM, 0, 1); ltM.connect(ltIn); ltIn.connect(stereo);
-    var immersionFrames = immersionNode ? ((ac.sampleRate > 96000 ? 2048 : ac.sampleRate > 50000 ? 1024 : 512) + Math.max(1, Math.round(0.003 * ac.sampleRate))) : 0;
+    var immersionFrames = immersionNode ? (ac.sampleRate > 96000 ? 2048 : ac.sampleRate > 50000 ? 1024 : 512) : 0;
     var envelopeFrames = protector ? Math.max(1, Math.round(.004 * ac.sampleRate)) : 0;
     var sceneLatency = (immersionFrames + envelopeFrames) / ac.sampleRate;
     var surL = gain(ac, 1), surR = gain(ac, 1), surM = ac.createChannelMerger(2), surAlign = ac.createDelay(.1); route(ac, split6, 4, -0.6164, surL); route(ac, split6, 5, -0.3464, surL); route(ac, split6, 4, 0.3464, surR); route(ac, split6, 5, 0.6164, surR); surL.connect(surM, 0, 0); surR.connect(surM, 0, 1); surAlign.delayTime.value = sceneLatency; surM.connect(surAlign); surAlign.connect(surLtGain);
