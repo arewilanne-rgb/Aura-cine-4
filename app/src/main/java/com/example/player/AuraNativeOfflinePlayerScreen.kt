@@ -34,9 +34,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
@@ -44,10 +46,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -81,6 +85,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -98,6 +103,7 @@ import com.example.data.AuraUiState
 import com.example.data.LocalVideoItem
 import kotlinx.coroutines.delay
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -122,6 +128,9 @@ fun AuraNativeOfflinePlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(false) }
+    val isPlayingAtomic = remember { AtomicBoolean(false) }
+    var isBuffering by remember(video.id) { mutableStateOf(true) }
+    var playbackError by remember(video.id) { mutableStateOf<String?>(null) }
     var positionMs by remember(video.id) { mutableLongStateOf(video.lastPositionMs) }
     var durationMs by remember(video.id) { mutableLongStateOf(video.durationMs) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -130,9 +139,9 @@ fun AuraNativeOfflinePlayerScreen(
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var showTracksSheet by remember { mutableStateOf(false) }
-    var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
-    var subtitlesDisabled by remember { mutableStateOf(false) }
-    var speedIndex by remember { mutableIntStateOf(1) } // 1.0x
+    var currentTracks by remember(video.id) { mutableStateOf(Tracks.EMPTY) }
+    var subtitlesDisabled by remember(video.id) { mutableStateOf(false) }
+    var speedIndex by remember(video.id) { mutableIntStateOf(1) } // 1.0x
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
     // Cinema gesture overlay states
@@ -151,7 +160,7 @@ fun AuraNativeOfflinePlayerScreen(
 
     val dspProcessor = remember {
         AuraNativeDspProcessor { abGainDb, abScene ->
-            onTelemetryUpdate(isPlaying, abGainDb, abScene)
+            onTelemetryUpdate(isPlayingAtomic.get(), abGainDb, abScene)
         }
     }
 
@@ -192,9 +201,22 @@ fun AuraNativeOfflinePlayerScreen(
             .build()
     }
 
-    // Load video item and restore resume position cleanly
+    // Load video item, reset per-video playback parameters, and restore resume position cleanly
     LaunchedEffect(video.id, video.uriString) {
-        val uri = runCatching { Uri.parse(video.uriString) }.getOrNull() ?: return@LaunchedEffect
+        playbackError = null
+        isBuffering = true
+        exoPlayer.playbackParameters = PlaybackParameters(1.0f)
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+        val uri = runCatching { Uri.parse(video.uriString) }.getOrNull()
+        if (uri == null) {
+            isBuffering = false
+            playbackError = context.getString(R.string.native_error_file_access)
+            return@LaunchedEffect
+        }
         val mediaItem = MediaItem.fromUri(uri)
         val shouldResume = video.lastPositionMs > 3_000L &&
             (video.durationMs <= 0L || video.lastPositionMs < video.durationMs - 15_000L)
@@ -203,11 +225,29 @@ fun AuraNativeOfflinePlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Player listener & lifecycle management
+    // Dedicated ExoPlayer release & window brightness cleanup ONLY when leaving the player screen
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            isPlayingAtomic.set(false)
+            exoPlayer.release()
+            onTelemetryUpdate(false, 0f, "")
+            // Restore system auto brightness when leaving cinema player
+            (context as? Activity)?.window?.let { win ->
+                val lp = win.attributes
+                if (lp.screenBrightness >= 0f) {
+                    lp.screenBrightness = -1f
+                    win.attributes = lp
+                }
+            }
+        }
+    }
+
+    // Per-video listener, lifecycle pause, and progress saving (never releases exoPlayer on video switch)
     DisposableEffect(exoPlayer, lifecycleOwner, video.id) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                isPlayingAtomic.set(playing)
                 onTelemetryUpdate(playing, dspProcessor.lastAbGainDb, dspProcessor.lastAbScene)
                 if (!playing) {
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
@@ -223,11 +263,38 @@ fun AuraNativeOfflinePlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playbackError = null
+                }
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
                 if (dur > 0L) durationMs = dur
                 if (playbackState == Player.STATE_ENDED) {
                     hudVisible = true
                     onSaveProgress(video.id, 0L, dur)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                isPlaying = false
+                isPlayingAtomic.set(false)
+                hudVisible = true
+                playbackError = when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                    PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+                    PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
+                        context.getString(R.string.native_error_file_access)
+                    }
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> {
+                        context.getString(R.string.native_error_codec)
+                    }
+                    else -> context.getString(R.string.native_error_generic, error.errorCodeName)
                 }
             }
         }
@@ -252,16 +319,6 @@ fun AuraNativeOfflinePlayerScreen(
                 onSaveProgress(video.id, if (finished) 0L else pos, dur)
             }
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
-            onTelemetryUpdate(false, 0f, "")
-            // Restore system auto brightness when leaving cinema player
-            (context as? Activity)?.window?.let { win ->
-                val lp = win.attributes
-                if (lp.screenBrightness >= 0f) {
-                    lp.screenBrightness = -1f
-                    win.attributes = lp
-                }
-            }
         }
     }
 
@@ -385,6 +442,7 @@ fun AuraNativeOfflinePlayerScreen(
                 .pointerInput(audioManager) {
                     var dragIsRightSide = true
                     var dragAccumulatedVol = 0f
+                    var lastAppliedVolStep = -1
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
                             dragIsRightSide = offset.x >= size.width * 0.5f
@@ -392,6 +450,7 @@ fun AuraNativeOfflinePlayerScreen(
                                 val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                 val curV = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                                 dragAccumulatedVol = curV.toFloat() / maxV.toFloat()
+                                lastAppliedVolStep = curV
                             }
                         },
                         onVerticalDrag = { _, dragAmount ->
@@ -402,7 +461,10 @@ fun AuraNativeOfflinePlayerScreen(
                                 val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                 dragAccumulatedVol = (dragAccumulatedVol + delta).coerceIn(0f, 1f)
                                 val targetStep = (dragAccumulatedVol * maxV).roundToInt().coerceIn(0, maxV)
-                                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                if (targetStep != lastAppliedVolStep) {
+                                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                    lastAppliedVolStep = targetStep
+                                }
                                 gestureHudIsVolume = true
                                 gestureHudFraction = dragAccumulatedVol
                                 gestureHudLabel = "${(dragAccumulatedVol * 100f).roundToInt()} %"
@@ -597,7 +659,7 @@ fun AuraNativeOfflinePlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.CompareArrows,
+                                    imageVector = Icons.AutoMirrored.Filled.CompareArrows,
                                     contentDescription = stringResource(R.string.cd_ab_quick_toggle),
                                     tint = if (isSideA) colorScheme.secondary else colorScheme.primary,
                                     modifier = Modifier.size(18.dp),
@@ -837,6 +899,83 @@ fun AuraNativeOfflinePlayerScreen(
                             },
                             testTag = "native_player_tracks_bottom",
                         )
+                    }
+                }
+            }
+        }
+
+        // Buffering spinner when Media3 is decoding/seeking
+        if (isBuffering && playbackError == null) {
+            CircularProgressIndicator(
+                color = colorScheme.primary,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+                    .testTag("native_player_buffering"),
+            )
+        }
+
+        // Playback error recovery overlay
+        playbackError?.let { errorMessage ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.80f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.55f)),
+                    modifier = Modifier.testTag("native_player_error_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = colorScheme.error,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.native_error_title),
+                            style = typography.titleMedium,
+                            color = colorScheme.onSurface,
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = typography.bodyMedium,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("native_player_error_exit"),
+                            ) {
+                                Text(stringResource(R.string.native_error_exit))
+                            }
+                            Button(
+                                onClick = {
+                                    playbackError = null
+                                    isBuffering = true
+                                    exoPlayer.prepare()
+                                    exoPlayer.play()
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("native_player_error_retry"),
+                            ) {
+                                Text(stringResource(R.string.native_error_retry))
+                            }
+                        }
                     }
                 }
             }

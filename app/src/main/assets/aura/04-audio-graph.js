@@ -1,11 +1,31 @@
   // ================================================================ contexte audio partagé
-  var ctx = null, workletReady = null, workletsLoaded = false, chains = [], audioWarmed = false;
+  var ctx = null, workletReady = null, workletsLoaded = false, chains = [], audioWarmed = false, lastCtxRecoverAt = 0;
+  function hasActiveBoundMedia() {
+    for (var i = 0; i < chains.length; i++) {
+      var el = chains[i] && chains[i].el;
+      if (el && !el.paused && !el.ended) return true;
+    }
+    return false;
+  }
   function context() {
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     try { ctx = new AC({ latencyHint: "playback" }); }
     catch (e) { ctx = new AC(); }
+    if (ctx && typeof ctx.addEventListener === "function") {
+      ctx.addEventListener("statechange", function () {
+        if (!ctx) return;
+        if (ctx.state === "running") { audioWarmed = true; return; }
+        if ((ctx.state === "interrupted" || ctx.state === "suspended") && !document.hidden && settings.on !== false && !settings.blocked && hasActiveBoundMedia()) {
+          var now = Date.now();
+          if (now - lastCtxRecoverAt > 800) {
+            lastCtxRecoverAt = now;
+            try { ctx.resume().catch(function () {}); } catch (e) {}
+          }
+        }
+      });
+    }
     loadWorklets();
     return ctx;
   }

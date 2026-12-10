@@ -135,6 +135,7 @@ function runWorklet({
   inR,
   calMode = "next",
   voiceBody = 1,
+  immersion = 0.75,
   speakerMode = 1,
   abMatch = true,
   s8uCal = true,
@@ -168,7 +169,7 @@ function runWorklet({
   const outL = new Float32Array(N);
   const outR = new Float32Array(N);
   const params = {
-    immersion: new Float32Array([0.75]),
+    immersion: new Float32Array([immersion]),
     voice: new Float32Array([0.6]),
     bloom: new Float32Array([0.7]),
     reflections: new Float32Array([0.14]),
@@ -921,9 +922,81 @@ test("17. Voices retain expressive clarity over bass/music across Emotion & Conc
   );
 });
 
+// 18. Expanded 3D holographic projection (XTC + Blauert rear wrap + vertical dome) with intact <210 Hz bass & centered dialogue
+test("18. Expanded 3D module widens holographic stage & overhead lift without thining <200 Hz bass or coloring centered speech", () => {
+  const n = Math.floor(FS * 2.2);
+  const inL = new Float32Array(n);
+  const inR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const sub65 = 0.22 * Math.sin(2 * Math.PI * 65 * t);
+    const voiceCenter = 0.14 * Math.sin(2 * Math.PI * 480 * t) + 0.11 * Math.sin(2 * Math.PI * 1850 * t);
+    // Wide diffuse ambient sparkle (out-of-phase L/R at 1.1 kHz + 5.2 kHz overhead sparkle)
+    const wideMid = 0.08 * Math.sin(2 * Math.PI * 1100 * t);
+    const wideHigh = 0.07 * Math.sin(2 * Math.PI * 5200 * t);
+    inL[i] = sub65 + voiceCenter + wideMid + wideHigh;
+    inR[i] = sub65 + voiceCenter - wideMid - wideHigh;
+  }
+
+  const measureSideRms = (res) => {
+    let e = 0;
+    const s0 = Math.floor(0.8 * FS);
+    for (let i = s0; i < n; i++) {
+      const s = 0.5 * (res.outL[i] - res.outR[i]);
+      e += s * s;
+    }
+    return Math.sqrt(e / (n - s0));
+  };
+  const measureMidBand = (res, fHz) => {
+    let c = 0, s = 0;
+    const s0 = Math.floor(0.8 * FS);
+    for (let i = s0; i < n; i++) {
+      const m = 0.5 * (res.outL[i] + res.outR[i]);
+      const ph = (2 * Math.PI * fHz * i) / FS;
+      c += m * Math.cos(ph);
+      s += m * Math.sin(ph);
+    }
+    return Math.hypot(c, s) / (n - s0);
+  };
+
+  const nextRes = runWorklet({
+    inL,
+    inR,
+    calMode: "next",
+    immersion: 0.90,
+    speakerMode: 1,
+    s8uCal: false,
+    abMatch: false,
+  });
+  const v66Res = runWorklet({
+    inL,
+    inR,
+    calMode: "v66",
+    immersion: 0.90,
+    speakerMode: 1,
+    s8uCal: false,
+    abMatch: false,
+  });
+
+  const sideNext = measureSideRms(nextRes);
+  const sideV66 = measureSideRms(v66Res);
+  assert.ok(
+    sideNext > sideV66 * 1.12 && nextRes.proc.gXtc > 0.15 && nextRes.proc.gRear > 0.05 && nextRes.proc.gDome > 0.02,
+    `Expected stronger 3D holographic projection in Next (sideNext=${sideNext.toFixed(4)} vs sideV66=${sideV66.toFixed(4)}, gXtc=${nextRes.proc.gXtc.toFixed(3)}, gRear=${nextRes.proc.gRear.toFixed(3)}, gDome=${nextRes.proc.gDome.toFixed(3)})`
+  );
+
+  // Verify 65 Hz sub & centered speech (480 / 1850 Hz) remain intact and un-scooped by 3D expansion
+  const subNext = measureMidBand(nextRes, 65);
+  const subV66 = measureMidBand(v66Res, 65);
+  const vocNext = measureMidBand(nextRes, 1850);
+  const vocV66 = measureMidBand(v66Res, 1850);
+  assert.ok(
+    subNext >= subV66 * 0.92 && vocNext >= vocV66 * 1.04,
+    `Expected 65 Hz bass & 1850 Hz centered voice preserved under deep 3D (sub: ${subNext.toFixed(4)} vs ${subV66.toFixed(4)}, voc: ${vocNext.toFixed(4)} vs ${vocV66.toFixed(4)})`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);
 }
-
-

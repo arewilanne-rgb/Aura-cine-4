@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,9 +46,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -172,7 +173,21 @@ fun AuraBrowserScreen(
         runCatching { WebSettings.getDefaultUserAgent(context) }.getOrDefault("")
     }
 
-    val webView = remember(context, bridge) {
+    val auraWebViewClient = remember(context, bridge) {
+        AuraWebViewClient(
+            context = context,
+            bridge = bridge,
+            onPageStateChanged = { url, title, loading, canBack, canForward ->
+                viewModel.onPageStateChanged(url, title, loading, canBack, canForward)
+            },
+            onAdBlocked = { viewModel.onAdBlocked() },
+            allowedSessionBaseDomainsProvider = { viewModel.allowedSessionBaseDomains() },
+            onRedirectBlocked = { url, host -> viewModel.onRedirectBlocked(url, host) },
+            localMediaServer = viewModel.localMediaServer,
+        )
+    }
+
+    val webView = remember(context, bridge, auraWebViewClient) {
         WebView(context).apply {
             // Laisser LAYER_TYPE_NONE : l'accélération matérielle fenêtre reste active
             // sans allouer un FBO offscreen géant (2960x1848 sur Tab S8 Ultra).
@@ -202,17 +217,7 @@ fun AuraBrowserScreen(
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(bridge, "AuraBridge")
-            webViewClient = AuraWebViewClient(
-                context = context,
-                bridge = bridge,
-                onPageStateChanged = { url, title, loading, canBack, canForward ->
-                    viewModel.onPageStateChanged(url, title, loading, canBack, canForward)
-                },
-                onAdBlocked = { viewModel.onAdBlocked() },
-                allowedSessionBaseDomainsProvider = { viewModel.allowedSessionBaseDomains() },
-                onRedirectBlocked = { url, host -> viewModel.onRedirectBlocked(url, host) },
-                localMediaServer = viewModel.localMediaServer,
-            )
+            webViewClient = auraWebViewClient
             webChromeClient = AuraWebChromeClient(
                 onProgressChangedCallback = { progress -> viewModel.onLoadProgress(progress) },
                 onTitleChangedCallback = { title -> viewModel.onPageTitle(title) },
@@ -246,15 +251,19 @@ fun AuraBrowserScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, webView) {
+    var isActivityResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    DisposableEffect(lifecycleOwner, webView, auraWebViewClient) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    webView.onResume()
+                    isActivityResumed = true
                     viewModel.refreshDeviceSnapshot()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    webView.onPause()
+                    isActivityResumed = false
                 }
                 else -> Unit
             }
@@ -263,18 +272,19 @@ fun AuraBrowserScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             fullscreenCallback?.onCustomViewHidden()
+            auraWebViewClient.shutdown()
             webView.stopLoading()
             webView.removeJavascriptInterface("AuraBridge")
             webView.destroy()
         }
     }
 
-    // Pause WebView while native Media3 offline player is active to save CPU/battery
-    LaunchedEffect(isNativeOfflineActive) {
-        if (isNativeOfflineActive) {
-            webView.onPause()
-        } else {
+    // Coordinate Activity lifecycle & native Media3 offline player so WebView never resumes while paused
+    LaunchedEffect(isActivityResumed, isNativeOfflineActive, webView) {
+        if (isActivityResumed && !isNativeOfflineActive) {
             webView.onResume()
+        } else {
+            webView.onPause()
         }
     }
 
@@ -573,289 +583,298 @@ private fun BrowserTopBar(
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (!isHomeVisible) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("nav_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = if (canGoBack) colorScheme.onSurface else colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = onHome,
-                        modifier = Modifier.testTag("nav_home_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Home,
-                            contentDescription = stringResource(R.string.cd_home),
-                            tint = colorScheme.primary
-                        )
-                    }
-                }
-
-                // URL / Search Bar Pill
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = colorScheme.surfaceVariant,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isUrlFocused) colorScheme.primary else colorScheme.outlineVariant
-                    ),
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isCompactBar = maxWidth < 520.dp
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isHttps) Icons.Filled.Lock else Icons.Filled.Public,
-                            contentDescription = null,
-                            tint = if (isHttps) colorScheme.tertiary else colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.CenterStart
+                    if (!isHomeVisible) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("nav_back_button")
                         ) {
-                            if (urlInput.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.url_placeholder),
-                                    style = typography.bodyMedium,
-                                    color = colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = urlInput,
-                                onValueChange = onUrlChange,
-                                singleLine = true,
-                                textStyle = typography.bodyMedium.copy(color = colorScheme.onSurface),
-                                cursorBrush = SolidColor(colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Uri,
-                                    imeAction = ImeAction.Go
-                                ),
-                                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { onFocusChange(it.isFocused) }
-                                    .testTag("url_input_field")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = if (canGoBack) colorScheme.onSurface else colorScheme.onSurfaceVariant
                             )
                         }
+                    } else {
+                        IconButton(
+                            onClick = onHome,
+                            modifier = Modifier.testTag("nav_home_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Home,
+                                contentDescription = stringResource(R.string.cd_home),
+                                tint = colorScheme.primary
+                            )
+                        }
+                    }
 
-                        if (isUrlFocused && urlInput.isNotEmpty()) {
-                            IconButton(
-                                onClick = onClearUrl,
+                    // URL / Search Bar Pill
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isUrlFocused) colorScheme.primary else colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .widthIn(min = 120.dp)
+                            .height(48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 12.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isHttps) Icons.Filled.Lock else Icons.Filled.Public,
+                                contentDescription = null,
+                                tint = if (isHttps) colorScheme.tertiary else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+
+                            Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("nav_clear_url_button")
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.CenterStart
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.cd_clear_url),
-                                    tint = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                                if (urlInput.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.url_placeholder),
+                                        style = typography.bodyMedium,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = urlInput,
+                                    onValueChange = onUrlChange,
+                                    singleLine = true,
+                                    textStyle = typography.bodyMedium.copy(color = colorScheme.onSurface),
+                                    cursorBrush = SolidColor(colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Go
+                                    ),
+                                    keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { onFocusChange(it.isFocused) }
+                                        .testTag("url_input_field")
                                 )
                             }
-                        } else if (!isHomeVisible) {
-                            if (!isOfflineLocalPlayer) {
+
+                            if (isUrlFocused && urlInput.isNotEmpty()) {
                                 IconButton(
-                                    onClick = onToggleBookmark,
+                                    onClick = onClearUrl,
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .testTag("nav_bookmark_button")
+                                        .testTag("nav_clear_url_button")
                                 ) {
                                     Icon(
-                                        imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.cd_clear_url),
+                                        tint = colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else if (!isHomeVisible) {
+                                if (!isOfflineLocalPlayer && !isCompactBar) {
+                                    IconButton(
+                                        onClick = onToggleBookmark,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("nav_bookmark_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isBookmarked) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                            contentDescription = stringResource(
+                                                if (isBookmarked) R.string.cd_bookmark_remove else R.string.cd_bookmark_add
+                                            ),
+                                            tint = if (isBookmarked) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onReloadOrStop,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("nav_reload_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLoading) Icons.Filled.Close else Icons.Filled.Refresh,
                                         contentDescription = stringResource(
-                                            if (isBookmarked) R.string.cd_bookmark_remove else R.string.cd_bookmark_add
+                                            if (isLoading) R.string.cd_stop else R.string.cd_reload
                                         ),
-                                        tint = if (isBookmarked) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                        tint = colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (!isHomeVisible && canGoForward && !isCompactBar) {
+                        IconButton(
+                            onClick = onForward,
+                            modifier = Modifier.testTag("nav_forward_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = stringResource(R.string.cd_forward),
+                                tint = colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (isHomeVisible || isOfflineLocalPlayer) {
+                        IconButton(
+                            onClick = onPickLocalVideo,
+                            modifier = Modifier.testTag("nav_offline_video_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VideoLibrary,
+                                contentDescription = stringResource(R.string.cd_pick_local_video),
+                                tint = if (isOfflineLocalPlayer) colorScheme.tertiary else colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (!isHomeVisible) {
+                        if (!isOfflineLocalPlayer && !isCompactBar) {
                             IconButton(
-                                onClick = onReloadOrStop,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("nav_reload_button")
+                                onClick = onOpenFavorites,
+                                modifier = Modifier.testTag("nav_favorites_action")
                             ) {
                                 Icon(
-                                    imageVector = if (isLoading) Icons.Filled.Close else Icons.Filled.Refresh,
-                                    contentDescription = stringResource(
-                                        if (isLoading) R.string.cd_stop else R.string.cd_reload
-                                    ),
-                                    tint = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.Filled.Bookmarks,
+                                    contentDescription = stringResource(R.string.cd_open_favorites),
+                                    tint = colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                    }
-                }
-
-                if (!isHomeVisible && canGoForward) {
-                    IconButton(
-                        onClick = onForward,
-                        modifier = Modifier.testTag("nav_forward_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = stringResource(R.string.cd_forward),
-                            tint = colorScheme.onSurface
-                        )
-                    }
-                }
-
-                if (isHomeVisible || isOfflineLocalPlayer) {
-                    IconButton(
-                        onClick = onPickLocalVideo,
-                        modifier = Modifier.testTag("nav_offline_video_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.VideoLibrary,
-                            contentDescription = stringResource(R.string.cd_pick_local_video),
-                            tint = if (isOfflineLocalPlayer) colorScheme.tertiary else colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (!isHomeVisible) {
-                    if (!isOfflineLocalPlayer) {
                         IconButton(
-                            onClick = onOpenFavorites,
-                            modifier = Modifier.testTag("nav_favorites_action")
+                            onClick = onHome,
+                            modifier = Modifier.testTag("nav_home_action")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Bookmarks,
-                                contentDescription = stringResource(R.string.cd_open_favorites),
+                                imageVector = Icons.Filled.Home,
+                                contentDescription = stringResource(R.string.cd_home),
                                 tint = colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onHome,
-                        modifier = Modifier.testTag("nav_home_action")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Home,
-                            contentDescription = stringResource(R.string.cd_home),
-                            tint = colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
 
-                if (!isHomeVisible && isEngineActive) {
-                    val isSideA = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
-                    val modeShort = when (calMode) {
-                        AuraCalMode.V66 -> "B·v66"
-                        AuraCalMode.CURRENT -> "B·Actu"
-                        AuraCalMode.NEXT -> "A·Next"
-                        AuraCalMode.CUSTOM -> "A·Perso"
+                    if (!isHomeVisible && isEngineActive) {
+                        val isSideA = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
+                        val modeShort = when (calMode) {
+                            AuraCalMode.V66 -> "B·v66"
+                            AuraCalMode.CURRENT -> "B·Actu"
+                            AuraCalMode.NEXT -> "A·Next"
+                            AuraCalMode.CUSTOM -> "A·Perso"
+                        }
+                        val dbText = if (abMatchEnabled) {
+                            val sign = if (abGainDb >= 0f) "+" else ""
+                            String.format(Locale.FRANCE, "%s%.1f", sign, abGainDb)
+                        } else {
+                            stringResource(R.string.ab_status_raw)
+                        }
+                        val pillLabel = if (isCompactBar) {
+                            if (isSideA) "A" else "B"
+                        } else {
+                            "$modeShort · $dbText"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = if (isSideA) colorScheme.secondaryContainer else colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSideA) colorScheme.secondary.copy(alpha = 0.65f) else colorScheme.primary.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable(onClick = onQuickToggleAB)
+                                .testTag("top_ab_flip_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = if (isCompactBar) 8.dp else 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (isCompactBar) 4.dp else 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                                    contentDescription = stringResource(R.string.cd_ab_quick_toggle),
+                                    tint = if (isSideA) colorScheme.secondary else colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = pillLabel,
+                                    style = typography.labelSmall,
+                                    color = if (isSideA) colorScheme.onSecondaryContainer else colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                    val dbText = if (abMatchEnabled) {
-                        val sign = if (abGainDb >= 0f) "+" else ""
-                        String.format(Locale.FRANCE, "%s%.1f", sign, abGainDb)
-                    } else {
-                        stringResource(R.string.ab_status_raw)
-                    }
+
+                    // Live Aura Ciné Studio Pill (min 48dp touch target)
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = if (isSideA) colorScheme.secondaryContainer else colorScheme.surfaceVariant,
+                        color = if (isEngineActive) colorScheme.primaryContainer else colorScheme.surfaceVariant,
                         border = BorderStroke(
                             1.dp,
-                            if (isSideA) colorScheme.secondary.copy(alpha = 0.65f) else colorScheme.primary.copy(alpha = 0.55f)
+                            if (isEngineActive) colorScheme.primary.copy(alpha = 0.65f) else colorScheme.outlineVariant
                         ),
                         modifier = Modifier
                             .height(48.dp)
                             .clip(RoundedCornerShape(24.dp))
-                            .clickable(onClick = onQuickToggleAB)
-                            .testTag("top_ab_flip_button")
+                            .clickable(onClick = onOpenStudio)
+                            .testTag("aura_studio_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = if (isCompactBar) 10.dp else 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            !isEngineActive -> colorScheme.onSurfaceVariant
+                                            isPlaying -> colorScheme.tertiary
+                                            else -> colorScheme.primary
+                                        }
+                                    )
+                            )
                             Icon(
-                                imageVector = Icons.Filled.CompareArrows,
-                                contentDescription = stringResource(R.string.cd_ab_quick_toggle),
-                                tint = if (isSideA) colorScheme.secondary else colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = stringResource(R.string.cd_aura_controls),
+                                tint = if (isEngineActive) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Text(
-                                text = "$modeShort · $dbText",
-                                style = typography.labelSmall,
-                                color = if (isSideA) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                // Live Aura Ciné Studio Pill (min 48dp touch target)
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = if (isEngineActive) colorScheme.primaryContainer else colorScheme.surfaceVariant,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isEngineActive) colorScheme.primary.copy(alpha = 0.65f) else colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onOpenStudio)
-                        .testTag("aura_studio_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !isEngineActive -> colorScheme.onSurfaceVariant
-                                        isPlaying -> colorScheme.tertiary
-                                        else -> colorScheme.primary
-                                    }
+                            if (latencyMs != null && isEngineActive && !isHomeVisible && !isCompactBar) {
+                                Text(
+                                    text = "${latencyMs}ms",
+                                    style = typography.labelSmall,
+                                    color = colorScheme.primary
                                 )
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = stringResource(R.string.cd_aura_controls),
-                            tint = if (isEngineActive) colorScheme.primary else colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (latencyMs != null && isEngineActive && !isHomeVisible) {
-                            Text(
-                                text = "${latencyMs}ms",
-                                style = typography.labelSmall,
-                                color = colorScheme.primary
-                            )
+                            }
                         }
                     }
                 }

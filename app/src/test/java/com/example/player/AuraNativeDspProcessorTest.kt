@@ -841,6 +841,240 @@ class AuraNativeDspProcessorTest {
             )
         }
     }
+
+    @Test
+    fun expanded3dStageWidensAndLiftsOverheadWhileKeepingBassAndVoicesPure() {
+        val frames = (sampleRate * 1.6).toInt()
+        // Mixed scene: heavy 65 Hz sub + centered speech (420/1800 Hz) + wide 3D ambience (1100 Hz & 5200 Hz out of phase)
+        val scene = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val sub65 = 0.22 * sin(2 * PI * 65.0 * t)
+            val voice = 0.14 * sin(2 * PI * 420.0 * t) + 0.11 * sin(2 * PI * 1800.0 * t)
+            val side1k1 = 0.08 * sin(2 * PI * 1100.0 * t)
+            val side5k2 = 0.07 * sin(2 * PI * 5200.0 * t)
+            scene[n * 2] = (sub65 + voice + side1k1 + side5k2).toFloat()
+            scene[n * 2 + 1] = (sub65 + voice - side1k1 - side5k2).toFloat()
+        }
+
+        val out3dAura = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.AURA,
+                immersion = 0.90f,
+                room = 0.65f,
+                heightSound = true,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            scene,
+        )
+        val outStereoRef = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.STEREO,
+                immersion = 0.90f,
+                room = 0.65f,
+                heightSound = false,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            scene,
+        )
+
+        val start = (sampleRate * 0.6).toInt()
+        fun sideRms(buf: FloatArray): Double {
+            var sum = 0.0
+            for (n in start until frames) {
+                val s = 0.5 * (buf[n * 2] - buf[n * 2 + 1])
+                sum += s * s
+            }
+            return sqrt(sum / (frames - start).coerceAtLeast(1))
+        }
+        fun midAmpAt(buf: FloatArray, fHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (n in start until frames) {
+                val m = 0.5 * (buf[n * 2] + buf[n * 2 + 1])
+                val a = 2.0 * PI * fHz * n / sampleRate
+                c += m * cos(a)
+                s += m * sin(a)
+            }
+            return sqrt(c * c + s * s) / (frames - start).coerceAtLeast(1)
+        }
+
+        val sideAura = sideRms(out3dAura)
+        val sideStereo = sideRms(outStereoRef)
+        assertTrue(
+            "3D AURA mode must expand wide holographic Side stage beyond STEREO (aura=$sideAura vs stereo=$sideStereo)",
+            sideAura > sideStereo * 1.25,
+        )
+
+        val subAura = midAmpAt(out3dAura, 65.0)
+        val subStereo = midAmpAt(outStereoRef, 65.0)
+        val vocAura = midAmpAt(out3dAura, 1800.0)
+        val vocStereo = midAmpAt(outStereoRef, 1800.0)
+        assertTrue(
+            "65 Hz bass must stay intact under deep 3D (aura=$subAura vs stereo=$subStereo)",
+            subAura >= subStereo * 0.94,
+        )
+        assertTrue(
+            "Centered 1800 Hz voice must stay intact under deep 3D (aura=$vocAura vs stereo=$vocStereo)",
+            vocAura >= vocStereo * 0.95,
+        )
+    }
+
+    @Test
+    fun masterBypassToggleCrossfadesSmoothlyWithoutClick() {
+        val processor = AuraNativeDspProcessor()
+        val cfgOn = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+        )
+        val cfgOff = cfgOn.copy(enabled = false)
+        processor.updateConfig(cfgOn)
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val blockFrames = 512
+        val totalBlocks = 40 // ~426 ms
+        val out = FloatArray(totalBlocks * blockFrames * 2)
+        var outIdx = 0
+        var sampleCounter = 0
+
+        for (b in 0 until totalBlocks) {
+            if (b == 12) processor.updateConfig(cfgOff)
+            if (b == 28) processor.updateConfig(cfgOn)
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = sampleCounter.toDouble() / sampleRate
+                val s = (0.30 * sin(2 * PI * 320.0 * t)).toFloat()
+                inBuf.putFloat(s)
+                inBuf.putFloat(s)
+                sampleCounter++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            while (outBuf.remaining() >= 4 && outIdx < out.size) {
+                out[outIdx++] = outBuf.float
+            }
+        }
+
+        var maxStepAroundDisable = 0.0
+        var maxStepAroundEnable = 0.0
+        val disableStart = 11 * blockFrames
+        val disableEnd = 16 * blockFrames
+        val enableStart = 27 * blockFrames
+        val enableEnd = 33 * blockFrames
+        for (f in 1 until (outIdx / 2)) {
+            val l = out[f * 2]
+            val r = out[f * 2 + 1]
+            assertTrue("Non-finite or clipped sample at frame $f", l.isFinite() && r.isFinite() && abs(l) <= 1.0f && abs(r) <= 1.0f)
+            val step = maxOf(abs(l - out[(f - 1) * 2]).toDouble(), abs(r - out[(f - 1) * 2 + 1]).toDouble())
+            if (f in disableStart..disableEnd && step > maxStepAroundDisable) maxStepAroundDisable = step
+            if (f in enableStart..enableEnd && step > maxStepAroundEnable) maxStepAroundEnable = step
+        }
+        assertTrue("Disable toggle should crossfade without hard click (maxStep=$maxStepAroundDisable)", maxStepAroundDisable < 0.08)
+        assertTrue("Re-enable toggle should crossfade without hard click (maxStep=$maxStepAroundEnable)", maxStepAroundEnable < 0.08)
+
+        val checkFrame = 25 * blockFrames + 10
+        val expectedDry = (0.30 * sin(2 * PI * 320.0 * checkFrame / sampleRate)).toFloat()
+        assertTrue(
+            "Settled bypass must reach pure passthrough",
+            abs(out[checkFrame * 2] - expectedDry) < 1e-5f,
+        )
+    }
+
+    @Test
+    fun flushAppliesSoftFadeInToPreventSeekClick() {
+        val processor = AuraNativeDspProcessor()
+        processor.updateConfig(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.CURRENT,
+                abMatchEnabled = false,
+            )
+        )
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val blockFrames = 1024
+        val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (f in 0 until blockFrames) {
+            val s = (0.45 * cos(2 * PI * 220.0 * f / sampleRate)).toFloat()
+            inBuf.putFloat(s)
+            inBuf.putFloat(s)
+        }
+        inBuf.flip()
+        processor.queueInput(inBuf)
+        val outBuf = processor.output
+        val firstL = outBuf.float
+        val firstR = outBuf.float
+        assertTrue("First sample after flush must start at 0 for de-click fade-in (got $firstL, $firstR)", abs(firstL) < 1e-6f && abs(firstR) < 1e-6f)
+    }
+
+    @Test
+    fun rapidLiveParameterSweepsStayFiniteAndClickFree() {
+        val processor = AuraNativeDspProcessor()
+        val base = AuraNativeDspProcessor.DspConfig(
+            enabled = true,
+            calMode = AuraCalMode.NEXT,
+            abMatchEnabled = true,
+            tabS8UltraCalEnabled = true,
+        )
+        processor.updateConfig(base)
+        processor.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+
+        val looks = com.example.data.AuraSoundLook.entries
+        val blockFrames = 512
+        var prevL = 0f
+        var prevR = 0f
+        var maxJump = 0.0
+        var n = 0
+
+        for (b in 0 until 24) {
+            val frac = (b % 8) / 7f
+            processor.updateConfig(
+                base.copy(
+                    bass = frac,
+                    room = 1f - frac,
+                    immersion = 0.25f + 0.70f * frac,
+                    dist = 0.35f + 0.60f * frac,
+                    look = looks[b % looks.size],
+                )
+            )
+            val inBuf = ByteBuffer.allocate(blockFrames * 2 * 4).order(ByteOrder.nativeOrder())
+            for (f in 0 until blockFrames) {
+                val t = n.toDouble() / sampleRate
+                val sL = (0.18 * sin(2 * PI * 240.0 * t) + 0.12 * sin(2 * PI * 1400.0 * t)).toFloat()
+                val sR = (0.18 * sin(2 * PI * 240.0 * t) - 0.12 * cos(2 * PI * 1400.0 * t)).toFloat()
+                inBuf.putFloat(sL)
+                inBuf.putFloat(sR)
+                n++
+            }
+            inBuf.flip()
+            processor.queueInput(inBuf)
+            val outBuf = processor.output
+            for (f in 0 until blockFrames) {
+                val l = outBuf.float
+                val r = outBuf.float
+                assertTrue("Non-finite or clipped sample during parameter sweep", l.isFinite() && r.isFinite() && abs(l) <= 1.0f && abs(r) <= 1.0f)
+                if (b >= 2) {
+                    val jump = maxOf(abs(l - prevL).toDouble(), abs(r - prevR).toDouble())
+                    if (jump > maxJump) maxJump = jump
+                }
+                prevL = l
+                prevR = r
+            }
+        }
+        assertTrue("Rapid live parameter sweeps should stay smooth without hard spikes (maxJump=$maxJump)", maxJump < 0.18)
+    }
 }
 
 

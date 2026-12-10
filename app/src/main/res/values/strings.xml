@@ -147,4 +147,10 @@
     <string name="cd_native_pause">Mettre la vidéo en pause</string>
     <string name="cd_native_rew10">Reculer de 10 secondes</string>
     <string name="cd_native_fwd10">Avancer de 10 secondes</string>
+    <string name="native_error_title">Lecture impossible</string>
+    <string name="native_error_file_access">Le fichier vidéo est introuvable ou son autorisation d’accès a expiré.</string>
+    <string name="native_error_codec">Format audio ou vidéo non pris en charge par l’appareil.</string>
+    <string name="native_error_generic">Une erreur de lecture est survenue (%1$s).</string>
+    <string name="native_error_retry">Réessayer</string>
+    <string name="native_error_exit">Quitter</string>
 </resources>

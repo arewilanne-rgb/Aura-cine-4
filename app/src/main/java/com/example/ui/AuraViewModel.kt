@@ -22,6 +22,8 @@ import com.example.data.DetectedStream
 import com.example.data.HomeTab
 import com.example.data.LocalVideoItem
 import com.example.data.SiteFavorite
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -537,21 +539,34 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val pendingAdsBlocked = java.util.concurrent.atomic.AtomicInteger(0)
     private val lastAdUiFlushMs = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var adFlushJob: Job? = null
+
+    private fun flushPendingAds() {
+        val delta = pendingAdsBlocked.getAndSet(0)
+        if (delta > 0) {
+            _uiState.update { state ->
+                state.copy(
+                    telemetry = state.telemetry.copy(
+                        blockedAdsCount = state.telemetry.blockedAdsCount + delta
+                    )
+                )
+            }
+        }
+    }
 
     fun onAdBlocked() {
         pendingAdsBlocked.incrementAndGet()
         val now = android.os.SystemClock.elapsedRealtime()
         val prev = lastAdUiFlushMs.get()
         if (now - prev >= 400L && lastAdUiFlushMs.compareAndSet(prev, now)) {
-            val delta = pendingAdsBlocked.getAndSet(0)
-            if (delta > 0) {
-                _uiState.update { state ->
-                    state.copy(
-                        telemetry = state.telemetry.copy(
-                            blockedAdsCount = state.telemetry.blockedAdsCount + delta
-                        )
-                    )
-                }
+            adFlushJob?.cancel()
+            flushPendingAds()
+        } else if (adFlushJob?.isActive != true) {
+            adFlushJob = viewModelScope.launch {
+                delay(420L)
+                lastAdUiFlushMs.set(android.os.SystemClock.elapsedRealtime())
+                flushPendingAds()
             }
         }
     }
@@ -658,12 +673,20 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Settings & Pro DSP ---
 
+    private var settingsSaveJob: Job? = null
+
+    private fun persistSettingsDebounced(updated: AuraSettings) {
+        settingsSaveJob?.cancel()
+        settingsSaveJob = viewModelScope.launch {
+            delay(250L)
+            repository.save(updated)
+        }
+    }
+
     fun updateSettings(transform: (AuraSettings) -> AuraSettings) {
         val updated = transform(_uiState.value.settings)
         _uiState.update { it.copy(settings = updated) }
-        viewModelScope.launch {
-            repository.save(updated)
-        }
+        persistSettingsDebounced(updated)
     }
 
     fun toggleMaster(enabled: Boolean) = updateSettings { it.copy(enabled = enabled) }
@@ -781,6 +804,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetDefaults() {
+        settingsSaveJob?.cancel()
         val defaults = AuraSettings()
         _uiState.update { it.copy(settings = defaults) }
         viewModelScope.launch {

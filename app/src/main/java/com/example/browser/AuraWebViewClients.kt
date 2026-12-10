@@ -18,10 +18,12 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
+import java.io.FilterInputStream
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object AuraScriptLoader {
     @Volatile
@@ -77,7 +79,11 @@ class AuraWebViewClient(
 
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
 
+    @Volatile
+    private var relayClientInitialized = false
+
     private val relayClient: OkHttpClient by lazy {
+        relayClientInitialized = true
         val dispatcher = okhttp3.Dispatcher().apply {
             maxRequests = 64
             maxRequestsPerHost = 16
@@ -90,6 +96,14 @@ class AuraWebViewClient(
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
+    }
+
+    fun shutdown() {
+        if (!relayClientInitialized) return
+        runCatching {
+            relayClient.dispatcher.cancelAll()
+            relayClient.connectionPool.evictAll()
+        }
     }
 
     private fun injectAuraScript(view: WebView?) {
@@ -261,14 +275,31 @@ class AuraWebViewClient(
             val reason = response.message.ifBlank {
                 if (response.code == 206) "Partial Content" else "OK"
             }
-            WebResourceResponse(
-                mimeType,
-                encoding,
-                response.code,
-                reason,
-                headers,
-                body.byteStream()
-            )
+            val closed = AtomicBoolean(false)
+            val managedStream = object : FilterInputStream(body.byteStream()) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        if (closed.compareAndSet(false, true)) {
+                            runCatching { response.close() }
+                        }
+                    }
+                }
+            }
+            try {
+                WebResourceResponse(
+                    mimeType,
+                    encoding,
+                    response.code,
+                    reason,
+                    headers,
+                    managedStream
+                )
+            } catch (e: Throwable) {
+                runCatching { managedStream.close() }
+                throw e
+            }
         }.getOrNull()
     }
 

@@ -1273,9 +1273,15 @@
   }
 
   var lastAdSkipAt = 0;
-  function sweepVideoAds() {
+  var lastPeriodicPopupSweepAt = 0;
+  function sweepVideoAds(anyPlaying) {
     if (settings.adBlock === false) return;
-    sweepPopupModals();
+    var nowPop = Date.now();
+    var popupCadenceMs = anyPlaying ? 4000 : 1500;
+    if (nowPop - lastPeriodicPopupSweepAt >= popupCadenceMs) {
+      lastPeriodicPopupSweepAt = nowPop;
+      sweepPopupModals();
+    }
     try {
       var skipSel = ".ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,button[class*='skip-ad' i],[class*='ad-skip' i] button,.videoAdUiSkipButton";
       var skipBtns = document.querySelectorAll(skipSel);
@@ -1419,7 +1425,7 @@
     readSettings();
     if (!isLocalOfflinePage) {
       applyAdBlockCss(settings.adBlock !== false);
-      sweepVideoAds();
+      sweepVideoAds(anyPlaying);
     }
     if (vids.length > 0 && (anyPlaying || settings.test)) warmAudioEngine();
     for (var v = 0; v < vids.length; v++) {
