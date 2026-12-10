@@ -27,12 +27,14 @@ import kotlin.math.tanh
  *
  * Optimised low-CPU zero-allocation render path supporting:
  * - 4 live modes: v66 Pur (0), Actuel (1), Sur-Mesure (2), Aura Next (3)
+ * - 3-stream STFT Wiener spectral separation (N=512/1024 dual-channel FFT + 8-band Bark vocal unmasking) for Next/Custom
  * - Phase-coherent 100%-series Mid vocal chain (chest 175 Hz, warmth 330 Hz, v66+ 1.8 kHz clarity, 2.35 kHz presence, breath air)
  * - Side-only Tab S8 Ultra 1450/2850 Hz resonance cleaning so centered dialogue stays clean and projected
- * - True 2nd-order 105 Hz low-pass sub channel (prevents vocal fundamentals from intermodulating with bass)
+ * - True 2nd-order 105 Hz low-pass sub channel + 90-degree Quadrature Bass Harmonic Synthesis (46/74 Hz -> 126 Hz)
+ * - 4x4 Hadamard Micro-FDN room diffusion + Personalized Geometric XTC (speakers) + 3-Profile Binaural HRTF (headphones)
  * - Anti-riser impact discriminator (`riserRamp` / `riserVeto`) & predictive multi-band Gain Sharing
- * - Control-rate (/64) BS.1770-4 K-weighted A/B loudness alignment with deadband & gentle slew rate (zero pumping)
- * - 1 Hz objective telemetry (AB gain, scene, True-Peak, Crest Factor in/out, Correlation, Stereo Width)
+ * - Control-rate (/64) BS.1770-4 K-weighted time-aligned A/B loudness matching with deadband & gentle slew rate (zero pumping)
+ * - 1 Hz objective telemetry (AB gain, scene, True-Peak, Crest Factor in/out, Correlation, Stereo Width, XTC delay)
  */
 @OptIn(UnstableApi::class)
 class AuraNativeDspProcessor(
@@ -63,6 +65,8 @@ class AuraNativeDspProcessor(
         val isExternalOutput: Boolean = false,
         val isLandscape: Boolean = true,
         val volumeDb: Float = -6f,
+        val dist: Float = 0.55f,
+        val hrtfProfile: Int = -1,
     ) {
         companion object {
             fun from(
@@ -94,6 +98,12 @@ class AuraNativeDspProcessor(
                 isExternalOutput = isExternalOutput,
                 isLandscape = isLandscape,
                 volumeDb = volumeDb,
+                dist = settings.dist,
+                hrtfProfile = when {
+                    settings.space == AuraSpaceMode.AURA -> 2
+                    settings.cinema -> 1
+                    else -> 0
+                },
             )
         }
     }
@@ -270,6 +280,10 @@ class AuraNativeDspProcessor(
     var lastStereoWidth: Float = 0f
         private set
 
+    @Volatile
+    var lastXtcUs: Float = 137f
+        private set
+
     private var sampleRateHz: Double = 48000.0
     private var channelCount: Int = 2
     private var encoding: Int = C.ENCODING_PCM_16BIT
@@ -289,14 +303,22 @@ class AuraNativeDspProcessor(
     private val sideS8uGlareCut = MonoBiquad()
     private val sideMudBand = MonoBiquad()
 
-    // Clean 2nd-order 105 Hz low-pass for sub-bass (zero voice fundamentals enter the sub channel)
+    // Clean 2nd-order 105 Hz low-pass + Quadrature Harmonic Synthesis (46/74 Hz -> 126 Hz)
     private val subLowPass = StereoBiquad()
+    private val quadBp1 = MonoBiquad()
+    private val quadBp2 = MonoBiquad()
+    private val quadHarmBp = MonoBiquad()
+    private var apB1 = 0.0; private var apB1X = 0.0; private var apB1Y = 0.0
+    private var apB2 = 0.0; private var apB2X = 0.0; private var apB2Y = 0.0
 
     // Dedicated Tab S8 Ultra 4-Speaker contour (punch + warmth + air, without scooping centered vocals)
     private val s8uHpf = StereoBiquad()
     private val s8uLowPunch = StereoBiquad()
     private val s8uWarmMid = StereoBiquad()
     private val s8uAirLift = StereoBiquad()
+
+    // Binaural Concha HRTF (2.75 kHz pinna elevation/front cue on headphones)
+    private val hrtfConcha = StereoBiquad()
 
     // BS.1770-4 K-Weighting filters (ref & processed)
     private val kwShelfRef = StereoBiquad()
@@ -307,7 +329,45 @@ class AuraNativeDspProcessor(
     private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
     private var dcPrevInR = 0.0; private var dcPrevOutR = 0.0
 
-    // Short decorrelated stereo ambience delay line (zero-alloc fixed ring buffer)
+    // 3-Stream Orthogonal STFT Wiener + 8-band Bark Vocal Unmasking (zero-alloc)
+    private var vfN = 512
+    private var vfH = 256
+    private var vfNM = 511
+    private var inW = 0
+    private var hopCnt = 0
+    private var inRingL = FloatArray(512)
+    private var inRingR = FloatArray(512)
+    private var accL = DoubleArray(512)
+    private var accR = DoubleArray(512)
+    private var fftRe = DoubleArray(512)
+    private var fftIm = DoubleArray(512)
+    private var fftWin = DoubleArray(512)
+    private var fftBr = IntArray(512)
+    private var fftCos = DoubleArray(256)
+    private var fftSin = DoubleArray(256)
+    private var stftPll = DoubleArray(256)
+    private var stftPrr = DoubleArray(256)
+    private var stftPlrRe = DoubleArray(256)
+    private var stftPlrIm = DoubleArray(256)
+    private var stftPmc = DoubleArray(256)
+    private var stftFlC = DoubleArray(256) { 1.0 }
+    private var stftSpC = DoubleArray(256)
+    private var stftSpCs = DoubleArray(256)
+    private var stftWVoc = DoubleArray(256)
+    private var stftBarkIdx = IntArray(256) { -1 }
+    private var eBarkC = DoubleArray(8)
+    private var eBarkBg = DoubleArray(8)
+    private var barkDuck = DoubleArray(8)
+    private var stftACoh = 0.85
+    private var stftAFlM = 0.74
+    private var stftFlRise = 1.003
+    private var stftASpRel = 0.036
+    private var stftABarkUp = 0.18
+    private var stftABarkDn = 0.024
+    private var stftVocGate = 0.0
+    private var stftCenterPurity = 1.0
+
+    // Short decorrelated stereo ambience delay line + 4x4 Hadamard Micro-FDN (zero-alloc)
     private var reflBufL = FloatArray(1024)
     private var reflBufR = FloatArray(1024)
     private var reflWriteIdx = 0
@@ -315,7 +375,32 @@ class AuraNativeDspProcessor(
     private var tap2 = 341
     private var tap3 = 547
 
-    // Slow speech/purity envelopes (280 ms -> rock-steady across syllables) + Anti-Riser impact discriminator
+    private var fdnMask = 2047
+    private var fdnW = 0
+    private var fdnBuf0 = FloatArray(2048)
+    private var fdnBuf1 = FloatArray(2048)
+    private var fdnBuf2 = FloatArray(2048)
+    private var fdnBuf3 = FloatArray(2048)
+    private var fdnD0 = 547; private var fdnD1 = 739; private var fdnD2 = 953; private var fdnD3 = 1187
+    private var fdnLp0 = 0.0; private var fdnLp1 = 0.0; private var fdnLp2 = 0.0; private var fdnLp3 = 0.0
+    private var fdnLpA = 0.36
+
+    // Personalized Geometric XTC (Speaker Side crosstalk cancellation)
+    private var xtcMask = 63
+    private var xtcBuf = FloatArray(64)
+    private var xtcW = 0
+    private var xtcLp = 0.0
+
+    // Binaural 3-Profile Headphone HRTF Crossfeed (720 Hz head shadow + 1850 Hz ILD)
+    private var xfMask = 63
+    private var xfBufL = FloatArray(64)
+    private var xfBufR = FloatArray(64)
+    private var xfW = 0
+    private var xfLpL = 0.0; private var xfLpR = 0.0; private var xfLpA = 0.09
+    private var xfMidLpL = 0.0; private var xfMidLpR = 0.0; private var xfMidLpA = 0.21
+    private var xfTap0 = 12; private var xfTap1 = 15; private var xfTap2 = 10
+
+    // Slow speech/purity envelopes (220 ms -> rock-steady across syllables) + Anti-Riser impact discriminator
     private var fastEnv = 0.0
     private var medEnv = 0.0
     private var slowEnv = 0.0
@@ -388,6 +473,84 @@ class AuraNativeDspProcessor(
         val fs = sampleRateHz
         telemetryIntervalFrames = fs.toInt().coerceAtLeast(8000) // ~1 Hz
 
+        // STFT 512 @ <=50kHz, 1024 @ <=100kHz, 2048 @ >100kHz
+        val n = when {
+            fs > 100000.0 -> 2048
+            fs > 50000.0 -> 1024
+            else -> 512
+        }
+        val h = n shr 1
+        vfN = n
+        vfH = h
+        vfNM = n - 1
+        if (inRingL.size != n) {
+            inRingL = FloatArray(n)
+            inRingR = FloatArray(n)
+            accL = DoubleArray(n)
+            accR = DoubleArray(n)
+            fftRe = DoubleArray(n)
+            fftIm = DoubleArray(n)
+            fftWin = DoubleArray(n)
+            fftBr = IntArray(n)
+        }
+        if (fftCos.size != h) {
+            fftCos = DoubleArray(h)
+            fftSin = DoubleArray(h)
+            stftPll = DoubleArray(h)
+            stftPrr = DoubleArray(h)
+            stftPlrRe = DoubleArray(h)
+            stftPlrIm = DoubleArray(h)
+            stftPmc = DoubleArray(h)
+            stftFlC = DoubleArray(h) { 1.0 }
+            stftSpC = DoubleArray(h)
+            stftSpCs = DoubleArray(h)
+            stftWVoc = DoubleArray(h)
+            stftBarkIdx = IntArray(h) { -1 }
+        }
+        var bits = 0
+        while ((1 shl bits) < n) bits++
+        for (j in 0 until n) {
+            fftWin[j] = sqrt(0.5 * (1.0 - cos(2.0 * PI * j / n)))
+            var x = j
+            var y = 0
+            for (b in 0 until bits) {
+                y = (y shl 1) or (x and 1)
+                x = x shr 1
+            }
+            fftBr[j] = y
+        }
+        val binHz = fs / n
+        val hopS = h / fs
+        val bEdges = doubleArrayOf(180.0, 310.0, 500.0, 800.0, 1250.0, 1900.0, 2800.0, 4000.0, 5500.0)
+        for (k in 0 until h) {
+            fftCos[k] = cos(2.0 * PI * k / n)
+            fftSin[k] = sin(2.0 * PI * k / n)
+            val f = k * binHz
+            stftWVoc[k] = when {
+                k == 0 -> 0.0
+                f < 135.0 -> 0.0
+                f < 235.0 -> (f - 135.0) / 100.0
+                f <= 2750.0 -> 1.0
+                f <= 3400.0 -> 1.0 - 0.50 * (f - 2750.0) / 650.0
+                f <= 5000.0 -> 0.50 * (5000.0 - f) / 1600.0
+                else -> 0.0
+            }
+            var bFound = -1
+            for (b in 0 until 8) {
+                if (f >= bEdges[b] && f < bEdges[b + 1]) {
+                    bFound = b
+                    break
+                }
+            }
+            stftBarkIdx[k] = bFound
+        }
+        stftACoh = exp(-hopS / 0.032)
+        stftAFlM = exp(-hopS / 0.018)
+        stftFlRise = 10.0.pow(2.5 * hopS / 10.0)
+        stftASpRel = 1.0 - exp(-hopS / 0.145)
+        stftABarkUp = 1.0 - exp(-hopS / 0.026)
+        stftABarkDn = 1.0 - exp(-hopS / 0.220)
+
         val neededLen = max(1024, (fs * 0.025).toInt().nextPowerOfTwo())
         if (reflBufL.size != neededLen) {
             reflBufL = FloatArray(neededLen)
@@ -397,8 +560,47 @@ class AuraNativeDspProcessor(
         tap2 = ((fs * 0.0071).toInt()).coerceIn(32, reflBufL.size - 8)
         tap3 = ((fs * 0.0114).toInt()).coerceIn(64, reflBufL.size - 8)
 
-        // Clean 2nd-order 105 Hz low-pass for sub-bass (zero voice overlap)
+        // 4x4 Hadamard Micro-FDN buffers scaled by sample rate
+        val fdnLen = if (fs > 96000.0) 8192 else if (fs > 50000.0) 4096 else 2048
+        if (fdnBuf0.size != fdnLen) {
+            fdnBuf0 = FloatArray(fdnLen)
+            fdnBuf1 = FloatArray(fdnLen)
+            fdnBuf2 = FloatArray(fdnLen)
+            fdnBuf3 = FloatArray(fdnLen)
+        }
+        fdnMask = fdnLen - 1
+        val fScale = fs / 48000.0
+        fdnD0 = (547.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
+        fdnD1 = (739.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
+        fdnD2 = (953.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
+        fdnD3 = (1187.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
+        fdnLpA = 1.0 - exp(-2.0 * PI * 3400.0 / fs)
+
+        // XTC & Headphone HRTF delay lines
+        val xtcLen = if (fs > 96000.0) 128 else 64
+        if (xtcBuf.size != xtcLen) {
+            xtcBuf = FloatArray(xtcLen)
+            xfBufL = FloatArray(xtcLen)
+            xfBufR = FloatArray(xtcLen)
+        }
+        xtcMask = xtcLen - 1
+        xfMask = xtcLen - 1
+        xfLpA = 1.0 - exp(-2.0 * PI * 720.0 / fs)
+        xfMidLpA = 1.0 - exp(-2.0 * PI * 1850.0 / fs)
+        xfTap0 = (0.00024 * fs).toInt().coerceIn(1, xtcLen - 4)
+        xfTap1 = (0.00031 * fs).toInt().coerceIn(1, xtcLen - 4)
+        xfTap2 = (0.000205 * fs).toInt().coerceIn(1, xtcLen - 4)
+        hrtfConcha.setPeaking(fs, 2750.0, 1.35, 2.2)
+
+        // Clean 2nd-order 105 Hz low-pass + Quadrature Bass Harmonics (46/74 Hz -> 126 Hz)
         subLowPass.setLowPass(fs, 105.0, 0.7071)
+        quadBp1.setBandPass(fs, 46.0, 1.55)
+        quadBp2.setBandPass(fs, 74.0, 1.75)
+        quadHarmBp.setBandPass(fs, 126.0, 0.72)
+        val tan1 = kotlin.math.tan(PI * min(46.0, fs * 0.44) / fs)
+        apB1 = (tan1 - 1.0) / (tan1 + 1.0)
+        val tan2 = kotlin.math.tan(PI * min(74.0, fs * 0.44) / fs)
+        apB2 = (tan2 - 1.0) / (tan2 + 1.0)
 
         // BS.1770-4 K-Weighting filters
         kwShelfRef.setHighShelf(fs, 1681.97, 0.7071, 4.0)
@@ -415,7 +617,7 @@ class AuraNativeDspProcessor(
         sideS8uBoxCut.setPeaking(fs, 1450.0, 1.25, -1.6)
         sideS8uGlareCut.setPeaking(fs, 2850.0, 1.40, -1.4)
 
-        midSpeechBand.setBandPass(fs, 520.0, 0.55)
+        midSpeechBand.setBandPass(fs, 780.0, 0.90)
         sideMudBand.setBandPass(fs, 240.0, 0.85)
 
         resetDspState()
@@ -437,14 +639,31 @@ class AuraNativeDspProcessor(
         s8uLowPunch.resetState()
         s8uWarmMid.resetState()
         s8uAirLift.resetState()
+        hrtfConcha.resetState()
         subLowPass.resetState()
+        quadBp1.resetState()
+        quadBp2.resetState()
+        quadHarmBp.resetState()
+        apB1X = 0.0; apB1Y = 0.0
+        apB2X = 0.0; apB2Y = 0.0
         kwShelfRef.resetState()
         kwHpfRef.resetState()
         kwShelfProc.resetState()
         kwHpfProc.resetState()
-        reflBufL.fill(0f)
-        reflBufR.fill(0f)
-        reflWriteIdx = 0
+        inRingL.fill(0f); inRingR.fill(0f)
+        accL.fill(0.0); accR.fill(0.0)
+        fftRe.fill(0.0); fftIm.fill(0.0)
+        stftPll.fill(0.0); stftPrr.fill(0.0); stftPlrRe.fill(0.0); stftPlrIm.fill(0.0)
+        stftPmc.fill(0.0); stftFlC.fill(1.0); stftSpC.fill(0.0); stftSpCs.fill(0.0)
+        eBarkC.fill(0.0); eBarkBg.fill(0.0); barkDuck.fill(0.0)
+        inW = 0; hopCnt = 0
+        stftVocGate = 0.0; stftCenterPurity = 1.0
+        reflBufL.fill(0f); reflBufR.fill(0f); reflWriteIdx = 0
+        fdnBuf0.fill(0f); fdnBuf1.fill(0f); fdnBuf2.fill(0f); fdnBuf3.fill(0f)
+        fdnW = 0; fdnLp0 = 0.0; fdnLp1 = 0.0; fdnLp2 = 0.0; fdnLp3 = 0.0
+        xtcBuf.fill(0f); xtcW = 0; xtcLp = 0.0
+        xfBufL.fill(0f); xfBufR.fill(0f); xfW = 0
+        xfLpL = 0.0; xfLpR = 0.0; xfMidLpL = 0.0; xfMidLpR = 0.0
         dcPrevInL = 0.0; dcPrevOutL = 0.0
         dcPrevInR = 0.0; dcPrevOutR = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
@@ -593,6 +812,59 @@ class AuraNativeDspProcessor(
         val midGain = if (isNextOrCustom) 1.06 else 1.00
         val headroom = 0.85
 
+        // Geometric XTC & 3-Profile Headphone HRTF parameters (Zero allocation)
+        val dCl = cfg.dist.toDouble().coerceIn(0.30, 1.10)
+        val spkHalf = if (isNextOrCustom && cfg.tabS8UltraCalEnabled && cfg.isLandscape) 0.159 else 0.155
+        val rNear = kotlin.math.hypot(max(0.02, spkHalf - 0.0875), dCl)
+        val rFar = kotlin.math.hypot(spkHalf + 0.0875, dCl)
+        val xtcTauS = ((rFar - rNear) / 343.0).coerceIn(0.00007, 0.00042)
+        val xtcTapF = (xtcTauS * sampleRateHz).coerceIn(1.0, (xtcBuf.size - 4).toDouble())
+        val xtcFc = (if (applyS8uCal && cfg.isLandscape) 2450.0 else 2350.0) +
+            950.0 * ((0.85 - dCl) / 0.50).coerceIn(0.0, 1.0)
+        val xtcLpA = 1.0 - exp(-2.0 * PI * xtcFc / sampleRateHz)
+        val xtcActive = isNextOrCustom && !cfg.isExternalOutput && cfg.space != AuraSpaceMode.STEREO
+        val xtcMix = if (xtcActive) {
+            val portraitGuard = if (cfg.isLandscape) 1.0 else 0.35
+            (0.24 + 0.22 * cfg.immersion.toDouble()) * portraitGuard *
+                (if (cfg.space == AuraSpaceMode.AURA) 1.15 else 0.88)
+        } else {
+            0.0
+        }
+
+        val hrtfIdx = if (cfg.hrtfProfile in 0..2) {
+            cfg.hrtfProfile
+        } else when {
+            cfg.space == AuraSpaceMode.AURA -> 2
+            cfg.cinema -> 1
+            else -> 0
+        }
+        val hrtfActive = isNextOrCustom && cfg.isExternalOutput && cfg.space != AuraSpaceMode.STEREO
+        val hrtfTap = when (hrtfIdx) {
+            1 -> xfTap1
+            2 -> xfTap2
+            else -> xfTap0
+        }
+        val hrtfIldMid = when (hrtfIdx) {
+            1 -> 0.32
+            2 -> 0.38
+            else -> 0.24
+        }
+        val hrtfConchaMix = if (hrtfActive) {
+            (if (hrtfIdx == 2) 0.16 else 0.11) * (0.45 + 0.55 * cfg.immersion.toDouble())
+        } else {
+            0.0
+        }
+        val hrtfXfGain = if (hrtfActive) {
+            val profMul = when (hrtfIdx) {
+                1 -> 1.22
+                2 -> 1.34
+                else -> 1.05
+            }
+            0.13 * profMul * (0.45 + 0.55 * cfg.immersion.toDouble())
+        } else {
+            0.0
+        }
+
         val mask = reflBufL.size - 1
         val fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         val fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -619,29 +891,56 @@ class AuraNativeDspProcessor(
         } else {
             0.0
         }
+        val effAmb = if (isNextOrCustom) cfg.calAmbClarity.toDouble().coerceIn(0.50, 1.80) else 1.0
 
         for (i in 0 until frameCount) {
-            val inL: Double
-            val inR: Double
+            val rawL: Double
+            val rawR: Double
             if (isFloat) {
-                inL = inputBuffer.float.toDouble()
-                inR = if (isStereo) inputBuffer.float.toDouble() else inL
+                rawL = inputBuffer.float.toDouble()
+                rawR = if (isStereo) inputBuffer.float.toDouble() else rawL
             } else {
-                inL = inputBuffer.short.toDouble() / 32768.0
-                inR = if (isStereo) inputBuffer.short.toDouble() / 32768.0 else inL
+                rawL = inputBuffer.short.toDouble() / 32768.0
+                rawR = if (isStereo) inputBuffer.short.toDouble() / 32768.0 else rawL
             }
 
             // Track original dry input crest factor
-            val inAbs = max(abs(inL), abs(inR))
-            val inPwr = 0.5 * (inL * inL + inR * inR)
-            inPkFast += (if (inAbs > inPkFast) shareAtk else slowAlpha) * (inAbs - inPkFast)
-            inPwrSlow += slowAlpha * (inPwr - inPwrSlow)
+            val dryInAbs = max(abs(rawL), abs(rawR))
+            val dryInPwr = 0.5 * (rawL * rawL + rawR * rawR)
+            inPkFast += (if (dryInAbs > inPkFast) shareAtk else slowAlpha) * (dryInAbs - inPkFast)
+            inPwrSlow += slowAlpha * (dryInPwr - inPwrSlow)
 
-            // 1. Mid / Side decomposition
-            val mid = (inL + inR) * 0.5
-            val side = (inL - inR) * 0.5
+            // 1. In Next/Custom: 3-stream STFT Wiener spectral separation (aligned with N-sample ring);
+            //    In V66/Current: zero-latency reference path so ref modes stay completely untouched.
+            val sigL: Double
+            val sigR: Double
+            val refAlignedL: Double
+            val refAlignedR: Double
+            if (isNextOrCustom) {
+                refAlignedL = inRingL[inW].toDouble()
+                refAlignedR = inRingR[inW].toDouble()
+                inRingL[inW] = rawL.toFloat()
+                inRingR[inW] = rawR.toFloat()
+                inW = (inW + 1) and vfNM
+                sigL = accL[hopCnt]
+                sigR = accR[hopCnt]
+                hopCnt++
+                if (hopCnt >= vfH) {
+                    hopCnt = 0
+                    processStftHop(effPlaneSep, effAmb, cfg.voice.toDouble())
+                }
+            } else {
+                sigL = rawL
+                sigR = rawR
+                refAlignedL = rawL
+                refAlignedR = rawR
+            }
 
-            // 2. Dynamic scene, slow center-voice purity & Anti-Riser impact discriminator
+            // 2. Mid / Side decomposition
+            val mid = (sigL + sigR) * 0.5
+            val side = (sigL - sigR) * 0.5
+
+            // 3. Dynamic scene, slow center-voice purity & Anti-Riser impact discriminator
             val absMid = abs(mid)
             val absSide = abs(side)
             val monoAbs = absMid + 0.35 * absSide
@@ -654,14 +953,14 @@ class AuraNativeDspProcessor(
             if (fastOverMed > 1.48) {
                 riserRamp *= 0.35
             } else {
-                val rampTarget = if (midOverSlow > 1.12 && fastOverMed < 1.32) {
+                val rampTarget = if (slowEnv > 0.018 && midOverSlow > 1.12 && fastOverMed < 1.32) {
                     ((midOverSlow - 1.12) / 0.32).coerceIn(0.0, 1.0)
                 } else {
                     0.0
                 }
                 riserRamp += medAtk * (rampTarget - riserRamp)
             }
-            val riserVeto = if (isNextOrCustom) (1.0 - 0.88 * riserRamp).coerceIn(0.12, 1.0) else 1.0
+            val riserVeto = if (isNextOrCustom) (1.0 - 0.88 * smoothStep(0.18, 0.56, riserRamp)).coerceIn(0.12, 1.0) else 1.0
 
             val instCenterPurity = if (absMid + absSide > 1e-5) {
                 (absMid / (absMid + 1.15 * absSide)).coerceIn(0.0, 1.0)
@@ -686,7 +985,7 @@ class AuraNativeDspProcessor(
             }
             impactBoost += (if (impactTarget > impactBoost) impactRelease else slowAlpha) * (impactTarget - impactBoost)
 
-            // 3. Center Plane (100% series, zero comb filtering, steady chest/warmth/v66-1.8kHz/presence/air)
+            // 4. Center Plane (100% series, zero comb filtering, steady chest/warmth/v66-1.8kHz/presence/air)
             var midOut = midVoiceChest.process(mid)
             midOut = midVoiceWarmth.process(midOut)
             midOut = midV66Clarity.process(midOut)
@@ -694,7 +993,7 @@ class AuraNativeDspProcessor(
             midOut = midBreathAir.process(midOut)
             midOut *= midGain
 
-            // 4. Side & Vertical Dome Plane (S8U 1450/2850 Hz cuts isolated to Side + Dialogue Priority)
+            // 5. Side & Vertical Dome Plane (S8U cuts isolated to Side + 4x4 Hadamard Micro-FDN + Geometric XTC)
             val sideLowMid = sideMudBand.process(side)
             var sideOut = sideClarity.process(side)
             sideOut = sideDomeAir.process(sideOut)
@@ -713,29 +1012,132 @@ class AuraNativeDspProcessor(
             reflBufL[reflWriteIdx] = reflInL
             reflBufR[reflWriteIdx] = reflInR
 
-            val rL = (
-                reflBufL[(reflWriteIdx - tap1) and mask] * 0.52 +
-                    reflBufR[(reflWriteIdx - tap2) and mask] * 0.31 -
-                    reflBufL[(reflWriteIdx - tap3) and mask] * 0.17
-                ) * roomMix * dlgPriorityMul
-            val rR = (
-                reflBufR[(reflWriteIdx - tap1) and mask] * 0.52 -
-                    reflBufL[(reflWriteIdx - tap2) and mask] * 0.31 +
-                    reflBufR[(reflWriteIdx - tap3) and mask] * 0.17
-                ) * roomMix * dlgPriorityMul
+            val earlyRefL = reflBufL[(reflWriteIdx - tap1) and mask] * 0.52 +
+                reflBufR[(reflWriteIdx - tap2) and mask] * 0.31 -
+                reflBufL[(reflWriteIdx - tap3) and mask] * 0.17
+            val earlyRefR = reflBufR[(reflWriteIdx - tap1) and mask] * 0.52 -
+                reflBufL[(reflWriteIdx - tap2) and mask] * 0.31 +
+                reflBufR[(reflWriteIdx - tap3) and mask] * 0.17
             reflWriteIdx = (reflWriteIdx + 1) and mask
 
-            // 5. Sub-bass strictly < 105 Hz (2nd-order linear LPF: zero voice leakage or tanh intermodulation)
-            val subBodyL = subLowPass.processL(inL) * subBoost * impactBoost
-            val subBodyR = subLowPass.processR(inR) * subBoost * impactBoost
+            // 4x4 Hadamard orthogonal Micro-FDN in Next/Custom when room is active (zero metallic comb ring)
+            val rL: Double
+            val rR: Double
+            if (isNextOrCustom && roomMix > 1e-4) {
+                val d0 = fdnBuf0[(fdnW - fdnD0) and fdnMask].toDouble()
+                val d1 = fdnBuf1[(fdnW - fdnD1) and fdnMask].toDouble()
+                val d2 = fdnBuf2[(fdnW - fdnD2) and fdnMask].toDouble()
+                val d3 = fdnBuf3[(fdnW - fdnD3) and fdnMask].toDouble()
+                fdnLp0 += fdnLpA * (d0 - fdnLp0)
+                fdnLp1 += fdnLpA * (d1 - fdnLp1)
+                fdnLp2 += fdnLpA * (d2 - fdnLp2)
+                fdnLp3 += fdnLpA * (d3 - fdnLp3)
+                val s01 = fdnLp0 + fdnLp1
+                val d01 = fdnLp0 - fdnLp1
+                val s23 = fdnLp2 + fdnLp3
+                val d23 = fdnLp2 - fdnLp3
+                val fb = 0.145 * dlgPriorityMul
+                fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
+                fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
+                fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
+                fdnBuf3[fdnW] = (-sideOut + (d01 - d23) * fb).toFloat()
+                val fdnOutL = 0.30 * (fdnLp0 + fdnLp2)
+                val fdnOutR = 0.30 * (fdnLp1 + fdnLp3)
+                rL = (0.68 * earlyRefL + 0.32 * fdnOutL) * roomMix * dlgPriorityMul
+                rR = (0.68 * earlyRefR + 0.32 * fdnOutR) * roomMix * dlgPriorityMul
+            } else {
+                if (isNextOrCustom) {
+                    fdnBuf0[fdnW] = 0f; fdnBuf1[fdnW] = 0f; fdnBuf2[fdnW] = 0f; fdnBuf3[fdnW] = 0f
+                }
+                rL = earlyRefL * roomMix * dlgPriorityMul
+                rR = earlyRefR * roomMix * dlgPriorityMul
+            }
+            fdnW = (fdnW + 1) and fdnMask
 
-            // 6. Recombine planes with Predictive Gain Sharing & clean headroom
+            // Geometric Stereo-Dipole XTC strictly on Side (keeps centered voice 100% pure)
+            val xtcAdd = if (xtcMix > 1e-4) {
+                val tapI = xtcTapF.toInt()
+                val tapFr = xtcTapF - tapI
+                val dXtc = xtcBuf[(xtcW - tapI) and xtcMask] * (1.0 - tapFr) +
+                    xtcBuf[(xtcW - tapI - 1) and xtcMask] * tapFr
+                xtcLp += xtcLpA * (dXtc - xtcLp)
+                val rawFb = xtcMix * (1.0 - 0.72 * vocGateSmooth) * xtcLp
+                val satFb = 0.38 * tanh(rawFb / 0.38)
+                xtcBuf[xtcW] = (sideOut + satFb).toFloat()
+                satFb
+            } else {
+                xtcBuf[xtcW] = 0f
+                xtcLp *= 0.98
+                0.0
+            }
+            xtcW = (xtcW + 1) and xtcMask
+
+            // 6. Sub-bass strictly < 105 Hz + Quadrature Bass Harmonics (46/74 Hz -> 126 Hz)
+            val subCleanL = subLowPass.processL(sigL)
+            val subCleanR = subLowPass.processR(sigR)
+            val subBodyL = subCleanL * subBoost * impactBoost
+            val subBodyR = subCleanR * subBoost * impactBoost
+            val quadHarm = if (isNextOrCustom && subBoost > 1e-4) {
+                val lowM = 0.5 * (subCleanL + subCleanR)
+                val b1x = quadBp1.process(lowM)
+                val b1y = apB1 * b1x + apB1X - apB1 * apB1Y
+                apB1X = b1x; apB1Y = b1y
+                val r1sq = b1x * b1x + b1y * b1y
+                val r1 = sqrt(r1sq + 1e-12)
+                val g1n = r1 / (r1 + 0.0018)
+                val h1_2 = g1n * (b1x * b1x - b1y * b1y) / r1
+                val h1_3 = g1n * b1x * (b1x * b1x - 3.0 * b1y * b1y) / (r1sq + 1e-12)
+
+                val b2x = quadBp2.process(lowM)
+                val b2y = apB2 * b2x + apB2X - apB2 * apB2Y
+                apB2X = b2x; apB2Y = b2y
+                val r2sq = b2x * b2x + b2y * b2y
+                val r2 = sqrt(r2sq + 1e-12)
+                val g2n = r2 / (r2 + 0.0018)
+                val h2_2 = g2n * (b2x * b2x - b2y * b2y) / r2
+                val h2_3 = g2n * b2x * (b2x * b2x - 3.0 * b2y * b2y) / (r2sq + 1e-12)
+
+                // Invert 74 Hz band harmonic polarity so 46 Hz & 74 Hz sum constructively across 55–68 Hz
+                val rawHarm = quadHarmBp.process(0.86 * h1_2 + 0.30 * h1_3 - 0.68 * h2_2 - 0.16 * h2_3)
+                val subScale = (subBoost / 0.24).coerceIn(0.35, 1.45)
+                val devScale = if (!cfg.isExternalOutput) 0.52 else 0.14
+                rawHarm * subScale * devScale * riserVeto * (1.0 - 0.85 * vocGateSmooth) * (0.65 + 0.35 * impactBoost)
+            } else {
+                0.0
+            }
+
+            // Binaural 3-Profile Headphone HRTF Crossfeed + Concha
+            var hrtfAddL = 0.0
+            var hrtfAddR = 0.0
+            if (hrtfXfGain > 1e-4) {
+                xfBufL[xfW] = (midOut + sideOut).toFloat()
+                xfBufR[xfW] = (midOut - sideOut).toFloat()
+                val xfdL = xfBufL[(xfW - hrtfTap) and xfMask].toDouble()
+                val xfdR = xfBufR[(xfW - hrtfTap) and xfMask].toDouble()
+                xfLpL += xfLpA * (xfdL - xfLpL)
+                xfLpR += xfLpA * (xfdR - xfLpR)
+                xfMidLpL += xfMidLpA * (xfdL - xfMidLpL)
+                xfMidLpR += xfMidLpA * (xfdR - xfMidLpR)
+                val cL = hrtfConcha.processL(xfdL)
+                val cR = hrtfConcha.processR(xfdR)
+                hrtfAddL = hrtfXfGain * ((xfLpR - xfLpL) + hrtfIldMid * (xfMidLpR - xfMidLpL)) +
+                    hrtfConchaMix * (cL - 0.35 * cR)
+                hrtfAddR = hrtfXfGain * ((xfLpL - xfLpR) + hrtfIldMid * (xfMidLpL - xfMidLpR)) +
+                    hrtfConchaMix * (cR - 0.35 * cL)
+            } else {
+                xfBufL[xfW] = 0f; xfBufR[xfW] = 0f
+                xfLpL *= 0.98; xfLpR *= 0.98
+                xfMidLpL *= 0.98; xfMidLpR *= 0.98
+            }
+            xfW = (xfW + 1) and xfMask
+
+            // 7. Recombine planes with Predictive Gain Sharing & clean headroom
             val baseSide = sideOut
             val extraSide = sideOut * (widthGain - 1.0).coerceAtLeast(0.0) * dlgPriorityMul
             val dirL = (midOut + baseSide) * headroom
             val dirR = (midOut - baseSide) * headroom
-            val addL = (extraSide + rL + subBodyL) * headroom
-            val addR = (-extraSide + rR + subBodyR) * headroom
+            val addL = (extraSide + xtcAdd + rL + subBodyL + quadHarm + hrtfAddL) * headroom
+            val addR = (-extraSide - xtcAdd + rR + subBodyR + quadHarm + hrtfAddR) * headroom
             if (isNextOrCustom) {
                 val shareTgt = computeGainShare(dirL, dirR, addL, addR, 0.88 / abGainLin.coerceAtLeast(0.5))
                 gainShareSmooth += (if (shareTgt < gainShareSmooth) shareAtk else shareRel) * (shareTgt - gainShareSmooth)
@@ -745,11 +1147,11 @@ class AuraNativeDspProcessor(
             var outL = dirL + gainShareSmooth * addL
             var outR = dirR + gainShareSmooth * addR
 
-            // Reference B path estimate (for real-time BS.1770 A/B loudness alignment)
-            val refL = inL * 1.06
-            val refR = inR * 1.06
+            // Time-aligned Reference B path estimate (for real-time BS.1770 A/B loudness alignment)
+            val refL = refAlignedL * 1.06
+            val refR = refAlignedR * 1.06
 
-            // 7. Dedicated Tab S8 Ultra 4-Speaker Acoustic Calibration (ONLY Next/Custom on speakers)
+            // 8. Dedicated Tab S8 Ultra 4-Speaker Acoustic Calibration (ONLY Next/Custom on speakers)
             if (applyS8uCal) {
                 outL = s8uHpf.processL(outL)
                 outR = s8uHpf.processR(outR)
@@ -761,7 +1163,7 @@ class AuraNativeDspProcessor(
                 outR = s8uAirLift.processR(outR)
             }
 
-            // 8. BS.1770-4 K-Weighted energy integration
+            // 9. BS.1770-4 K-Weighted energy integration
             val kRefL = kwHpfRef.processL(kwShelfRef.processL(refL))
             val kRefR = kwHpfRef.processR(kwShelfRef.processR(refR))
             val kProcL = kwHpfProc.processL(kwShelfProc.processL(outL))
@@ -819,7 +1221,7 @@ class AuraNativeDspProcessor(
                 outR *= abGainLin
             }
 
-            // 9. DC blocker + transparent soft ceiling limiter (0.90 threshold, 0-NaN guaranteed)
+            // 10. DC blocker + transparent soft ceiling limiter (0.90 threshold, 0-NaN guaranteed)
             val dcL = outL - dcPrevInL + 0.996 * dcPrevOutL
             dcPrevInL = outL; dcPrevOutL = dcL
             val dcR = outR - dcPrevInR + 0.996 * dcPrevOutR
@@ -861,6 +1263,7 @@ class AuraNativeDspProcessor(
                 lastOutCrestDb = (20.0 * log10((outPkFast / sqrt(outPwrSlow + 1e-12)).coerceIn(1.0, 8.0))).toFloat()
                 lastCorrelation = (corrLR / sqrt(corrLL * corrRR + 1e-18)).coerceIn(-1.0, 1.0).toFloat()
                 lastStereoWidth = sqrt(corrSide / (corrMid + corrSide + 1e-18)).coerceIn(0.0, 1.0).toFloat()
+                lastXtcUs = (xtcTauS * 1e6).toFloat()
                 tpMax *= 0.5
                 corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
                 onTelemetry(reportedDb, scene)
@@ -871,6 +1274,247 @@ class AuraNativeDspProcessor(
             outBuf.put(inputBuffer)
         }
         outBuf.flip()
+    }
+
+    /**
+     * Zero-allocation 3-Stream STFT Wiener Decomposition (C / P / A) + 8-band Bark Vocal Unmasking.
+     * Isolates centered speech harmonics from dense centered/stereo musical accompaniment without
+     * introducing comb filtering or syllabic pumping, and reconstructs stereo (accL, accR).
+     */
+    private fun processStftHop(effPlaneSep: Double, effAmb: Double, voiceSetting: Double) {
+        val n = vfN
+        val h = vfH
+        val nm = vfNM
+        val w = fftWin
+        val re = fftRe
+        val im = fftIm
+        val o = inW
+
+        // Shift overlap-add accumulator by H samples
+        System.arraycopy(accL, h, accL, 0, h)
+        java.util.Arrays.fill(accL, h, n, 0.0)
+        System.arraycopy(accR, h, accR, 0, h)
+        java.util.Arrays.fill(accR, h, n, 0.0)
+
+        for (j in 0 until n) {
+            val p = (o + j) and nm
+            val wj = w[j]
+            re[j] = inRingL[p].toDouble() * wj
+            im[j] = inRingR[p].toDouble() * wj
+        }
+        fftInPlace(re, im, inv = false)
+
+        val aCoh = stftACoh
+        val bCoh = 1.0 - aCoh
+        val aFlM = stftAFlM
+        val bFlM = 1.0 - aFlM
+        val flRise = stftFlRise
+        val aSpRel = stftASpRel
+        val norm = 4.0 / (n * n)
+
+        eBarkC.fill(0.0)
+        eBarkBg.fill(0.0)
+
+        var eMidU = 1e-20
+        var eDiffU = 1e-20
+        var eVoc = 1e-20
+        var eVocFl = 1e-20
+
+        // Pass 1: Wiener coherence/balance analysis & spectral salience estimation
+        for (k in 1 until h) {
+            val kn = n - k
+            val zr = re[k]; val zi = im[k]
+            val nr = re[kn]; val ni = im[kn]
+            val xlr = 0.5 * (zr + nr); val xli = 0.5 * (zi - ni)
+            val xrr = 0.5 * (zi + ni); val xri = 0.5 * (nr - zr)
+
+            val pl = xlr * xlr + xli * xli
+            val pr = xrr * xrr + xri * xri
+            val pll = aCoh * stftPll[k] + bCoh * pl + 1e-24
+            val prr = aCoh * stftPrr[k] + bCoh * pr + 1e-24
+            var plr = aCoh * stftPlrRe[k] + bCoh * (xlr * xrr + xli * xri)
+            var pli = aCoh * stftPlrIm[k] + bCoh * (xli * xrr - xlr * xri)
+            if (plr > -1e-24 && plr < 1e-24) plr = 0.0
+            if (pli > -1e-24 && pli < 1e-24) pli = 0.0
+            stftPll[k] = pll; stftPrr[k] = prr
+            stftPlrRe[k] = plr; stftPlrIm[k] = pli
+
+            val inPh = if (plr > 0.0) min(1.0, plr / (0.5 * (pll + prr) + 1e-20)) else 0.0
+            val bal = abs(pll - prr) / (pll + prr + 1e-20)
+            val wC = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.18, 0.58, bal))
+            val denLR = sqrt(pll * prr) + 1e-20
+            val coher = min(1.0, sqrt(plr * plr + pli * pli) / denLR)
+            val wA = min(1.0 - wC, (1.0 - smoothStep(0.35, 0.82, coher)) * (1.0 - smoothStep(0.28, 0.72, bal)))
+            val wP = max(0.0, 1.0 - wC - wA)
+            val af = wA / (wP + wA + 1e-12)
+
+            val mr = 0.5 * (xlr + xrr); val mi = 0.5 * (xli + xri)
+            val cr = wC * mr; val ci = wC * mi
+            val rlr = xlr - cr; val rli = xli - ci
+            val rrr = xrr - cr; val rri = xri - ci
+
+            val pmc = cr * cr + ci * ci
+            val pmS = aFlM * stftPmc[k] + bFlM * pmc + 1e-24
+            stftPmc[k] = pmS
+            val fl = stftFlC[k] * flRise
+            stftFlC[k] = if (fl < pmS * 0.46) fl else pmS * 0.46
+            val pmr = 0.5 * (rlr * rlr + rli * rli + rrr * rrr + rri * rri)
+
+            val sp = ((pmS / (stftFlC[k] + 1e-20) - 1.50) / 4.4).coerceIn(0.0, 1.0)
+            stftSpC[k] += (if (sp > stftSpC[k]) 0.46 else aSpRel) * (sp - stftSpC[k])
+
+            val wv = stftWVoc[k]
+            if (wv > 0.0) {
+                eMidU += pmc
+                eDiffU += pmr * af
+                eVoc += pmS * wv
+                eVocFl += stftFlC[k] * wv
+            }
+            val b = stftBarkIdx[k]
+            if (b >= 0) {
+                eBarkC[b] += max(0.0, pmS - stftFlC[k]) * wv
+                eBarkBg[b] += pmr + stftFlC[k]
+            }
+        }
+
+        // Smooth spectral spC across bins for musical unmasking without harsh bin-to-bin artifacts
+        stftSpCs[0] = stftSpC[0]
+        stftSpCs[h - 1] = stftSpC[h - 1]
+        for (k in 1 until h - 1) {
+            stftSpCs[k] = 0.2 * stftSpC[k - 1] + 0.6 * stftSpC[k] + 0.2 * stftSpC[k + 1]
+        }
+
+        val rmsVoc = sqrt(eVoc * norm)
+        val snrVoc = 4.342944819 * kotlin.math.ln(eVoc / (eVocFl + 1e-20))
+        val mPurityRaw = min(1.0, eMidU / (eMidU + 0.55 * eDiffU + 1e-18))
+        stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
+        val vocTgt = smoothStep(0.0008, 0.0040, rmsVoc) *
+            smoothStep(0.35, 0.68, stftCenterPurity) *
+            smoothStep(2.0, 9.0, snrVoc)
+        stftVocGate += (if (vocTgt > stftVocGate) 0.30 else 0.10) * (vocTgt - stftVocGate)
+
+        val dlgEff = max(stftVocGate, vocGateSmooth)
+        val maxUnmask = (0.34 * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, 0.44)
+        for (b in 0 until 8) {
+            val tD = if (dlgEff > 0.04 && eBarkC[b] * norm > 1e-9) {
+                val mrB = eBarkBg[b] / (eBarkC[b] + 1e-18)
+                dlgEff * smoothStep(0.14, 1.40, mrB) * maxUnmask
+            } else {
+                0.0
+            }
+            barkDuck[b] += (if (tD > barkDuck[b]) stftABarkUp else stftABarkDn) * (tD - barkDuck[b])
+        }
+
+        // Pass 2: Spectral re-synthesis (keeps non-vocal signal untouched at 1.0, unmasks center dialogue)
+        val planeRecess = (0.20 * effPlaneSep * dlgEff).coerceIn(0.0, 0.30)
+        val ambKeep = (1.0 - 0.16 * (1.0 - effAmb)).coerceIn(0.84, 1.08)
+        for (k in 1 until h) {
+            val kn = n - k
+            val zr = re[k]; val zi = im[k]
+            val nr = re[kn]; val ni = im[kn]
+            val xlr = 0.5 * (zr + nr); val xli = 0.5 * (zi - ni)
+            val xrr = 0.5 * (zi + ni); val xri = 0.5 * (nr - zr)
+
+            val pll = stftPll[k]; val prr = stftPrr[k]
+            val plr = stftPlrRe[k]; val pli = stftPlrIm[k]
+            val inPh = if (plr > 0.0) min(1.0, plr / (0.5 * (pll + prr) + 1e-20)) else 0.0
+            val bal = abs(pll - prr) / (pll + prr + 1e-20)
+            val wC = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.18, 0.58, bal))
+            val denLR = sqrt(pll * prr) + 1e-20
+            val coher = min(1.0, sqrt(plr * plr + pli * pli) / denLR)
+            val wA = min(1.0 - wC, (1.0 - smoothStep(0.35, 0.82, coher)) * (1.0 - smoothStep(0.28, 0.72, bal)))
+            val wP = max(0.0, 1.0 - wC - wA)
+            val af = wA / (wP + wA + 1e-12)
+
+            val mr = 0.5 * (xlr + xrr); val mi = 0.5 * (xli + xri)
+            val cr = wC * mr; val ci = wC * mi
+            val rlr = xlr - cr; val rli = xli - ci
+            val rrr = xrr - cr; val rri = xri - ci
+
+            val spK = stftSpCs[k]
+            val wv = stftWVoc[k]
+            val b = stftBarkIdx[k]
+            val bDk = if (b >= 0) barkDuck[b] else 0.0
+
+            // Protect harmonic speech formants in C while cleanly unmasking dense background (R = P + A)
+            val spForm = smoothStep(0.18, 0.62, spK) * wv
+            val gc = 1.0 + 0.16 * effPlaneSep * spForm * dlgEff
+            val gMidNoiseRecess = (1.0 - planeRecess * (1.0 - spK) * af) * (1.0 - 0.55 * bDk * (1.0 - spForm))
+            val gRem = (1.0 - 0.65 * bDk) * ((1.0 - af) + af * ambKeep)
+
+            val mRemR = 0.5 * (rlr + rrr) * gRem * gMidNoiseRecess
+            val mRemI = 0.5 * (rli + rri) * gRem * gMidNoiseRecess
+            val sRemR = 0.5 * (rlr - rrr) * gRem
+            val sRemI = 0.5 * (rli - rri) * gRem
+
+            val ylr = gc * cr + mRemR + sRemR
+            val yli = gc * ci + mRemI + sRemI
+            val yrr = gc * cr + mRemR - sRemR
+            val yri = gc * ci + mRemI - sRemI
+
+            re[k] = ylr - yri
+            im[k] = yli + yrr
+            re[kn] = ylr + yri
+            im[kn] = yrr - yli
+        }
+
+        fftInPlace(re, im, inv = true)
+        val sc = 1.0 / n
+        for (j in 0 until n) {
+            val wsc = w[j] * sc
+            accL[j] += re[j] * wsc
+            accR[j] += im[j] * wsc
+        }
+    }
+
+    private fun fftInPlace(re: DoubleArray, im: DoubleArray, inv: Boolean) {
+        val n = vfN
+        val br = fftBr
+        val cs = fftCos
+        val sn = fftSin
+        for (i in 0 until n) {
+            val j = br[i]
+            if (j > i) {
+                var t = re[i]; re[i] = re[j]; re[j] = t
+                t = im[i]; im[i] = im[j]; im[j] = t
+            }
+        }
+        var size = 2
+        var step = n shr 1
+        while (size <= n) {
+            val half = size shr 1
+            var s0 = 0
+            while (s0 < n) {
+                var k = 0
+                var tw = 0
+                while (k < half) {
+                    val a = s0 + k
+                    val b = a + half
+                    val wr = cs[tw]
+                    val wi = if (inv) sn[tw] else -sn[tw]
+                    val xr0 = re[b]
+                    val xi0 = im[b]
+                    val xr = xr0 * wr - xi0 * wi
+                    val xi = xr0 * wi + xi0 * wr
+                    re[b] = re[a] - xr
+                    im[b] = im[a] - xi
+                    re[a] += xr
+                    im[a] += xi
+                    k++
+                    tw += step
+                }
+                s0 += size
+            }
+            size = size shl 1
+            step = step shr 1
+        }
+    }
+
+    private fun smoothStep(edge0: Double, edge1: Double, x: Double): Double {
+        if (x <= edge0) return 0.0
+        if (x >= edge1) return 1.0
+        val t = (x - edge0) / (edge1 - edge0)
+        return t * t * (3.0 - 2.0 * t)
     }
 
     private fun buildSceneLabel(

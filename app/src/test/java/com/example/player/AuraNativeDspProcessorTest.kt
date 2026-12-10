@@ -451,5 +451,206 @@ class AuraNativeDspProcessorTest {
             nextSpeechDb > currSpeechDb + 0.35,
         )
     }
+
+    @Test
+    fun quadratureHarmonicSynthesisGeneratesUpperBassHarmonicsFromSubToneOnSpeakers() {
+        val frames = (sampleRate * 1.4).toInt()
+        // Pure 62 Hz sub-bass sine wave (below tablet speaker physical cutoff)
+        val subInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s = (0.32 * sin(2 * PI * 62.0 * t)).toFloat()
+            subInput[n * 2] = s
+            subInput[n * 2 + 1] = s
+        }
+
+        val outSubOn = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                bass = 0.90f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            subInput,
+        )
+        val outV66Ref = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.V66,
+                bass = 0.90f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            subInput,
+        )
+
+        // Goertzel energy check specifically at 2nd harmonic (124 Hz)
+        fun harmonicEnergyAt(buf: FloatArray, freqHz: Double): Double {
+            val start = (sampleRate * 0.4).toInt()
+            var cosSum = 0.0
+            var sinSum = 0.0
+            val count = frames - start
+            for (n in start until frames) {
+                val m = 0.5 * (buf[n * 2] + buf[n * 2 + 1])
+                val angle = 2.0 * PI * freqHz * n / sampleRate
+                cosSum += m * cos(angle)
+                sinSum += m * sin(angle)
+            }
+            return sqrt(cosSum * cosSum + sinSum * sinSum) / count.coerceAtLeast(1)
+        }
+
+        val h2Next = harmonicEnergyAt(outSubOn, 124.0)
+        val h2V66 = harmonicEnergyAt(outV66Ref, 124.0)
+        assertTrue(
+            "Aura Next quadrature synthesis must generate strong 124 Hz harmonics from 62 Hz sub (next=$h2Next, v66=$h2V66)",
+            h2Next > h2V66 * 3.0 + 0.002,
+        )
+    }
+
+    @Test
+    fun geometricXtcAdaptsToDistanceOnWideSceneAndLeavesCenterMonoUntouched() {
+        val frames = (sampleRate * 1.2).toInt()
+        // A) Wide stereo scene
+        val wideInput = generateComplexScene(1.2)
+        val nearXtc = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                dist = 0.35f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideInput,
+        )
+        val farXtc = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                dist = 0.95f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideInput,
+        )
+        assertTrue(
+            "Geometric XTC must adapt stereo projection when screen distance changes (0.35m vs 0.95m)",
+            maxAbsDiff(nearXtc, farXtc) > 0.004,
+        )
+
+        // B) Pure centered mono dialogue (L == R): XTC distance changes must produce 0-diff coloration
+        val monoInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s = (0.18 * sin(2 * PI * 420.0 * t) + 0.14 * sin(2 * PI * 1800.0 * t)).toFloat()
+            monoInput[n * 2] = s
+            monoInput[n * 2 + 1] = s
+        }
+        val monoNear = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                dist = 0.35f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            monoInput,
+        )
+        val monoFar = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                dist = 0.95f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            monoInput,
+        )
+        assertTrue(
+            "Geometric XTC must leave pure centered dialogue 100% uncolored across distances",
+            maxAbsDiff(monoNear, monoFar) < 1e-6,
+        )
+    }
+
+    @Test
+    fun headphoneHrtfProfilesShapeStereoImageWithZeroS8uBleed() {
+        val wideScene = generateComplexScene(1.2)
+        val profStudio = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                isExternalOutput = true,
+                hrtfProfile = 0,
+                tabS8UltraCalEnabled = true,
+                abMatchEnabled = false,
+            ),
+            wideScene,
+        )
+        val profBinaural = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                isExternalOutput = true,
+                hrtfProfile = 2,
+                tabS8UltraCalEnabled = true,
+                abMatchEnabled = false,
+            ),
+            wideScene,
+        )
+        assertTrue(
+            "Headphone HRTF profiles (Studio vs Binaural Proche) must shape external stereo rendering",
+            maxAbsDiff(profStudio, profBinaural) > 0.004,
+        )
+    }
+
+    @Test
+    fun stftWienerUnmasksCenteredDialogueInsideDenseMusic() {
+        val frames = (sampleRate * 1.6).toInt()
+        // Dense continuous centered+ambient music bed (440/1320 Hz steady chord)
+        // plus transient centered vocal syllables (920/2150 Hz bursting every 0.35s)
+        val denseMix = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val centerMusic = 0.11 * sin(2 * PI * 440.0 * t) + 0.08 * sin(2 * PI * 1320.0 * t)
+            val ambSide = 0.09 * sin(2 * PI * 760.0 * t) + 0.06 * sin(2 * PI * 1950.0 * t)
+            val syllableEnv = if ((n % (sampleRate / 3)) < (sampleRate / 8)) 1.0 else 0.0
+            val centeredVoice = syllableEnv * (0.14 * sin(2 * PI * 920.0 * t) + 0.10 * sin(2 * PI * 2150.0 * t))
+            denseMix[n * 2] = (centerMusic + ambSide + centeredVoice).toFloat()
+            denseMix[n * 2 + 1] = (centerMusic - ambSide + centeredVoice).toFloat()
+        }
+
+        val outNext = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                calPlaneSep = 1.35f,
+                voice = 0.85f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+            ),
+            denseMix,
+        )
+        val outCurrent = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.CURRENT,
+                calPlaneSep = 1.35f,
+                voice = 0.85f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+            ),
+            denseMix,
+        )
+
+        // Compare vocal SNR improvement (burst window vs music-only pause) between Next (STFT Wiener) and Current
+        val burstStart = (sampleRate * 2 / 3) + 400
+        val burstEnd = burstStart + (sampleRate / 10)
+        val pauseStart = burstEnd + 800
+        val pauseEnd = pauseStart + (sampleRate / 10)
+
+        val nextContrastDb = rmsDb(outNext, burstStart, burstEnd) - rmsDb(outNext, pauseStart, pauseEnd)
+        val currContrastDb = rmsDb(outCurrent, burstStart, burstEnd) - rmsDb(outCurrent, pauseStart, pauseEnd)
+        assertTrue(
+            "STFT Wiener unmasking in Aura Next should separate transient centered speech above dense music better than Actuel (next=${nextContrastDb} dB, curr=${currContrastDb} dB)",
+            nextContrastDb > currContrastDb + 0.25,
+        )
+    }
 }
+
 
