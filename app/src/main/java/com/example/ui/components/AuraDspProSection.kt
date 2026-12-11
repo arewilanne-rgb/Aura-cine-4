@@ -70,7 +70,7 @@ fun AuraDspProSection(
     onToggleStrictAbReference: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
     onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
-    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int) -> Unit,
+    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int, room: Float?, headOffsetMeters: Float?, xtcCalOffsetUs: Float?) -> Unit,
     onSelectSoundLook: (AuraSoundLook) -> Unit,
     onSelectCalMode: (AuraCalMode) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
@@ -558,9 +558,10 @@ fun AuraDspProSection(
             }
         }
 
-        // Interactive 10–15 s XTC & HRTF Calibration Assistant
+        // Auto-adapted XTC, Room & HRTF Calibration Assistant
         AuraCalibrationWizardCard(
             settings = settings,
+            isExternalOutput = isExternalOutput,
             isLandscape = isLandscape,
             onSaveCalibration = onSaveCalibration,
         )

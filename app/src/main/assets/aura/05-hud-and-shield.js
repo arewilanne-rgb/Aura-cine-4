@@ -267,7 +267,8 @@
         var s = settings;
         var pose = s.pose && s.pose.d > 0 ? s.pose : null;
         var distVal = Math.max(0.30, Math.min(1.10, (pose && isFinite(+pose.d) ? +pose.d : +s.dist) || 0.55));
-        var poseXVal = pose && isFinite(+pose.x) ? Math.max(-0.28, Math.min(0.28, +pose.x)) : 0;
+        var poseXVal = pose && isFinite(+pose.x) ? Math.max(-0.28, Math.min(0.28, +pose.x)) : (isFinite(+s.headOffset) ? Math.max(-0.28, Math.min(0.28, +s.headOffset)) : 0);
+        var xtcCalUsVal = isFinite(+s.xtcCalUs) ? Math.max(-60, Math.min(60, +s.xtcCalUs)) : 0;
         var rawHrtf = isFinite(+s.hrtfProfile) ? Math.round(+s.hrtfProfile) : -1;
         var hrtfProf = (rawHrtf >= 0 && rawHrtf <= 2) ? rawHrtf : (s.space === "aura" ? 2 : (s.cinema ? 1 : 0));
         var dAssist = (dolbyFit || dolbySteer) ? 1 : 0;
@@ -283,7 +284,7 @@
         var impAtkMs = isFinite(+s.impactAttackMs) ? Math.max(3.0, Math.min(10.0, +s.impactAttackMs)) : 6.0;
         var impBodyMs = isFinite(+s.impactBodyMs) ? Math.max(40.0, Math.min(120.0, +s.impactBodyMs)) : 75.0;
         var strictRefOn = !!(s.ab && s.ab.strictRef);
-        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0);
+        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0);
         var key = JSON.stringify([lookName, dolbyEnv, dolbyFit, dolbySteer, tuneEnvOverride, userTune.env, s.rearCue, s.on, s.blocked, s.landscape, s.external, s.voice, s.immersion, s.bass, s.punch, s.room, s.loud, s.vol, s.hear, s.space, monitor.surround,
           pose && Math.round(200 * (+pose.x || 0)), pose && Math.round(20 * pose.d), calSig]);
         if (key === lastSettings) return;
@@ -308,7 +309,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));

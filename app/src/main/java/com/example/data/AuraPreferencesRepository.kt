@@ -32,6 +32,8 @@ class AuraPreferencesRepository(private val context: Context) {
         val LOOK = stringPreferencesKey("sound_look")
         val DIST = floatPreferencesKey("dist")
         val SPK_HALF = floatPreferencesKey("spk_half_meters")
+        val HEAD_OFFSET = floatPreferencesKey("head_offset_meters")
+        val XTC_CAL_OFFSET_US = floatPreferencesKey("xtc_cal_offset_us")
         val HRTF_PROFILE = intPreferencesKey("hrtf_profile")
         val IMPACT_ATTACK_MS = floatPreferencesKey("impact_attack_ms")
         val IMPACT_BODY_MS = floatPreferencesKey("impact_body_ms")
@@ -78,6 +80,8 @@ class AuraPreferencesRepository(private val context: Context) {
             look = AuraSoundLook.fromWire(prefs[Keys.LOOK]),
             dist = (prefs[Keys.DIST] ?: 0.55f).coerceIn(0.30f, 1.10f),
             spkHalfMeters = (prefs[Keys.SPK_HALF] ?: 0f).let { if (it <= 0f) 0f else it.coerceIn(0.10f, 0.22f) },
+            headOffsetMeters = (prefs[Keys.HEAD_OFFSET] ?: 0f).coerceIn(-0.20f, 0.20f),
+            xtcCalOffsetUs = (prefs[Keys.XTC_CAL_OFFSET_US] ?: 0f).coerceIn(-60f, 60f),
             hrtfProfile = (prefs[Keys.HRTF_PROFILE] ?: -1).coerceIn(-1, 2),
             impactAttackMs = (prefs[Keys.IMPACT_ATTACK_MS] ?: 6.0f).coerceIn(3.0f, 10.0f),
             impactBodyMs = (prefs[Keys.IMPACT_BODY_MS] ?: 75.0f).coerceIn(40.0f, 120.0f),
@@ -135,6 +139,8 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.LOOK] = settings.look.wireValue
             prefs[Keys.DIST] = settings.dist
             prefs[Keys.SPK_HALF] = settings.spkHalfMeters
+            prefs[Keys.HEAD_OFFSET] = settings.headOffsetMeters
+            prefs[Keys.XTC_CAL_OFFSET_US] = settings.xtcCalOffsetUs
             prefs[Keys.HRTF_PROFILE] = settings.hrtfProfile
             prefs[Keys.IMPACT_ATTACK_MS] = settings.impactAttackMs
             prefs[Keys.IMPACT_BODY_MS] = settings.impactBodyMs

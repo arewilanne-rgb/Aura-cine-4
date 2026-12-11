@@ -75,6 +75,7 @@ class AuraNativeDspProcessor(
         val dist: Float = 0.55f,
         val spkHalfMeters: Float = 0f, // 0f = use active DeviceProfile default (0.159m S8U landscape, 0.155m generic)
         val headOffsetMeters: Float = 0f, // lateral head offset in meters (-0.20..+0.20) for asymmetric XTC
+        val xtcCalOffsetUs: Float = 0f, // acoustic micro-measured XTC ITD trim (-60..+60 us)
         val hrtfProfile: Int = -1, // -1 = auto suggestion, 0 = Proximite, 1 = Cinema, 2 = Large
         val impactAttackMs: Float = 6.0f, // 3..10 ms
         val impactBodyMs: Float = 75.0f, // 40..120 ms
@@ -120,6 +121,7 @@ class AuraNativeDspProcessor(
                 dist = settings.dist,
                 spkHalfMeters = settings.spkHalfMeters,
                 headOffsetMeters = settings.headOffsetMeters,
+                xtcCalOffsetUs = settings.xtcCalOffsetUs,
                 hrtfProfile = settings.hrtfProfile,
                 impactAttackMs = settings.impactAttackMs,
                 impactBodyMs = settings.impactBodyMs,
@@ -461,8 +463,9 @@ class AuraNativeDspProcessor(
         val rLFar = hypot(spkHalf + hx + 0.0875, dCl)
         val rRNear = hypot(max(0.02, spkHalf - hx - 0.0875), dCl)
         val rRFar = hypot(spkHalf - hx + 0.0875, dCl)
-        val xtcTauL = ((rLFar - rLNear) / 343.0).coerceIn(0.00007, 0.00042)
-        val xtcTauR = ((rRFar - rRNear) / 343.0).coerceIn(0.00007, 0.00042)
+        val calOffS = if (isNextOrCustom) cfg.xtcCalOffsetUs.toDouble().coerceIn(-60.0, 60.0) * 1e-6 else 0.0
+        val xtcTauL = ((rLFar - rLNear) / 343.0 + calOffS).coerceIn(0.00007, 0.00042)
+        val xtcTauR = ((rRFar - rRNear) / 343.0 + calOffS).coerceIn(0.00007, 0.00042)
         val xtcTauS = 0.5 * (xtcTauL + xtcTauR)
         val maxXtcTap = (chain.spatial.xtcBufSize - 4).toDouble()
         val xtcTapF = (xtcTauS * sampleRateHz).coerceIn(1.0, maxXtcTap)

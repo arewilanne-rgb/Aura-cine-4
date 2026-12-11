@@ -325,6 +325,8 @@ class AuraBridge(
             put("look", s.look.wireValue)
             put("dist", s.dist.toDouble())
             put("spkHalf", s.spkHalfMeters.toDouble())
+            put("headOffset", s.headOffsetMeters.toDouble())
+            put("xtcCalUs", s.xtcCalOffsetUs.toDouble())
             put("hrtfProfile", s.hrtfProfile)
             put("impactAttackMs", s.impactAttackMs.toDouble())
             put("impactBodyMs", s.impactBodyMs.toDouble())

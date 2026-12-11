@@ -1309,7 +1309,49 @@ test("26. Traversée HUD pill displays Caractère Voix, stays active in all mode
   );
 });
 
+// 27. Auto-calibration xtcCalUs & headOffset bridge forwarding + Aura Next XTC trim application
+test("27. Bridge forwards xtcCalUs & headOffset and worklet applies acoustic XTC trim in Aura Next", () => {
+  const bridgeSrc = moduleSources[0];
+  const hudSrc = moduleSources[4];
+  assert.ok(
+    bridgeSrc.includes("settings.headOffset") && bridgeSrc.includes("settings.xtcCalUs"),
+    "01-bridge-core.js calWizSig must track settings.headOffset and settings.xtcCalUs"
+  );
+  assert.ok(
+    hudSrc.includes("s.headOffset") && hudSrc.includes("xtcCalUs: xtcCalUsVal"),
+    "05-hud-and-shield.js must forward headOffset fallback and xtcCalUs to immersionNode"
+  );
+
+  const Cls = loadWorkletClass();
+  const baseProc = new Cls();
+  const trimProc = new Cls();
+  baseProc.port.onmessage({ data: { cal: { mode: "next" }, dist: 0.55, spkHalf: 0.159, xtcCalUs: 0 } });
+  trimProc.port.onmessage({ data: { cal: { mode: "next" }, dist: 0.55, spkHalf: 0.159, xtcCalUs: 40 } });
+
+  const { L, R } = makeStereoComplex(0.2);
+  const params = {
+    immersion: new Float32Array([0.75]),
+    voice: new Float32Array([0.55]),
+    bloom: new Float32Array([0.7]),
+    reflections: new Float32Array([0.14]),
+    subBody: new Float32Array([0.22]),
+    speakerMode: new Float32Array([1]),
+    dolby20: new Float32Array([0]),
+    volNorm: new Float32Array([0.6]),
+    lookMode: new Float32Array([0]),
+  };
+  for (let off = 0; off + 128 <= L.length; off += 128) {
+    baseProc.process([[L.subarray(off, off + 128), R.subarray(off, off + 128)]], [[new Float32Array(128), new Float32Array(128)]], params);
+    trimProc.process([[L.subarray(off, off + 128), R.subarray(off, off + 128)]], [[new Float32Array(128), new Float32Array(128)]], params);
+  }
+  assert.ok(
+    trimProc.xtcTapFL > baseProc.xtcTapFL + 1.5 && trimProc.xtcTapFR > baseProc.xtcTapFR + 1.5,
+    `Expected xtcCalUs=+40 us to shift XTC fractional taps by ~1.92 samples at 48 kHz (base=${baseProc.xtcTapFL.toFixed(2)}, trim=${trimProc.xtcTapFL.toFixed(2)})`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);
 }
+

@@ -741,11 +741,22 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         it.copy(spkHalfMeters = if (value <= 0f) 0f else value.coerceIn(0.10f, 0.22f))
     }
     fun setHrtfProfile(profile: Int) = updateSettings { it.copy(hrtfProfile = profile.coerceIn(-1, 2)) }
-    fun saveCalibration(dist: Float, spkHalfMeters: Float, hrtfProfile: Int) {
-        val updated = _uiState.value.settings.copy(
+    fun saveCalibration(
+        dist: Float,
+        spkHalfMeters: Float,
+        hrtfProfile: Int,
+        room: Float? = null,
+        headOffsetMeters: Float? = null,
+        xtcCalOffsetUs: Float? = null,
+    ) {
+        val current = _uiState.value.settings
+        val updated = current.copy(
             dist = dist.coerceIn(0.30f, 1.10f),
             spkHalfMeters = if (spkHalfMeters <= 0f) 0f else spkHalfMeters.coerceIn(0.10f, 0.22f),
             hrtfProfile = hrtfProfile.coerceIn(-1, 2),
+            room = room?.coerceIn(0f, 1f) ?: current.room,
+            headOffsetMeters = headOffsetMeters?.coerceIn(-0.20f, 0.20f) ?: current.headOffsetMeters,
+            xtcCalOffsetUs = xtcCalOffsetUs?.coerceIn(-60f, 60f) ?: current.xtcCalOffsetUs,
         )
         _uiState.update { it.copy(settings = updated) }
         settingsSaveJob?.cancel()

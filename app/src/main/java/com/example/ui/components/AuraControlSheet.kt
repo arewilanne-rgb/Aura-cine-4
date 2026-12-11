@@ -82,7 +82,7 @@ fun AuraControlSheet(
     onToggleStrictAbReference: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
     onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
-    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int) -> Unit,
+    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int, room: Float?, headOffsetMeters: Float?, xtcCalOffsetUs: Float?) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
     onCalSighDetailChange: (Float) -> Unit,
     onCalPlaneSepChange: (Float) -> Unit,

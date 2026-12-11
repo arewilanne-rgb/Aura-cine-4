@@ -2312,5 +2312,45 @@ class AuraNativeDspProcessorTest {
             )
         }
     }
+
+    @Test
+    fun xtcCalOffsetUsShiftsNativeNextStereoProjectionAndMapsFromSettings() {
+        val settings = com.example.data.AuraSettings(xtcCalOffsetUs = 24f, headOffsetMeters = -0.06f)
+        val mapped = AuraNativeDspProcessor.DspConfig.from(
+            settings = settings,
+            isExternalOutput = false,
+            isLandscape = true,
+            volumeDb = -6f,
+        )
+        org.junit.Assert.assertEquals(24f, mapped.xtcCalOffsetUs, 1e-5f)
+        org.junit.Assert.assertEquals(-0.06f, mapped.headOffsetMeters, 1e-5f)
+
+        val wideScene = generateComplexScene(1.2)
+        val zeroTrim = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                xtcCalOffsetUs = 0f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideScene,
+        )
+        val posTrim = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                xtcCalOffsetUs = 40f,
+                tabS8UltraCalEnabled = false,
+                abMatchEnabled = false,
+                isExternalOutput = false,
+            ),
+            wideScene,
+        )
+        assertTrue(
+            "Acoustic xtcCalOffsetUs (+40 us) must audibly adapt stereo XTC projection in Aura Next",
+            maxAbsDiff(zeroTrim, posTrim) > 0.003,
+        )
+    }
 }
+
 

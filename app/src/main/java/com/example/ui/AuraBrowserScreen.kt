@@ -559,7 +559,16 @@ fun AuraBrowserScreen(
             onToggleStrictAbReference = viewModel::toggleStrictAbReference,
             onToggleTabS8UltraCal = viewModel::toggleTabS8UltraCal,
             onSelectDeviceProfile = viewModel::setDeviceProfile,
-            onSaveCalibration = viewModel::saveCalibration,
+            onSaveCalibration = { dist, spkHalf, hrtf, room, headOffset, xtcCalUs ->
+                viewModel.saveCalibration(
+                    dist = dist,
+                    spkHalfMeters = spkHalf,
+                    hrtfProfile = hrtf,
+                    room = room,
+                    headOffsetMeters = headOffset,
+                    xtcCalOffsetUs = xtcCalUs,
+                )
+            },
             onCalVoiceBodyChange = viewModel::setCalVoiceBody,
             onCalSighDetailChange = viewModel::setCalSighDetail,
             onCalPlaneSepChange = viewModel::setCalPlaneSep,
