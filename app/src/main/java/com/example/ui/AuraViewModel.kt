@@ -806,9 +806,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setCalVoiceBody(value: Float) {
         updateSettings { current ->
-            val targetMode = if (current.calMode == AuraCalMode.CUSTOM) AuraCalMode.CUSTOM else AuraCalMode.NEXT
-            lastActiveCalMode = targetMode
-            current.copy(calMode = targetMode, calVoiceBody = value.coerceIn(0.50f, 1.80f))
+            current.copy(calVoiceBody = value.coerceIn(0.50f, 1.80f))
         }
     }
     fun setCalSighDetail(value: Float) {

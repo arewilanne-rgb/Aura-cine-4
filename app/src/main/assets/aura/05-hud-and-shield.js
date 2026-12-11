@@ -88,9 +88,9 @@
       abQuickBtn.title = "Basculer instantanément A/B à sonie perçue égale (BS.1770)";
       var voiceBassWrap = document.createElement("label");
       voiceBassWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;background:rgba(23,33,40,0.92);border:1px solid rgba(131,218,207,0.42);color:#e6eef2;padding:4px 10px;border-radius:999px;min-height:36px;box-sizing:border-box;font:600 12px system-ui;white-space:nowrap";
-      voiceBassWrap.title = "Grave & chaleur des voix (110–450 Hz) isolé sur le dialogue (zéro impact sur le reste du mix)";
+      voiceBassWrap.title = "Caractère & présence des voix (coffre, clarté douce anti-fatigue et volume adaptatif isolés sur le dialogue, actif dans tous les modes)";
       var voiceBassTitle = document.createElement("span");
-      voiceBassTitle.textContent = "Grave Voix";
+      voiceBassTitle.textContent = "Caractère Voix";
       voiceBassTitle.style.cssText = "color:#83dacf;font:600 11px system-ui";
       var voiceBassInput = document.createElement("input");
       voiceBassInput.type = "range";
@@ -98,23 +98,21 @@
       voiceBassInput.max = "180";
       voiceBassInput.step = "5";
       voiceBassInput.style.cssText = "width:84px;accent-color:#f9bf78;margin:0;cursor:pointer";
-      voiceBassInput.setAttribute("aria-label", "Grave et chaleur des voix (110–450 Hz)");
+      voiceBassInput.setAttribute("aria-label", "Caractère et présence des voix (50 % à 180 %)");
       var voiceBassValue = document.createElement("span");
       voiceBassValue.style.cssText = "font:700 11px ui-monospace,monospace;color:#f9bf78;min-width:38px;text-align:right;cursor:pointer";
-      voiceBassValue.title = "Toucher pour remettre Grave Voix à 100 %";
+      voiceBassValue.title = "Toucher pour remettre Caractère Voix à 100 %";
       voiceBassInput.addEventListener("input", function () {
-        var targetMode = calState.mode === "custom" ? "custom" : "next";
         var nextVal = Number(voiceBassInput.value) / 100;
         voiceBassValue.textContent = Math.round(nextVal * 100) + "%";
-        applyCalState(Object.assign({}, calState, { mode: targetMode, voiceBody: nextVal }), false);
+        applyCalState(Object.assign({}, calState, { voiceBody: nextVal }), false);
       });
       voiceBassValue.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        var targetMode = calState.mode === "custom" ? "custom" : "next";
         voiceBassInput.value = "100";
         voiceBassValue.textContent = "100%";
-        applyCalState(Object.assign({}, calState, { mode: targetMode, voiceBody: 1.00 }), false);
+        applyCalState(Object.assign({}, calState, { voiceBody: 1.00 }), false);
       });
       voiceBassWrap.appendChild(voiceBassTitle);
       voiceBassWrap.appendChild(voiceBassInput);
@@ -139,11 +137,11 @@
       }
       function syncCalUi() {
         syncSceneBadge();
-        var effMult = calState.mode === "v66" ? 0.72 : calState.mode === "current" ? 1.00 : calState.voiceBody;
+        var effMult = isFinite(+calState.voiceBody) ? +calState.voiceBody : 1.00;
         var pct = Math.round(Math.max(50, Math.min(180, effMult * 100)));
         if (voiceBassInput.value !== String(pct)) voiceBassInput.value = String(pct);
         voiceBassValue.textContent = pct + "%";
-        voiceBassWrap.style.opacity = (calState.mode === "v66" || calState.mode === "current") ? "0.78" : "1";
+        voiceBassWrap.style.opacity = "1";
       }
       shadow.appendChild(style);
       shadow.appendChild(bar);
@@ -422,10 +420,11 @@
 
     var wide = widener(ac);
     binding.envelopeMix = wide.envelopeMix;
-    var voiceChestNode = filt(ac, "peaking", 175), voiceWarmNode = filt(ac, "peaking", 290);
+    var voiceChestNode = filt(ac, "peaking", 175), voiceWarmNode = filt(ac, "peaking", 290), voicePresNode = filt(ac, "peaking", 2050);
     voiceChestNode.Q.value = 0.95; voiceChestNode.gain.value = 0;
     voiceWarmNode.Q.value = 1.15; voiceWarmNode.gain.value = 0;
-    bed.connect(voiceChestNode); voiceChestNode.connect(voiceWarmNode); voiceWarmNode.connect(wide.input);
+    voicePresNode.Q.value = 0.95; voicePresNode.gain.value = 0;
+    bed.connect(voiceChestNode); voiceChestNode.connect(voiceWarmNode); voiceWarmNode.connect(voicePresNode); voicePresNode.connect(wide.input);
 
     // ---------------- Mode Cinéma
     var hall = ac.createConvolver(); hall.normalize = true; hall.buffer = hallIR(ac);
@@ -644,13 +643,16 @@
         // suit ne peut empêcher ce passage.
         to(wetOut.gain, on ? 1 : 0); to(dryOut.gain, on ? 0 : 1);
 
-        var calVoiceMul = (on && isNextOrCustom) ? (isCustomCal ? (0.85 + 0.15 * calState.voiceBody) : (0.90 + 0.10 * calState.voiceBody)) : 1.0;
+        var vCharRaw = Math.max(0.50, Math.min(1.80, +calState.voiceBody || 1.0));
+        var vCharDelta = on ? (vCharRaw - 1.0) : 0.0;
+        var calVoiceMul = on ? Math.max(0.75, Math.min(1.38, 1.0 + 0.32 * vCharDelta)) : 1.0;
         var calSepMul = (on && isCustomCal) ? (0.75 + 0.25 * calState.planeSep) : 1.0;
         var calAmbMul = (on && isCustomCal) ? (0.70 + 0.30 * calState.ambClarity) : 1.0;
         var calSubMul = (on && isCustomCal) ? (0.65 + 0.35 * calState.subImpact) : 1.0;
-        var vBodyDelta = (on && isNextOrCustom) ? (Math.max(0.50, Math.min(1.80, +calState.voiceBody || 1.0)) - 1.0) : (on && calState.mode === "v66" ? -0.18 : 0.0);
-        glide(ac, voiceChestNode.gain, on ? Math.max(-3.5, Math.min(4.5, 4.5 * vBodyDelta)) : 0, 0.05);
-        glide(ac, voiceWarmNode.gain, on ? Math.max(-2.6, Math.min(3.4, 3.4 * vBodyDelta)) : 0, 0.05);
+        var vBodyDelta = on ? (vCharDelta + (calState.mode === "v66" ? -0.18 : 0.0)) : 0.0;
+        glide(ac, voiceChestNode.gain, on ? Math.max(-3.2, Math.min(3.8, 3.8 * vBodyDelta)) : 0, 0.05);
+        glide(ac, voiceWarmNode.gain, on ? Math.max(-2.4, Math.min(2.8, 2.8 * vBodyDelta)) : 0, 0.05);
+        glide(ac, voicePresNode.gain, on ? Math.max(-1.8, Math.min(2.2, 2.4 * vCharDelta)) : 0, 0.05);
 
         var lkDef = on ? currentLook() : LOOKS.none;
         look.set(lkDef);

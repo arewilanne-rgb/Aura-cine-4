@@ -2263,5 +2263,54 @@ class AuraNativeDspProcessorTest {
         )
         org.junit.Assert.assertEquals(0.12f, mappedCfg.headOffsetMeters, 1e-5f)
     }
+
+    @Test
+    fun caractereVoixEnrichesCenteredDialogueAcrossAllModesWithoutAlteringWideMusic() {
+        val frames = (sampleRate * 1.6).toInt()
+        val speechInput = FloatArray(frames * 2)
+        val wideMusicInput = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val syll = 0.25 + 0.75 * ((0.5 * (1.0 + sin(2.0 * PI * 4.0 * t))).let { it * it })
+            val v = (0.09 * syll * (0.55 * sin(2.0 * PI * 175.0 * t) + 0.45 * sin(2.0 * PI * 680.0 * t) + 0.30 * sin(2.0 * PI * 2050.0 * t))).toFloat()
+            speechInput[n * 2] = v
+            speechInput[n * 2 + 1] = v
+
+            val mL = (0.18 * sin(2.0 * PI * 240.0 * t) + 0.12 * sin(2.0 * PI * 880.0 * t)).toFloat()
+            wideMusicInput[n * 2] = mL
+            wideMusicInput[n * 2 + 1] = -mL
+        }
+
+        val start = (sampleRate * 0.4).toInt()
+        for (mode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT, AuraCalMode.NEXT)) {
+            val baseSpeech = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(calMode = mode, calVoiceBody = 1.00f, abMatchEnabled = false),
+                speechInput,
+            )
+            val boostSpeech = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(calMode = mode, calVoiceBody = 1.60f, abMatchEnabled = false),
+                speechInput,
+            )
+            val speechGainDb = rmsDb(boostSpeech, start, frames) - rmsDb(baseSpeech, start, frames)
+            assertTrue(
+                "Caractère Voix 160% in $mode must enrich centered speech >= +0.80 dB (got $speechGainDb dB)",
+                speechGainDb >= 0.80,
+            )
+
+            val baseMusic = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(calMode = mode, calVoiceBody = 1.00f, abMatchEnabled = false),
+                wideMusicInput,
+            )
+            val boostMusic = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(calMode = mode, calVoiceBody = 1.60f, abMatchEnabled = false),
+                wideMusicInput,
+            )
+            val musicDiff = maxAbsDiff(baseMusic, boostMusic)
+            assertTrue(
+                "Caractère Voix 160% in $mode must NOT alter wide stereo non-vocal music (diff=$musicDiff)",
+                musicDiff < 1e-5,
+            )
+        }
+    }
 }
 

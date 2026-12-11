@@ -307,8 +307,8 @@ class Limiter : DspStage {
         val kProcR = kwHpfProc.processR(kwShelfProc.processR(outR))
 
         val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
-        val vManComp = if (frame.isNextOrCustom && frame.vBassDelta > 0.0) {
-            0.55 * frame.vBassDelta * frame.vocGateSmooth
+        val vManComp = if (frame.vBassDelta > 0.0) {
+            0.88 * frame.vBassDelta * frame.vocGateSmooth
         } else {
             0.0
         }

@@ -100,7 +100,7 @@
     <string name="cal_mode_current">Actuel</string>
     <string name="cal_mode_next">Aura Next</string>
     <string name="cal_mode_custom">Sur-Mesure</string>
-    <string name="cal_slider_voice_body">1. Grave &amp; chaleur des voix (110–450 Hz)</string>
+    <string name="cal_slider_voice_body">1. Caractère &amp; présence des voix</string>
     <string name="cal_slider_sigh_detail">2. Loupe soupirs &amp; micro-détails intimes</string>
     <string name="cal_slider_plane_sep">3. Séparation &amp; recul des 3 plans</string>
     <string name="cal_slider_amb_clarity">4. Présence &amp; clarté du décor</string>

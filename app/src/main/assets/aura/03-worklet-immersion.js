@@ -517,11 +517,11 @@ this.cSibCut+=(sT>this.cSibCut?.54:.16)*(sT-this.cSibCut);
 this.cChasCut+=(chT>this.cChasCut?.44:.15)*(chT-this.cChasCut);
 // === CALIBRAGE TEMPS RÉEL 4 MODES (0: v66 Pur, 1: Actuel, 2: Sur-Mesure sur Aura Next, 3: Aura Next) ===
 const isV66=this.calMode===0,isCust=this.calMode===2,isNext=this.calMode===3||this.calMode===2,nx=isNext?1:0;
-const tgtV=isNext?this.tCalVoice:1,tgtS=isCust?this.tCalSigh:1,tgtP=isCust?this.tCalPlane:1,tgtA=isCust?this.tCalAmb:1,tgtB=isCust?this.tCalSub:1;
+const tgtV=this.tCalVoice,tgtS=isCust?this.tCalSigh:1,tgtP=isCust?this.tCalPlane:1,tgtA=isCust?this.tCalAmb:1,tgtB=isCust?this.tCalSub:1;
 this.calVoiceBody+=.34*(tgtV-this.calVoiceBody);this.calSighDetail+=.34*(tgtS-this.calSighDetail);this.calPlaneSep+=.34*(tgtP-this.calPlaneSep);this.calAmbClarity+=.34*(tgtA-this.calAmbClarity);this.calSubImpact+=.34*(tgtB-this.calSubImpact);
 this.calImpactAttack+=.34*((isNext?this.tCalImpAtk:1)-this.calImpactAttack);
 this.calImpactBody+=.34*((isNext?this.tCalImpBody:1)-this.calImpactBody);
-const cVoice=isV66?.72:this.calVoiceBody,cSigh=isV66?.78:this.calSighDetail,cPlane=isV66?0:this.calPlaneSep,cAmb=isV66?.86:this.calAmbClarity,cSub=isV66?.90:this.calSubImpact;
+const cSigh=isV66?.78:this.calSighDetail,cPlane=isV66?0:this.calPlaneSep,cAmb=isV66?.86:this.calAmbClarity,cSub=isV66?.90:this.calSubImpact;
 const cImpAtk=isV66?1:this.calImpactAttack,cImpBody=isV66?1:this.calImpactBody;
 // Calibrage géométrique XTC personnalisé (distance écran distS + décalage latéral tête poseX + calibration utilisateur xtcCalOffsetUs)
 this.distS+=.18*(this.tDist-this.distS);
@@ -603,22 +603,29 @@ const hissSteady=actD*(1-sigFloorGate)*(1-modGate),hissAtt=1-.16*hissSteady;
 // Anti-empilement & préservation du facteur de crête du signal original (inCrestLin) : évite toute compression d'ambiance sur les gros climax (> -6 dBFS)
 const climaxGuard=1-.65*this.ss(-9,-2,totDb)*this.ss(2.0,4.5,this.inCrestLin);
 const macroBreath=1+actD*sigFloorGate*climaxGuard*((.12+.24*emoU+.06*wFan+.05*wCon)*this.swellEdge+.055*emoU*this.ss(.06,.30,swPos));
-// Verrou 1 : Gating vocal strict (0.0 sur musique/décor stéréo large sans dialogue centré, ~1.0 sur parole centrée)
+// Verrou 1 : Gating vocal strict (0.0 sur musique/décor stéréo large sans dialogue centré, ~1.0 sur parole centrée) — Caractère Voix actif sur tous modes
 const cVoiceBase=isV66?.72:1.0;
-const vBassDelta=isNext?(cVoice-1.0):0;
+const vCharDelta=this.calVoiceBody-1.0;
+const vBassDelta=vCharDelta;
 const vocStrictGate=sigFloorGate*dlgAny*this.centerLock*this.ss(.34,.68,mPurity)*(1-.85*this.singScore)*(1-.36*scMus);
 this.vocStrictGate=vocStrictGate;
-const cVoiceVoc=isV66?.72:Math.max(.45,1.0+vBassDelta*vocStrictGate);
-const vBassBoost=Math.max(0,vBassDelta)*vocStrictGate;
-// 1. Centre Direct (C - Premier Plan) : présence analogique 1800 Hz v66 + bouclier vocal Tab S8 Ultra (1450/2850 Hz) + coffre 110–450 Hz isolés sur C
+const cVoiceVoc=Math.max(.36,cVoiceBase*(1+vCharDelta*vocStrictGate));
+const vBassBoost=Math.max(0,vCharDelta)*vocStrictGate;
+const vCharSigned=vCharDelta*vocStrictGate;
+// 1. Centre Direct (C - Premier Plan) : Caractère Voix multi-modes (coffre + présence douce anti-fatigue + volume adaptatif sur voix en retrait) isolé sur C
 const vocDrive=isNext?Math.max(dlgEffNext,.34*this.tuneSing):Math.max(this.dlgConf,.62*this.dlgFast,.32*this.tuneSing);
 const vocBase=(isNext?4.2:2.9)+1.6*wEmo+1.7*wAct+1.1*wFan+2.0*wVoi;
 const vocDb=actD*conGuard*Math.min(isNext?7.0:5.4,vocBase*(1+(isNext?.26:.28)*lowVol)+(isNext?.45:.48)*modL)*Math.min(isNext?1.36:1.28,vScale)*(1-(isNext?.10:.14)*this.vfDom)*vocDrive;
 const gVocLift=vocDb>.05?Math.exp(.11512925*vocDb)-1:0;
+const vCharQuietW=(1+.42*intimate+.28*(1-this.ss(-26,-13,totDb)))*(1-.55*this.ss(-11,-3,totDb));
+const vCharLvlDb=actD*conGuard*(vCharDelta>=0?(2.65*vBassBoost*vCharQuietW):(2.10*vCharSigned));
+const gVocChar=Math.abs(vCharLvlDb)>.02?(Math.exp(.11512925*vCharLvlDb)-1):0;
 const gChest=actD*cVoiceVoc*(1+1.35*vBassBoost)*conGuard*(((isNext?.24:.21)+.30*wEmo+.14*wVoi+.12*wAct+(isNext?.06:.10)*lowVol+(isNext?.08:.09)*intimate)*(1+.12*scInt)+.04*lvNext)*dlgAny*Math.min(1.36,vScale);
-const gVocSub=nx*actD*cVoiceVoc*(1+1.55*vBassBoost)*conGuard*sigFloorGate*(.22+.24*wEmo+.10*wVoi+.04*lowVol+.06*intimate)*dlgAny*this.centerLock*Math.min(1.36,vScale);
-const gLowMid=nx*actD*conGuard*sigFloorGate*Math.max(-.18,(.12+.92*vBassDelta)*vocStrictGate)*Math.min(1.35,vScale);
-const gPres=actD*vScale*conGuard*((isNext?.28:.10)+.14*wAct+.12*wVoi+.14*wEmo+.08*wFan+.06*wCon+(isNext?.08:.06)*lowVol)*dlgAny;
+const vocSubBase=nx*(.22+.24*wEmo+.10*wVoi+.04*lowVol+.06*intimate)+(1-nx)*.20*vBassBoost;
+const gVocSub=actD*cVoiceVoc*(1+(isNext?1.55:.45)*vBassBoost)*conGuard*sigFloorGate*vocSubBase*dlgAny*this.centerLock*Math.min(1.36,vScale);
+const gLowMid=actD*conGuard*sigFloorGate*Math.max(-.22,((isNext?.12:0)+.78*vCharDelta)*vocStrictGate)*Math.min(1.35,vScale);
+const vCharPres=Math.max(-.16,.24*vCharSigned)*(1-.55*this.cHarshCut)*(1-.45*this.cSibCut);
+const gPres=actD*vScale*conGuard*(((isNext?.28:.10)+.14*wAct+.12*wVoi+.14*wEmo+.08*wFan+.06*wCon+(isNext?.08:.06)*lowVol)*dlgAny+vCharPres);
 const s8uActiveNow=(isNext&&this.s8uCalEnabled&&this.spkMix>.5)?(this.isLandscape?1:.82):0;
 const centerCohGate=nx*actD*sigFloorGate*this.centerLock*this.ss(.32,.68,mPurity);
 const v66VocGate=centerCohGate*Math.max(dlgAny,this.ss(.05,.20,this.syllMod)*this.ss(2.0,8.5,snrVoc),.65*vGate);
@@ -660,7 +667,7 @@ const kn=N-k,cr=cRe[k],ci=cIm[k],rlr=rlRe[k],rli=rlIm[k],rrr=rrRe[k],rri=rrIm[k]
 let ylr,yli,yrr,yri;
 if(k<kLo){
 const gLoCalm=1;
-if(isNext&&k>=kVocLo&&gVocSub>1e-3){
+if((isNext||vBassBoost>1e-3)&&k>=kVocLo&&gVocSub>1e-3){
 const spSub=Math.max(spCs[k],.48*dlgAny);
 const gSubC=Math.min(2.25,1+gVocSub*spSub*wVocSub[k]);
 const subMudCarve=vBassBoost>0?Math.min(.20,.24*vBassBoost*spSub*wVocSub[k]):0;
@@ -676,14 +683,14 @@ const vProt=1-.42*spK*dlgAny;
 const vProtChas=vProt*(1-Math.min(.75,vBassBoost));
 const cFloorDuck=spK<.06?bDk*.22*(1-spK*16.6)*wVoc[k]:0;
 const gDetK=this.detGain*dmK,binHiss=gDetK>.05?1:hissAtt;
-const spChest=isNext?Math.max(spK,.58*dlgAny):spK;
+const spChest=(isNext||vBassBoost>0)?Math.max(spK,.58*dlgAny):spK;
 const cCalmTrim=isNext?(1-calmCenterBgCut*(1-.75*spK)):1;
-let gc=macroBreath*binHiss*cCalmTrim*(1-cFloorDuck+gVocLift*(isNext?Math.max(spK,.42*dlgAny):spK)*wVoc[k]+gDetK*(1+.32*cVoiceVoc*wChest[k])+gVocSub*spChest*wVocSub[k]+gChest*spChest*wChest[k]+gLowMid*spChest*wLowMid[k]+gPres*(isNext?Math.max(spK,.38*dlgAny):spK)*wPres[k]+frontNearBoost*Math.max(spK,.38*dlgAny)*wFrontNear[k]+gAirC*spK*wAir[k]-actD*(this.cHarshCut*vProt*wHarsh[k]+.68*this.cSibCut*wSib[k]+this.cChasCut*vProtChas*wChas[k]));
+let gc=macroBreath*binHiss*cCalmTrim*(1-cFloorDuck+(gVocLift*(isNext?Math.max(spK,.42*dlgAny):spK)+gVocChar*Math.max(spK,.48*vocStrictGate))*wVoc[k]+gDetK*(1+.32*cVoiceVoc*wChest[k])+gVocSub*spChest*wVocSub[k]+gChest*spChest*wChest[k]+gLowMid*spChest*wLowMid[k]+gPres*((isNext||vCharDelta!==0)?Math.max(spK,.38*dlgAny):spK)*wPres[k]+frontNearBoost*Math.max(spK,.38*dlgAny)*wFrontNear[k]+gAirC*spK*wAir[k]-actD*(this.cHarshCut*vProt*wHarsh[k]+.68*this.cSibCut*wSib[k]+this.cChasCut*vProtChas*wChas[k]));
 if(isNext){
 const v66BinW=Math.max(spK,.76*dlgAny,.62*centerCohGate);
 gc*=1+v66BinW*gV66PresMul*wV66Pres[k]+gS8uShieldMul*wS8uComp[k]+hrtfConchaGain*spK*wHrtfConcha[k];
 }
-const gcMax=isNext?3.85:1.98;
+const gcMax=isNext?3.85:(vBassBoost>0?2.45:1.98);
 if(gc<.50)gc=.50;else if(gc>gcMax)gc=gcMax;
 // Mode "Dialogue Priority" Temps-Fréquence : ne réduit l'immersion QUE sur les fréquences k et les instants où la parole (speechPrior[k]) est active
 const tfDlgPrio=useDlgPrio?Math.min(1,dlgAny*speechPrior[k]*(.35+.65*this.ss(.10,.48,spK))*1.35):0;
@@ -751,7 +758,8 @@ const calmBasMul=1-.55*calmBed;
 this.tHarmBass=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.56:.64)+.44*wEmo+.28*wAct+.18*wFan-.42*wVoi-.16*wCon)*(1+(isNext?.22:.24)*emoU)*(1-(isNext?.64:.52)*this.dlgConf);
 this.tBassBody=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*((isNext?.28:.32)+.30*wEmo+.20*wAct+.12*wFan-.24*wVoi+(isNext?0:.10*vocChestLock))*(1+(isNext?.22:.24)*emoU)*(1-(isNext?.60:.48)*this.dlgConf*(1-.5*wAct));
 this.tBassPunch=actD*sigFloorGate*spk*subScale*cImpAtk*lowBassGain*(1+(isNext?.34:.24)*scAct)*(.68+.62*wAct+.44*wEmo+.20*wFan-.28*wVoi)*(1-.52*this.dlgConf*(1-.45*wAct)+(isNext?0:.16*vocChestLock));
-this.tVocLowChest=nx*actD*sigFloorGate*cVoiceVoc*(1+1.50*vBassBoost)*conGuard*Math.min(1.38,vScale)*(.22+.22*wEmo+.10*wVoi+.05*lowVol+.06*intimate)*dlgAny*this.centerLock;
+const vocLowChestBase=nx*(.22+.22*wEmo+.10*wVoi+.05*lowVol+.06*intimate)+(1-nx)*.18*vBassBoost;
+this.tVocLowChest=actD*sigFloorGate*cVoiceVoc*(1+(isNext?1.50:.40)*vBassBoost)*conGuard*Math.min(1.38,vScale)*vocLowChestBase*dlgAny*this.centerLock;
 this.tHpSub=actD*sigFloorGate*(1-spk)*subScale*cImpBody*lowBassGain*calmBasMul*(1+.10*scMus)*(.54+.95*wEmo+.38*wAct+.22*wFan+.14*wCon-.32*wVoi+(isNext?0:.14*vocChestLock))*(1+.48*emoU)*(1-(isNext?.44:.18)*this.dlgConf);
 const hrtfXfMul=isNext?(this.hrtfProfile===1?1.32:this.hrtfProfile===2?1.48:1.15)*(1+.14*wEmo):1;
 this.tXfeed=actD*(1-spk)*immC*hrtfXfMul*((isNext?.16:.12)+.045*wCon+.065*emoU+.035*wFan);
@@ -940,7 +948,7 @@ const artEnv=isNextP
 const harmClean=this.bq(27,this.bq(17,harmRaw*(1+.18*eCBas)))*artEnv;
 const spkLoL=spkMix>1e-4?this.bq(12,this.bq(11,lowL0)):0,spkLoR=spkMix>1e-4?this.bq(14,this.bq(13,lowR0)):0;
 const vocChestIn=spkMix*.5*(spkLoL+spkLoR)+hpMix*lowM;
-const vocLowChestSig=isNextP&&this.gVocLowChest>1e-4?this.gVocLowChest*this.bq(24,vocChestIn):0;
+const vocLowChestSig=this.gVocLowChest>1e-4?this.gVocLowChest*this.bq(24,vocChestIn):0;
 const subAddSpk=spkMix>1e-4?(isNextP
 ?(this.gHarmBass*harmClean+this.gBassBody*(.08+.24*eCBas+.22*this.bWave+2.35*this.bAtt)*bassBody+this.gBassPunch*(.02+3.95*bGate*this.bAtt)*bassPunch)
 :(this.gHarmBass*harmClean+this.gBassBody*(.22+.24*eCBas+.20*this.bWave+2.10*this.bAtt)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch)):0;
@@ -1178,9 +1186,9 @@ this.inCrestDb=8.685889638*Math.log(this.inCrestLin);
 this.outCrestLin=Math.min(8,Math.max(1,this.outPkFast/Math.sqrt(this.outPwrSlow+1e-12)));
 this.outCrestDb=8.685889638*Math.log(this.outCrestLin);
 // Intégration énergétique K-pondérée BS.1770-4 (tau ~ 4,5 s, sans pompage ni perte de LRA) par mode A/B
-// Verrou 4 : Compensation du sur-gain manuel Grave Voix ET du rehaussement vocal automatique dans la sonde BS.1770 pour ne jamais baisser le reste du mix
+// Verrou 4 : Compensation du sur-gain manuel Caractère Voix (tous modes) ET du rehaussement vocal automatique dans la sonde BS.1770 pour ne jamais baisser le reste du mix
 {const mIdx=this.calMode&3,inMean=blkInKw/n;
-const vMan=(isNextP&&this.calVoiceBody>1.0)?0.55*(this.calVoiceBody-1.0)*Math.max(this.vocStrictGate||0,this.scDlg*.65):0;
+const vMan=(this.calVoiceBody>1.0)?0.92*(this.calVoiceBody-1.0)*Math.max(this.vocStrictGate||0,(isNextP?this.scDlg:this.dlgConf)*.65):0;
 const vAuto=(isNextP?0.42:0.32)*Math.max(this.vocStrictGate||0,isNextP?0:this.dlgConf*.75);
 const vBoostComp=1/(1+vMan+vAuto);
 const outMean=(blkOutKw/n)*vBoostComp;

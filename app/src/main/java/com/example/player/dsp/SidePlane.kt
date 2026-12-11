@@ -117,9 +117,9 @@ class SidePlane : DspStage {
             val glareCut = sideDevGlareCut.process(boxCut)
             sideOut += frame.deviceEqMixSm * (glareCut - sideOut)
         }
-        // Proactive 225 Hz Side mud carve during active dialogue (+ extra when Grave Voix > 1.0)
-        if (isNextOrCustom && vocGate > 1e-3) {
-            val baseCarve = 0.14 * vocGate
+        // Proactive 225 Hz Side mud carve during active dialogue (+ extra in all modes when Caractère Voix > 1.0)
+        if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
+            val baseCarve = if (isNextOrCustom) 0.14 * vocGate else 0.0
             val extraCarve = if (frame.vBassDelta > 0.0) {
                 (0.18 * frame.vBassDelta * vocGate).coerceAtMost(0.18)
             } else {

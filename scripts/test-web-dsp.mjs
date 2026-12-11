@@ -1237,6 +1237,78 @@ test("24. Anti-fatigue shield tames harsh 3.45 kHz dialogue peaks and Web player
   );
 });
 
+// 25. Caractère Voix works across v66, Actuel & Aura Next with adaptive vocal level + BS.1770 compensation & zero music leak
+test("25. Caractère Voix 160% boosts centered speech (incl. quieter dialogue) across v66/Actuel/Next without music leak", () => {
+  const n = Math.floor(FS * 2.2);
+  // A) Recessed / quieter syllabic centered speech
+  const spL = new Float32Array(n);
+  const spR = new Float32Array(n);
+  let ph0 = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.25 + 0.75 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.1 * t)), 2);
+    const f0 = 156 + 22 * Math.sin(2 * Math.PI * 3.0 * t);
+    ph0 += (2 * Math.PI * f0) / FS;
+    const s =
+      0.085 *
+      syll *
+      (0.52 * Math.sin(ph0) +
+        0.42 * Math.sin(2 * ph0) +
+        0.34 * Math.sin(2 * Math.PI * 1120 * t) +
+        0.22 * Math.sin(2 * Math.PI * 2100 * t));
+    spL[i] = s;
+    spR[i] = s;
+  }
+  // B) Wide decorrelated non-vocal stereo music
+  const musL = new Float32Array(n);
+  const musR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    musL[i] = 0.16 * Math.sin(2 * Math.PI * 240 * t) + 0.11 * Math.sin(2 * Math.PI * 820 * t) + 0.07 * Math.sin(2 * Math.PI * 2400 * t);
+    musR[i] = -0.16 * Math.sin(2 * Math.PI * 240 * t) + 0.11 * Math.cos(2 * Math.PI * 820 * t) - 0.07 * Math.cos(2 * Math.PI * 2400 * t);
+  }
+
+  for (const mode of ["v66", "current", "next"]) {
+    const baseDlg = runWorklet({ inL: spL, inR: spR, calMode: mode, voiceBody: 1.0, abMatch: true });
+    const boostDlg = runWorklet({ inL: spL, inR: spR, calMode: mode, voiceBody: 1.6, abMatch: true });
+    const dlgGainDb =
+      kWeightedLufs(boostDlg.outL, boostDlg.outR, 0.5, 2.1) -
+      kWeightedLufs(baseDlg.outL, baseDlg.outR, 0.5, 2.1);
+    assert.ok(
+      dlgGainDb >= 0.85,
+      `${mode}: expected Caractère Voix 160% with abMatch=true to lift quieter speech >= +0.85 LU, got ${dlgGainDb.toFixed(2)} LU`
+    );
+
+    const baseMus = runWorklet({ inL: musL, inR: musR, calMode: mode, voiceBody: 1.0, abMatch: false });
+    const boostMus = runWorklet({ inL: musL, inR: musR, calMode: mode, voiceBody: 1.6, abMatch: false });
+    const musDeltaDb = Math.abs(
+      kWeightedLufs(boostMus.outL, boostMus.outR, 0.5, 2.1) -
+      kWeightedLufs(baseMus.outL, baseMus.outR, 0.5, 2.1)
+    );
+    assert.ok(
+      musDeltaDb < 0.08,
+      `${mode}: expected Caractère Voix 160% to leave non-vocal stereo music untouched (< 0.08 LU), got ${musDeltaDb.toFixed(4)} LU`
+    );
+  }
+});
+
+// 26. Traversée HUD pill exposes Caractère Voix and preserves active mode without forcing Aura Next
+test("26. Traversée HUD pill displays Caractère Voix, stays active in all modes, and never forces mode switch", () => {
+  const hudSrc = moduleSources[4];
+  assert.ok(
+    hudSrc.includes('voiceBassTitle.textContent = "Caractère Voix"'),
+    "HUD pill must display 'Caractère Voix'"
+  );
+  assert.ok(
+    /voiceBassInput\.addEventListener\("input"[\s\S]{0,220}applyCalState\(Object\.assign\(\{\},\s*calState,\s*\{\s*voiceBody:\s*nextVal\s*\}\)/.test(hudSrc),
+    "HUD Caractère Voix slider must preserve calState.mode without forcing 'next'"
+  );
+  assert.ok(
+    hudSrc.includes('voiceBassWrap.style.opacity = "1"') && hudSrc.includes("voicePresNode"),
+    "HUD Caractère Voix pill must remain full opacity in all modes and Cinema chain must wire voicePresNode"
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

@@ -442,11 +442,7 @@ fun AuraDspProSection(
 
                 HorizontalDivider(color = colorScheme.outlineVariant)
 
-                val effVoice = when (settings.calMode) {
-                    AuraCalMode.V66 -> 0.72f
-                    AuraCalMode.CURRENT -> 1.00f
-                    AuraCalMode.NEXT, AuraCalMode.CUSTOM -> settings.calVoiceBody
-                }
+                val effVoice = settings.calVoiceBody
                 val effSigh = when (settings.calMode) {
                     AuraCalMode.V66 -> 0.78f
                     AuraCalMode.CURRENT, AuraCalMode.NEXT -> 1.00f
@@ -472,7 +468,7 @@ fun AuraDspProSection(
                     label = stringResource(R.string.cal_slider_voice_body),
                     value = effVoice.coerceIn(0.50f, 1.80f),
                     valueRange = 0.50f..1.80f,
-                    valueText = String.format(Locale.FRANCE, "×%.2f", effVoice),
+                    valueText = String.format(Locale.FRANCE, "%d %%", (effVoice.coerceIn(0.50f, 1.80f) * 100f + 0.5f).toInt()),
                     onValueChange = onCalVoiceBodyChange,
                     testTag = "slider_cal_voice_body",
                 )

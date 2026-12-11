@@ -4,6 +4,7 @@ import com.example.data.AuraCalMode
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.pow
 
 /**
  * Center Vocal Plane stage:
@@ -17,6 +18,7 @@ class VocalPlane : DspStage {
     private val midVoiceWarmth = MonoBiquad()
     private val midV66Clarity = MonoBiquad()
     private val midVoicePresence = MonoBiquad()
+    private val midCharPresence = MonoBiquad()
     private val midBreathAir = MonoBiquad()
     private val midEmoHarshGuard = MonoBiquad()
     private val midSpeechBand = MonoBiquad()
@@ -26,19 +28,23 @@ class VocalPlane : DspStage {
     private var speechAlpha = 0.0001
     private var slowAlpha = 0.00003
     private var fastSpeakerAlpha = 0.0008
+    private var charLevelAlpha = 0.0006
 
     private var speechEnv = 0.0
     private var midEnvSlow = 0.0
     private var centerPurityEnv = 0.0
     private var autoMusicEnv = 0.0
+    private var charLevelGainSm = 1.0
     private var lastAppliedChestBoostDb = Double.NaN
     private var lastAppliedWarmthBoostDb = Double.NaN
+    private var lastAppliedCharPresDb = 0.0
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
         speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
         fastSpeakerAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
+        charLevelAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
         midSpeechBand.setBandPass(sampleRateHz, 780.0, 0.90)
         midVocalRefHp.setHighPass(sampleRateHz, 220.0, 0.7071)
         reset()
@@ -49,6 +55,7 @@ class VocalPlane : DspStage {
         midVoiceWarmth.resetState()
         midV66Clarity.resetState()
         midVoicePresence.resetState()
+        midCharPresence.resetState()
         midBreathAir.resetState()
         midEmoHarshGuard.resetState()
         midSpeechBand.resetState()
@@ -57,8 +64,10 @@ class VocalPlane : DspStage {
         midEnvSlow = 0.0
         centerPurityEnv = 0.0
         autoMusicEnv = 0.0
+        charLevelGainSm = 1.0
         lastAppliedChestBoostDb = Double.NaN
         lastAppliedWarmthBoostDb = Double.NaN
+        lastAppliedCharPresDb = 0.0
     }
 
     fun recomputeFilters(
@@ -86,6 +95,8 @@ class VocalPlane : DspStage {
         lastAppliedWarmthBoostDb = look.warmthExtraDb
         midV66Clarity.setPeaking(fs, 1800.0, 0.82, v66ClarityDb)
         midVoicePresence.setPeaking(fs, 2350.0, 0.95, presenceGainDb)
+        midCharPresence.setPeaking(fs, 2050.0, 0.95, 0.0)
+        lastAppliedCharPresDb = 0.0
         midBreathAir.setHighShelf(fs, look.airFreqHz, breathGainDb)
         midEmoHarshGuard.setPeaking(fs, 3350.0, 1.55, look.harshCutDb)
     }
@@ -149,24 +160,44 @@ class VocalPlane : DspStage {
         midOut = midVoiceWarmth.process(midOut)
         midOut = midV66Clarity.process(midOut)
         midOut = midVoicePresence.process(midOut)
+        if (abs(lastAppliedCharPresDb) > 0.02) {
+            midOut = midCharPresence.process(midOut)
+        }
         midOut = midBreathAir.process(midOut)
         if (frame.look.harshCutDb != 0.0) {
             midOut = midEmoHarshGuard.process(midOut)
         }
-        frame.midOut = midOut * frame.midGainSm
+
+        // Speech-gated adaptive vocal level lift ("Caractère Voix", all modes, 0 dB at neutral 1.00 & 0 dB on wide stereo)
+        val targetCharGain = if (abs(frame.vBassDelta) > 1e-4 && vocGate > 1e-4) {
+            val charLvlDb = if (frame.vBassDelta > 0.0) {
+                val quietBoost = 1.0 + 0.45 * (1.0 - smoothStep(0.035, 0.16, midEnvSlow))
+                val peakTaper = 1.0 - 0.52 * smoothStep(0.18, 0.42, midEnvSlow)
+                (2.45 * frame.vBassDelta * vocGate * quietBoost * peakTaper).coerceIn(0.0, 3.0)
+            } else {
+                (1.90 * frame.vBassDelta * vocGate).coerceIn(-2.0, 0.0)
+            }
+            10.0.pow(charLvlDb / 20.0)
+        } else {
+            1.0
+        }
+        charLevelGainSm += charLevelAlpha * (targetCharGain - charLevelGainSm)
+        frame.midOut = midOut * frame.midGainSm * charLevelGainSm
     }
 
-    /** Control-rate (/64) dynamic gating for 175 Hz chest & 330 Hz warmth so bass never bloats non-vocal Mid. */
+    /** Control-rate (/64) dynamic gating for 175 Hz chest, 330 Hz warmth & 2050 Hz gentle presence across all modes. */
     fun updateControlRate(frame: DspFrame) {
         val chestVoicePortion = if (frame.isNextOrCustom) {
             frame.voiceChestSpanDb * (0.35 + 0.65 * frame.vocGateSmooth)
         } else {
             frame.voiceChestSpanDb
         }
-        val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * 6.0 * frame.vocGateSmooth)
+        val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * 5.2 * frame.vocGateSmooth)
             .coerceIn(-3.0, 7.8)
-        val warmthDb = (frame.look.warmthExtraDb + frame.vBassDelta * 4.8 * frame.vocGateSmooth)
+        val warmthDb = (frame.look.warmthExtraDb + frame.vBassDelta * 4.2 * frame.vocGateSmooth)
             .coerceIn(-2.5, 6.2)
+        val charPresDb = (frame.vBassDelta * 2.2 * frame.vocGateSmooth)
+            .coerceIn(-1.8, 2.2)
         if (lastAppliedChestBoostDb.isNaN() || abs(chestDb - lastAppliedChestBoostDb) > 0.05) {
             midVoiceChest.setPeaking(sampleRateHz, 175.0, 1.05, chestDb)
             lastAppliedChestBoostDb = chestDb
@@ -174,6 +205,10 @@ class VocalPlane : DspStage {
         if (lastAppliedWarmthBoostDb.isNaN() || abs(warmthDb - lastAppliedWarmthBoostDb) > 0.05) {
             midVoiceWarmth.setPeaking(sampleRateHz, 330.0, 1.05, warmthDb)
             lastAppliedWarmthBoostDb = warmthDb
+        }
+        if (abs(charPresDb - lastAppliedCharPresDb) > 0.04) {
+            midCharPresence.setPeaking(sampleRateHz, 2050.0, 0.95, charPresDb)
+            lastAppliedCharPresDb = charPresDb
         }
     }
 }
