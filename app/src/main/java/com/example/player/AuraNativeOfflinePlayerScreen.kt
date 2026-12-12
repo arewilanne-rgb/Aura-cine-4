@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
@@ -117,6 +118,7 @@ fun AuraNativeOfflinePlayerScreen(
     video: LocalVideoItem,
     uiState: AuraUiState,
     onQuickToggleAB: () -> Unit,
+    onToggleLiveHeadTracking: (Boolean) -> Unit,
     onOpenStudio: () -> Unit,
     onSaveProgress: (videoId: String, positionMs: Long, durationMs: Long) -> Unit,
     onTelemetryUpdate: (isPlaying: Boolean, abGainDb: Float, abScene: String) -> Unit,
@@ -175,14 +177,21 @@ fun AuraNativeOfflinePlayerScreen(
         )
     }
 
-    // Push live settings & audio device state to native DSP processor
-    LaunchedEffect(uiState.settings, uiState.telemetry.isExternalOutput, uiState.telemetry.isLandscape, uiState.telemetry.volumeDb) {
+    // Push live settings, head pose & audio device state to native DSP processor
+    LaunchedEffect(
+        uiState.settings,
+        uiState.liveHeadPose,
+        uiState.telemetry.isExternalOutput,
+        uiState.telemetry.isLandscape,
+        uiState.telemetry.volumeDb,
+    ) {
         dspProcessor.updateConfig(
             AuraNativeDspProcessor.DspConfig.from(
                 settings = uiState.settings,
                 isExternalOutput = uiState.telemetry.isExternalOutput,
                 isLandscape = uiState.telemetry.isLandscape,
                 volumeDb = uiState.telemetry.volumeDb,
+                liveHeadPose = uiState.liveHeadPose,
             )
         )
     }
@@ -693,6 +702,45 @@ fun AuraNativeOfflinePlayerScreen(
                                     color = if (isSideA) colorScheme.onSecondaryContainer else colorScheme.onSurface,
                                     maxLines = 1,
                                 )
+                            }
+                        }
+
+                        // Discrete Live Camera Head Tracking Toggle (speakers only)
+                        if (!uiState.telemetry.isExternalOutput) {
+                            val trackOn = uiState.settings.liveHeadTrackingEnabled
+                            val trackLocked = trackOn && uiState.liveHeadPose.active && uiState.liveHeadPose.faceDetected
+                            Surface(
+                                shape = CircleShape,
+                                color = if (trackOn) {
+                                    colorScheme.secondaryContainer.copy(alpha = 0.88f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        trackLocked -> colorScheme.secondary
+                                        trackOn -> colorScheme.primary.copy(alpha = 0.7f)
+                                        else -> Color.White.copy(alpha = 0.30f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onToggleLiveHeadTracking(!trackOn)
+                                        bumpHud()
+                                    }
+                                    .testTag("native_player_head_track"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Face,
+                                        contentDescription = stringResource(R.string.cd_native_head_track),
+                                        tint = if (trackOn) colorScheme.secondary else Color.White.copy(alpha = 0.82f),
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
                             }
                         }
 

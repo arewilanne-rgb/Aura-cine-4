@@ -245,6 +245,7 @@ class AuraBridge(
     private val deviceProbe: DeviceAudioProbe,
     private val onReportEvent: (kind: String, detail: String) -> Unit,
     private val onStreamFound: (url: String, pageUrl: String) -> Unit,
+    private val livePoseProvider: () -> com.example.data.LiveHeadPose = { com.example.data.LiveHeadPose() },
 ) {
     private val unlockedMediaHosts = ConcurrentHashMap.newKeySet<String>()
     private val lockedMediaHosts = ConcurrentHashMap.newKeySet<String>()
@@ -252,6 +253,7 @@ class AuraBridge(
     private data class CachedPayload(
         val settings: AuraSettings,
         val device: DeviceAudioSnapshot,
+        val livePose: com.example.data.LiveHeadPose,
         val pause: Int,
         val blocked: Boolean,
         val json: String,
@@ -280,6 +282,7 @@ class AuraBridge(
         val normalizedHost = host?.trim()?.lowercase().orEmpty()
         val s = settingsProvider()
         val device = deviceProbe.currentSnapshot()
+        val livePose = livePoseProvider()
         val pause = pauseCounterProvider()
         val blocked = normalizedHost.isNotEmpty() && s.blockedHosts.contains(normalizedHost)
 
@@ -287,6 +290,7 @@ class AuraBridge(
         if (prev != null &&
             prev.settings === s &&
             prev.device == device &&
+            prev.livePose == livePose &&
             prev.pause == pause &&
             prev.blocked == blocked
         ) {
@@ -342,6 +346,19 @@ class AuraBridge(
             put("cal", calJson)
             put("ab", abJson)
             put("s8uCal", s.tabS8UltraCalEnabled)
+            put("roomEqOn", s.roomEqEnabled)
+            put("roomEq", org.json.JSONArray().apply {
+                com.example.data.AuraSettings.sanitizeRoomEqBands(s.roomEqBandsDb).forEach { put(it.toDouble()) }
+            })
+            put("liveHeadTrack", s.liveHeadTrackingEnabled)
+            put("respiration", s.sceneRespiration.index)
+            if (s.liveHeadTrackingEnabled && livePose.active && !device.isExternalOutput) {
+                put("pose", JSONObject().apply {
+                    put("x", livePose.xMeters.toDouble())
+                    put("d", livePose.distMeters.toDouble())
+                    put("live", livePose.faceDetected)
+                })
+            }
             put("vol", device.volumeDb.toDouble())
             put("enhance", s.enhance)
             put("bright", s.bright)
@@ -355,7 +372,7 @@ class AuraBridge(
             put("pause", pause)
         }.toString()
 
-        cachedPayload = CachedPayload(s, device, pause, blocked, json)
+        cachedPayload = CachedPayload(s, device, livePose, pause, blocked, json)
         return json
     }
 

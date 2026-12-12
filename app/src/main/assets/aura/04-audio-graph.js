@@ -3501,6 +3501,12 @@ pico.instantiate_detection_memory = function(size)
     if (panel.abQuickBtn) {
       panel.abQuickBtn.hidden = collapsed;
     }
+    if (panel.headTrackBtn) {
+      panel.headTrackBtn.hidden = collapsed || !!settings.external;
+    }
+    if (panel.respBtn) {
+      panel.respBtn.hidden = collapsed;
+    }
     if (panel.voiceBassWrap) {
       panel.voiceBassWrap.hidden = collapsed;
     }

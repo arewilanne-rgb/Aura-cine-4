@@ -14,6 +14,7 @@ import com.example.browser.LocalMediaEntry
 import com.example.data.AuraCalMode
 import com.example.data.AuraDeviceProfile
 import com.example.data.AuraPreferencesRepository
+import com.example.data.AuraSceneRespiration
 import com.example.data.AuraSettings
 import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
@@ -21,6 +22,7 @@ import com.example.data.AuraUiState
 import com.example.data.BlockedRedirect
 import com.example.data.DetectedStream
 import com.example.data.HomeTab
+import com.example.data.LiveHeadPose
 import com.example.data.LocalVideoItem
 import com.example.data.SiteFavorite
 import com.example.player.dsp.TelemetryCsvLogger
@@ -103,7 +105,29 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun currentSettings(): AuraSettings = _uiState.value.settings
     fun currentPauseCounter(): Int = _uiState.value.pauseCounter
+    fun currentLiveHeadPose(): LiveHeadPose = _uiState.value.liveHeadPose
     fun allowedSessionBaseDomains(): Set<String> = allowedSessionBaseDomains.toSet()
+
+    fun updateLiveHeadPose(pose: LiveHeadPose) {
+        _uiState.update { state ->
+            val prev = state.liveHeadPose
+            if (prev.active == pose.active &&
+                prev.faceDetected == pose.faceDetected &&
+                kotlin.math.abs(prev.xMeters - pose.xMeters) < 0.004f &&
+                kotlin.math.abs(prev.distMeters - pose.distMeters) < 0.008f
+            ) {
+                state
+            } else {
+                state.copy(liveHeadPose = pose)
+            }
+        }
+    }
+
+    fun setCalibrationRunning(running: Boolean) {
+        _uiState.update { state ->
+            if (state.isCalibrationRunning == running) state else state.copy(isCalibrationRunning = running)
+        }
+    }
 
     fun refreshDeviceSnapshot() {
         onDeviceSnapshot(deviceProbe.refresh())
@@ -473,6 +497,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     next = next.copy(blockedAdsCount = next.blockedAdsCount + 1)
                     logLine = "$timestamp · Pub vidéo passée automatiquement"
                 }
+                "headtrack" -> {
+                    val want = detail == "1" || detail.equals("true", ignoreCase = true)
+                    nextSettings = state.settings.copy(liveHeadTrackingEnabled = want)
+                    settingsToSave = nextSettings
+                }
+                "respiration" -> {
+                    val mode = AuraSceneRespiration.fromWire(detail)
+                    nextSettings = state.settings.copy(sceneRespiration = mode)
+                    settingsToSave = nextSettings
+                }
                 "cal" -> {
                     runCatching {
                         val obj = org.json.JSONObject(detail)
@@ -748,6 +782,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         room: Float? = null,
         headOffsetMeters: Float? = null,
         xtcCalOffsetUs: Float? = null,
+        roomEqBandsDb: List<Float>? = null,
+        roomEqEnabled: Boolean? = null,
     ) {
         val current = _uiState.value.settings
         val updated = current.copy(
@@ -757,11 +793,21 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             room = room?.coerceIn(0f, 1f) ?: current.room,
             headOffsetMeters = headOffsetMeters?.coerceIn(-0.20f, 0.20f) ?: current.headOffsetMeters,
             xtcCalOffsetUs = xtcCalOffsetUs?.coerceIn(-60f, 60f) ?: current.xtcCalOffsetUs,
+            roomEqBandsDb = roomEqBandsDb?.let { AuraSettings.sanitizeRoomEqBands(it) } ?: current.roomEqBandsDb,
+            roomEqEnabled = roomEqEnabled ?: current.roomEqEnabled,
         )
         _uiState.update { it.copy(settings = updated) }
         settingsSaveJob?.cancel()
         viewModelScope.launch { repository.save(updated) }
     }
+    fun toggleRoomEq(enabled: Boolean) = updateSettings { it.copy(roomEqEnabled = enabled) }
+    fun toggleLiveHeadTracking(enabled: Boolean) {
+        updateSettings { it.copy(liveHeadTrackingEnabled = enabled) }
+        if (!enabled) {
+            _uiState.update { it.copy(liveHeadPose = LiveHeadPose()) }
+        }
+    }
+    fun setSceneRespiration(mode: AuraSceneRespiration) = updateSettings { it.copy(sceneRespiration = mode) }
     fun setImpactAttackMs(ms: Float) = updateSettings { it.copy(impactAttackMs = ms.coerceIn(3.0f, 10.0f)) }
     fun setImpactBodyMs(ms: Float) = updateSettings { it.copy(impactBodyMs = ms.coerceIn(40.0f, 120.0f)) }
     fun setDeviceProfile(profile: AuraDeviceProfile) = updateSettings { it.copy(deviceProfile = profile) }

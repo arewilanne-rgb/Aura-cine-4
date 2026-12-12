@@ -1,6 +1,8 @@
 package com.example.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.view.View
@@ -85,6 +87,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,7 +100,9 @@ import com.example.browser.AuraWebViewClient
 import com.example.data.AuraCalMode
 import com.example.data.BlockedRedirect
 import com.example.data.HomeTab
+import com.example.data.LiveHeadPose
 import com.example.player.AuraNativeOfflinePlayerScreen
+import com.example.player.LiveHeadTracker
 import com.example.ui.components.AuraControlSheet
 import com.example.ui.components.AuraStartHub
 import kotlinx.coroutines.delay
@@ -174,7 +179,44 @@ fun AuraBrowserScreen(
             deviceProbe = viewModel.deviceProbe,
             onReportEvent = { kind, detail -> viewModel.onBridgeReport(kind, detail) },
             onStreamFound = { url, pageUrl -> viewModel.onStreamFound(url, pageUrl) },
+            livePoseProvider = { viewModel.currentLiveHeadPose() },
         )
+    }
+
+    val liveHeadTracker = remember { LiveHeadTracker() }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var cameraPermAskedForHeadTrack by remember { mutableStateOf(false) }
+    val headTrackCameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (!granted) {
+            viewModel.toggleLiveHeadTracking(false)
+        } else {
+            viewModel.toggleLiveHeadTracking(true)
+        }
+    }
+
+    fun requestToggleLiveHeadTracking(enabled: Boolean) {
+        if (!enabled) {
+            cameraPermAskedForHeadTrack = false
+            viewModel.toggleLiveHeadTracking(false)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = granted
+        if (granted) {
+            viewModel.toggleLiveHeadTracking(true)
+        } else {
+            cameraPermAskedForHeadTrack = true
+            headTrackCameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     var defaultUserAgent by remember { mutableStateOf("") }
@@ -312,6 +354,59 @@ fun AuraBrowserScreen(
             activeWv.onResume()
         } else {
             activeWv.onPause()
+        }
+    }
+
+    // Lifecycle-safe low-power (~6 Hz) Live Front-Camera Head Tracking for Dynamic XTC
+    LaunchedEffect(
+        isActivityResumed,
+        uiState.settings.liveHeadTrackingEnabled,
+        uiState.telemetry.isExternalOutput,
+        uiState.telemetry.isLandscape,
+        uiState.isCalibrationRunning,
+        uiState.isHomeVisible,
+        isNativeOfflineActive,
+        hasCameraPermission,
+    ) {
+        val permNow = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (permNow != hasCameraPermission) hasCameraPermission = permNow
+
+        if (uiState.settings.liveHeadTrackingEnabled && !permNow && isActivityResumed && !cameraPermAskedForHeadTrack) {
+            cameraPermAskedForHeadTrack = true
+            headTrackCameraPermLauncher.launch(Manifest.permission.CAMERA)
+            liveHeadTracker.stop()
+            viewModel.updateLiveHeadPose(LiveHeadPose(active = false))
+            return@LaunchedEffect
+        }
+        if (!uiState.settings.liveHeadTrackingEnabled) {
+            cameraPermAskedForHeadTrack = false
+        }
+
+        val shouldRunTracker = isActivityResumed &&
+            uiState.settings.liveHeadTrackingEnabled &&
+            !uiState.telemetry.isExternalOutput &&
+            !uiState.isCalibrationRunning &&
+            (!uiState.isHomeVisible || isNativeOfflineActive) &&
+            permNow
+
+        if (shouldRunTracker) {
+            liveHeadTracker.start(
+                context = context.applicationContext,
+                isLandscape = uiState.telemetry.isLandscape,
+                fallbackDistMeters = uiState.settings.dist,
+            ) { pose ->
+                viewModel.updateLiveHeadPose(pose)
+            }
+        } else {
+            liveHeadTracker.stop()
+            viewModel.updateLiveHeadPose(LiveHeadPose(active = false))
+        }
+    }
+
+    DisposableEffect(liveHeadTracker) {
+        onDispose {
+            liveHeadTracker.stop()
         }
     }
 
@@ -522,6 +617,7 @@ fun AuraBrowserScreen(
                 uiState = uiState,
                 telemetryCsvLogger = viewModel.telemetryCsvLogger,
                 onQuickToggleAB = viewModel::quickToggleAB,
+                onToggleLiveHeadTracking = ::requestToggleLiveHeadTracking,
                 onOpenStudio = { showStudioSheet = true },
                 onSaveProgress = viewModel::updateLocalVideoProgress,
                 onTelemetryUpdate = viewModel::onNativePlayerTelemetry,
@@ -559,7 +655,11 @@ fun AuraBrowserScreen(
             onToggleStrictAbReference = viewModel::toggleStrictAbReference,
             onToggleTabS8UltraCal = viewModel::toggleTabS8UltraCal,
             onSelectDeviceProfile = viewModel::setDeviceProfile,
-            onSaveCalibration = { dist, spkHalf, hrtf, room, headOffset, xtcCalUs ->
+            onToggleRoomEq = viewModel::toggleRoomEq,
+            onToggleLiveHeadTracking = ::requestToggleLiveHeadTracking,
+            onSelectSceneRespiration = viewModel::setSceneRespiration,
+            onCalibrationRunningChanged = viewModel::setCalibrationRunning,
+            onSaveCalibration = { dist, spkHalf, hrtf, room, headOffset, xtcCalUs, roomEqBands, roomEqEnabled ->
                 viewModel.saveCalibration(
                     dist = dist,
                     spkHalfMeters = spkHalf,
@@ -567,6 +667,8 @@ fun AuraBrowserScreen(
                     room = room,
                     headOffsetMeters = headOffset,
                     xtcCalOffsetUs = xtcCalUs,
+                    roomEqBandsDb = roomEqBands,
+                    roomEqEnabled = roomEqEnabled,
                 )
             },
             onCalVoiceBodyChange = viewModel::setCalVoiceBody,

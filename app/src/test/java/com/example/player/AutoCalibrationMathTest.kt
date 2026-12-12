@@ -227,4 +227,91 @@ class AutoCalibrationMathTest {
             AcousticRoomCalibrator.suggestHrtfProfile(AcousticRoomCalibrator.OutputKind.WIRED_HEADPHONES, 0.42f, cinemaMode = false),
         )
     }
+
+    @Test
+    fun roomEqExtractorReturnsNearFlatOnFlatRoomCuts320HzPeakAndCaps4k2Treble() {
+        val chirp = AcousticRoomCalibrator.generateLogChirp()
+
+        // 1. Flat dry room -> extracted 5-band EQ stays near 0 dB (|db| <= 0.45 dB)
+        val flatRec = synthesizeRoomRecording(chirp = chirp, reverbGain = 0.0, noiseAmp = 0.0005)
+        val flatRes = AcousticRoomCalibrator.analyzeRecording(flatRec, chirp)
+        assertTrue("Flat room capture must succeed", flatRes.success)
+        assertEquals(5, flatRes.roomEqBandsDb.size)
+        for ((idx, db) in flatRes.roomEqBandsDb.withIndex()) {
+            assertTrue("Flat room band $idx should stay near 0 dB (got $db)", abs(db) <= 0.45f)
+        }
+
+        // 2. Synthetic +6 dB 320 Hz desk resonance -> band 1 (320 Hz) must receive a clean cut in [-3.5, -1.2] dB
+        val bqPeak = com.example.player.dsp.MonoBiquad().apply {
+            setPeaking(AcousticRoomCalibrator.SAMPLE_RATE.toDouble(), 320.0, 1.15, 6.0)
+        }
+        val resonantRec = flatRec.copyOf()
+        for (i in resonantRec.indices) {
+            resonantRec[i] = bqPeak.process(resonantRec[i].toDouble()).toFloat()
+        }
+        val resPeak = AcousticRoomCalibrator.analyzeRecording(resonantRec, chirp)
+        assertTrue("Resonant room capture must succeed", resPeak.success)
+        assertTrue(
+            "320 Hz desk resonance must produce a cut at band 1 (got ${resPeak.roomEqBandsDb})",
+            resPeak.roomEqBandsDb[1] in -3.5f..-1.2f,
+        )
+        for ((idx, db) in resPeak.roomEqBandsDb.withIndex()) {
+            val maxAllowed = if (idx == 4) 1.5f else 3.5f
+            assertTrue("Band $idx must respect anti-fatigue bounds [-3.5, $maxAllowed] (got $db)", db in -3.5f..maxAllowed)
+        }
+
+        // 3. Severe -9 dB dip at 4.2 kHz -> band 4 must NEVER exceed +1.5 dB anti-fatigue cap
+        val bqDip = com.example.player.dsp.MonoBiquad().apply {
+            setPeaking(AcousticRoomCalibrator.SAMPLE_RATE.toDouble(), 4200.0, 1.15, -9.0)
+        }
+        val dullRec = flatRec.copyOf()
+        for (i in dullRec.indices) {
+            dullRec[i] = bqDip.process(dullRec[i].toDouble()).toFloat()
+        }
+        val resDip = AcousticRoomCalibrator.analyzeRecording(dullRec, chirp)
+        assertTrue("4.2 kHz dip capture must succeed", resDip.success)
+        assertTrue(
+            "4.2 kHz band must strictly honor +1.5 dB anti-fatigue cap (got ${resDip.roomEqBandsDb[4]})",
+            resDip.roomEqBandsDb[4] <= 1.501f && resDip.roomEqBandsDb[4] >= 0.4f,
+        )
+    }
+
+    @Test
+    fun liveHeadPoseSmootherEnforcesDeadzoneEmaAndDarkSceneHold() {
+        val smoother = LiveHeadTracker.HeadPoseSmoother(fallbackDistMeters = 0.55f)
+
+        // Seed initial centered face pose
+        val pInit = smoother.onFaceDetected(rawXMeters = 0.0f, rawDistMeters = 0.55f, nowMs = 500L)
+        assertTrue(pInit.active)
+        assertTrue(pInit.faceDetected)
+        assertEquals(0.0f, pInit.xMeters, 1e-4f)
+        assertEquals(0.55f, pInit.distMeters, 1e-4f)
+
+        // 1. Sub-deadzone micro-jitter (<= 1.5 cm lateral, <= 2.5 cm distance) must NOT move smoothed pose
+        val pJitter = smoother.onFaceDetected(rawXMeters = 0.011f, rawDistMeters = 0.568f, nowMs = 1_000L)
+        assertTrue(pJitter.active)
+        assertTrue(pJitter.faceDetected)
+        assertEquals(0.0f, pJitter.xMeters, 1e-4f)
+        assertEquals(0.55f, pJitter.distMeters, 1e-4f)
+
+        // 2. Real lateral lean (+12 cm) and closer distance (0.44 m) converges smoothly over several ticks
+        var pMove = pJitter
+        for (k in 1..14) {
+            pMove = smoother.onFaceDetected(rawXMeters = 0.12f, rawDistMeters = 0.44f, nowMs = 1_000L + k * 160L)
+        }
+        assertTrue("Expected lateral pose to converge near +0.12 m (got ${pMove.xMeters})", pMove.xMeters > 0.10f)
+        assertTrue("Expected distance pose to converge near 0.44 m (got ${pMove.distMeters})", pMove.distMeters < 0.47f)
+
+        // 3. Dark-scene loss of face: holds last pose for up to 60 s without snapping
+        val lastDetMs = 1_000L + 14 * 160L
+        val pHold = smoother.onFaceLost(nowMs = lastDetMs + 30_000L)
+        assertTrue("Must remain active during 60 s hold", pHold.active)
+        assertFalse("Must flag faceDetected=false during dark-scene hold", pHold.faceDetected)
+        assertEquals("Held lateral offset must not jump during 60 s hold", pMove.xMeters, pHold.xMeters, 1e-4f)
+
+        // 4. After 60 s hold + 20 s return ramp (85 s total), gently returns to center
+        val pReturned = smoother.onFaceLost(nowMs = lastDetMs + 85_000L)
+        assertEquals(0.0f, pReturned.xMeters, 0.01f)
+        assertEquals(0.55f, pReturned.distMeters, 0.01f)
+    }
 }

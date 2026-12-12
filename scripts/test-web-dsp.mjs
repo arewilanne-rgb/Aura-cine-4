@@ -1350,6 +1350,161 @@ test("27. Bridge forwards xtcCalUs & headOffset and worklet applies acoustic XTC
   );
 });
 
+// 28. 5-band Room Auto-EQ cuts 320 Hz resonance on speakers, 0-diff bypassed on headphones or OFF, and wired in bridge/HUD
+test("28. 5-band Room Auto-EQ shapes speakers, bypasses headphones/off with 0-diff, and is wired in bridge & HUD", () => {
+  const bridgeSrc = moduleSources[0];
+  const hudSrc = moduleSources[4];
+  assert.ok(
+    bridgeSrc.includes("settings.roomEqOn") &&
+      bridgeSrc.includes("settings.roomEq") &&
+      bridgeSrc.includes("settings.liveHeadTrack") &&
+      bridgeSrc.includes("settings.respiration"),
+    "01-bridge-core.js must track roomEqOn, roomEq, liveHeadTrack, and respiration"
+  );
+  assert.ok(
+    hudSrc.includes("roomEqOn:") &&
+      hudSrc.includes("roomEq:") &&
+      hudSrc.includes("respiration:") &&
+      hudSrc.includes('bridge.report("headtrack"') &&
+      hudSrc.includes('bridge.report("respiration"'),
+    "05-hud-and-shield.js must forward Room Auto-EQ / Respiration and expose discrete HUD toggles"
+  );
+
+  const n = Math.floor(FS * 1.2);
+  const tL = new Float32Array(n);
+  const tR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = 0.28 * Math.sin((2 * Math.PI * 320 * i) / FS);
+    tL[i] = s;
+    tR[i] = s;
+  }
+
+  const runWithRoomEq = (speakerMode, roomEqOn, roomEq) => {
+    const Cls = loadWorkletClass();
+    const p = new Cls();
+    p.port.onmessage({ data: { cal: { mode: "next" }, s8uCal: false, abMatch: false, roomEqOn, roomEq } });
+    const outL = new Float32Array(n);
+    const outR = new Float32Array(n);
+    const params = {
+      immersion: new Float32Array([0.6]),
+      voice: new Float32Array([0.5]),
+      bloom: new Float32Array([0.5]),
+      reflections: new Float32Array([0.12]),
+      subBody: new Float32Array([0.2]),
+      speakerMode: new Float32Array([speakerMode]),
+      dolby20: new Float32Array([0]),
+      volNorm: new Float32Array([0.6]),
+      lookMode: new Float32Array([0]),
+    };
+    for (let off = 0; off + 128 <= n; off += 128) {
+      const bL = new Float32Array(128);
+      const bR = new Float32Array(128);
+      p.process([[tL.subarray(off, off + 128), tR.subarray(off, off + 128)]], [[bL, bR]], params);
+      outL.set(bL, off);
+      outR.set(bR, off);
+    }
+    return { outL, outR };
+  };
+
+  const sliceRmsDb = (buf, s, e) => {
+    let acc = 0;
+    for (let i = s; i < e; i++) acc += buf[i] * buf[i];
+    return 10 * Math.log10(acc / Math.max(1, e - s) + 1e-12);
+  };
+  const cutBands = [0, -3.5, 0, 0, 0];
+  const spkOff = runWithRoomEq(1, false, cutBands);
+  const spkOn = runWithRoomEq(1, true, cutBands);
+  const spkDeltaDb = sliceRmsDb(spkOn.outL, Math.floor(0.35 * FS), n) - sliceRmsDb(spkOff.outL, Math.floor(0.35 * FS), n);
+  assert.ok(
+    spkDeltaDb <= -2.2 && spkDeltaDb >= -4.2,
+    `Expected Room Auto-EQ -3.5 dB at 320 Hz to cut speakers cleanly (-4.2..-2.2 dB), got ${spkDeltaDb.toFixed(2)} dB`
+  );
+
+  const hpOff = runWithRoomEq(0, false, cutBands);
+  const hpOn = runWithRoomEq(0, true, cutBands);
+  const hpDiff = maxDiff(hpOff.outL, hpOn.outL);
+  assert.equal(hpDiff, 0, `Expected 0-diff bypass on headphones for Room Auto-EQ, got ${hpDiff}`);
+});
+
+// 29. Dynamic Scene Respiration expands stereo stage on wide action/music without pumping centered dialogue
+test("29. Dynamic Scene Respiration SPECTACULAR > NATURAL > OFF on wide stereo while centered dialogue stays rock-solid", () => {
+  const n = Math.floor(FS * 1.6);
+  const actL = new Float32Array(n);
+  const actR = new Float32Array(n);
+  const vocL = new Float32Array(n);
+  const vocR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const mid = 0.08 * Math.sin(2 * Math.PI * 180 * t);
+    const side = 0.16 * Math.sin(2 * Math.PI * 440 * t) + 0.12 * Math.sin(2 * Math.PI * 1350 * t);
+    actL[i] = mid + side;
+    actR[i] = mid - side;
+
+    const syll = 0.25 + 0.75 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4 * t)), 2);
+    const v = 0.14 * syll * (0.55 * Math.sin(2 * Math.PI * 175 * t) + 0.45 * Math.sin(2 * Math.PI * 950 * t) + 0.28 * Math.sin(2 * Math.PI * 2100 * t));
+    vocL[i] = v;
+    vocR[i] = v;
+  }
+
+  const runResp = (inL, inR, respiration) => {
+    const Cls = loadWorkletClass();
+    const p = new Cls();
+    p.port.onmessage({ data: { cal: { mode: "next" }, s8uCal: false, abMatch: false, respiration } });
+    const outL = new Float32Array(n);
+    const outR = new Float32Array(n);
+    const params = {
+      immersion: new Float32Array([0.75]),
+      voice: new Float32Array([0.55]),
+      bloom: new Float32Array([0.65]),
+      reflections: new Float32Array([0.16]),
+      subBody: new Float32Array([0.24]),
+      speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]),
+      volNorm: new Float32Array([0.6]),
+      lookMode: new Float32Array([0]),
+    };
+    for (let off = 0; off + 128 <= n; off += 128) {
+      const bL = new Float32Array(128);
+      const bR = new Float32Array(128);
+      p.process([[inL.subarray(off, off + 128), inR.subarray(off, off + 128)]], [[bL, bR]], params);
+      outL.set(bL, off);
+      outR.set(bR, off);
+    }
+    return { outL, outR };
+  };
+
+  const start = Math.floor(0.5 * FS);
+  const sideRms = (res) => {
+    let s = 0;
+    for (let i = start; i < n; i++) {
+      const d = 0.5 * (res.outL[i] - res.outR[i]);
+      s += d * d;
+    }
+    return Math.sqrt(s / (n - start));
+  };
+
+  const wOff = sideRms(runResp(actL, actR, 0));
+  const wNat = sideRms(runResp(actL, actR, 1));
+  const wSpect = sideRms(runResp(actL, actR, 2));
+  assert.ok(
+    wSpect > wNat && wNat > wOff * 1.03,
+    `Expected wide stereo stage SPECTACULAR (${wSpect.toFixed(4)}) > NATURAL (${wNat.toFixed(4)}) > OFF (${wOff.toFixed(4)})`
+  );
+
+  const sliceRmsDb = (buf, s, e) => {
+    let acc = 0;
+    for (let i = s; i < e; i++) acc += buf[i] * buf[i];
+    return 10 * Math.log10(acc / Math.max(1, e - s) + 1e-12);
+  };
+  const vOff = runResp(vocL, vocR, 0);
+  const vSpect = runResp(vocL, vocR, 2);
+  const vocDelta = Math.abs(sliceRmsDb(vSpect.outL, start, n) - sliceRmsDb(vOff.outL, start, n));
+  assert.ok(
+    vocDelta < 0.25,
+    `Expected centered dialogue level to remain stable across Scene Respiration modes (< 0.25 dB), got ${vocDelta.toFixed(3)} dB`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

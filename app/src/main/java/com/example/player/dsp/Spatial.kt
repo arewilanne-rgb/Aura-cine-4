@@ -69,6 +69,14 @@ class Spatial : DspStage {
     var xfTap1 = 15; private set
     var xfTap2 = 10; private set
 
+    // Orthogonal Scene Respiration envelope (modulates spatial stage only; never touches centered vocal midOut)
+    private var sceneResp = 0.0
+    private var respAtk = 0.00015
+    private var respRel = 0.00004
+    private var respEnvA = 0.0005
+    private var respSideEnv = 0.0
+    private var respMidEnv = 1e-6
+
     override fun prepare(sampleRateHz: Double) {
         val fs = sampleRateHz
         this.sampleRateHz = fs
@@ -125,6 +133,9 @@ class Spatial : DspStage {
         xfTap0 = (0.00024 * fs).toInt().coerceIn(1, xtcLen - 4)
         xfTap1 = (0.00031 * fs).toInt().coerceIn(1, xtcLen - 4)
         xfTap2 = (0.000205 * fs).toInt().coerceIn(1, xtcLen - 4)
+        respAtk = 1.0 - exp(-1.0 / (fs * 0.140))
+        respRel = 1.0 - exp(-1.0 / (fs * 0.520))
+        respEnvA = 1.0 - exp(-1.0 / (fs * 0.045))
 
         reset()
     }
@@ -143,6 +154,7 @@ class Spatial : DspStage {
         fdnW = 0; fdnLp0 = 0.0; fdnLp1 = 0.0; fdnLp2 = 0.0; fdnLp3 = 0.0
         xtcBufL.fill(0f); xtcBufR.fill(0f); xtcW = 0; xtcLpL = 0.0; xtcLpR = 0.0
         curXtcTapFL = -1.0; curXtcTapFR = -1.0
+        sceneResp = 0.0; respSideEnv = 0.0; respMidEnv = 1e-6
         snapGeometryTaps()
     }
 
@@ -210,6 +222,37 @@ class Spatial : DspStage {
         val dlgPriorityMul = frame.dlgPriorityMul
         val mask = reflBufL.size - 1
 
+        // 0. Orthogonal Scene Respiration envelope (0=OFF, 1=NATURAL, 2=SPECTACULAR)
+        respSideEnv += respEnvA * (abs(sideOut) - respSideEnv)
+        respMidEnv += respEnvA * (abs(frame.midOut) - respMidEnv)
+        val respMode = if (isNextOrCustom) frame.sceneRespirationMode else 0
+        if (respMode > 0) {
+            val sideRatio = (respSideEnv / (respMidEnv + respSideEnv + 1e-6)).coerceIn(0.0, 1.0)
+            val wideDrive = smoothStep(0.10, 0.42, sideRatio)
+            val impactDrive = if (frame.isImpact) 1.0 else smoothStep(1.02, 1.25, frame.impactBoost)
+            val calmSpeech = smoothStep(0.35, 0.78, frame.speechProb) * (1.0 - 0.70 * impactDrive)
+            val rawTarget = (wideDrive * 0.72 + impactDrive * 0.42 - calmSpeech * 0.75).coerceIn(-0.85, 1.0)
+            sceneResp += (if (rawTarget > sceneResp) respAtk else respRel) * (rawTarget - sceneResp)
+        } else {
+            sceneResp *= 0.995
+        }
+        frame.sceneRespLive = sceneResp
+        val respWidthMul = when (respMode) {
+            2 -> (1.0 + 0.36 * sceneResp).coerceIn(0.70, 1.40)
+            1 -> (1.0 + 0.18 * sceneResp).coerceIn(0.84, 1.20)
+            else -> 1.0
+        }
+        val respAmbMul = when (respMode) {
+            2 -> (1.0 + 0.44 * sceneResp).coerceIn(0.64, 1.48)
+            1 -> (1.0 + 0.22 * sceneResp).coerceIn(0.80, 1.24)
+            else -> 1.0
+        }
+        val respXtcMul = when (respMode) {
+            2 -> (1.0 + 0.26 * sceneResp).coerceIn(0.76, 1.28)
+            1 -> (1.0 + 0.14 * sceneResp).coerceIn(0.86, 1.15)
+            else -> 1.0
+        }
+
         // 1. Early reflections buffer write (zero bleed on pure centered mono dialogue)
         val sidePresent = smoothStep(0.0002, 0.0025, abs(sideOut))
         val midSeedMul = if (isNextOrCustom) (1.0 - 0.92 * vocGate) * 0.08 * sidePresent else 0.16
@@ -244,7 +287,7 @@ class Spatial : DspStage {
             rearShadowLpR += rearShadowLpA * (rRawR - rearShadowLpR)
             val rContourL = rearBlauertContour.processL(rearShadowLpL)
             val rContourR = rearBlauertContour.processR(rearShadowLpR)
-            val rScale = frame.rearMixSm * (1.0 - 0.32 * vocGate)
+            val rScale = frame.rearMixSm * respAmbMul * (1.0 - 0.32 * vocGate)
             rearSigL = rScale * (0.65 * rearShadowLpL + 0.35 * rContourL)
             rearSigR = rScale * (0.65 * rearShadowLpR + 0.35 * rContourR)
         } else {
@@ -264,7 +307,7 @@ class Spatial : DspStage {
                 0.32 * reflBufL[(reflWriteIdx - tapDome4) and mask]
             domeLpL += domeHpA * (dRawL - domeLpL)
             domeLpR += domeHpA * (dRawR - domeLpR)
-            val dScale = frame.domeMixSm * (1.0 - 0.40 * vocGate)
+            val dScale = frame.domeMixSm * respAmbMul * (1.0 - 0.40 * vocGate)
             domeSigL = dScale * (dRawL - domeLpL)
             domeSigR = dScale * (dRawR - domeLpR)
         } else {
@@ -278,7 +321,7 @@ class Spatial : DspStage {
         // 4. 4x4 Hadamard Orthogonal Micro-FDN (smoothly crossfaded by fdnCpuFade under CPU Tier >= 2)
         val rL: Double
         val rR: Double
-        val effRoomMix = frame.roomMixSm * frame.autoRoomMul
+        val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
             val d0 = fdnBuf0[(fdnW - fdnD0) and fdnMask].toDouble()
@@ -317,7 +360,7 @@ class Spatial : DspStage {
 
         // 5. Asymmetric Band-Regularized Geometric Stereo-Dipole XTC on >220 Hz Side
         val sideForXtc = sideXtcHp.process(sideOut)
-        val effXtcMix = frame.xtcMixSm * frame.xtcCpuFade
+        val effXtcMix = (frame.xtcMixSm * frame.xtcCpuFade * respXtcMul).coerceAtMost(0.68)
         val xtcAddL: Double
         val xtcAddR: Double
         if (effXtcMix > 1e-4) {
@@ -367,7 +410,7 @@ class Spatial : DspStage {
         xtcW = (xtcW + 1) and xtcMask
 
         // 6. Width & 3-Profile 64-Tap Short Binaural HRIR Headphone Engine
-        val effWidthGain = frame.widthGainSm * frame.autoWidthMul
+        val effWidthGain = frame.widthGainSm * frame.autoWidthMul * respWidthMul
         val widthKeep = if (effWidthGain < 1.0) effWidthGain else 1.0
         val sideBase = if (isNextOrCustom) {
             (frame.side + (sideOut - frame.sideSpatial)) * widthKeep

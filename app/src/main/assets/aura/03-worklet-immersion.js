@@ -17,6 +17,12 @@ this.scIntime=0;this.scDlg=1;this.scMusic=0;this.scAction=0;this.scName="dialogu
 this.dolbyAssist=0;this.hudOpen=false;this.elevScore=0;this.calmBed=0;
 // Calibration acoustique dédiée 4 haut-parleurs Galaxy Tab S8 Ultra (actif uniquement en Aura Next / Sur-Mesure sur HP intégrés)
 this.s8uCalEnabled=true;this.isLandscape=true;this.s8uMix=0;
+// Auto-EQ acoustique pièce 5 bandes mesuré au micro (140, 320, 750, 1800, 4200 Hz, ±3,5 dB max, +1,5 dB max @ 4,2 kHz, HP uniquement)
+this.roomEqEnabled=false;this.roomEqNonZero=false;this.roomEqMix=0;
+this.roomEqBands=new Float64Array(5);this.roomEqC=new Float64Array(25);this.roomEqSL=new Float64Array(20);this.roomEqSR=new Float64Array(20);
+for(let bi=0;bi<5;bi++){this.roomEqC[bi*5]=1;}
+// Respiration dynamique de scène (0: Désactivé, 1: Cinéma naturel, 2: Spectaculaire) — modulée uniquement sur l'espace, zéro pompage vocal
+this.respirationMode=1;this.sceneResp=0;
 // Alignement de sonie perçue A/B en temps réel (ITU-R BS.1770 K-pondéré, anti-pompage)
 this.abMatch=1;this.abLock=false;this.abExtDb=0;this.abSettleBlk=Math.max(4,Math.round(.14*fs/128));
 this.abModeDelta=new Float64Array([0.0,0.0,-1.0,-1.0]);
@@ -31,7 +37,7 @@ this.tpMax=0;this.tpPrev1L=0;this.tpPrev2L=0;this.tpPrev1R=0;this.tpPrev2R=0;thi
 this.corrSumLR=0;this.corrSumLL=1e-12;this.corrSumRR=1e-12;this.corrSumMid=1e-12;this.corrSumSide=0;
 this.correlation=1;this.stereoWidth=0;this.lufsIn=-24;this.lufsOut=-24;
 this.shareLo=1;this.shareHi=1;this.shareMinHi=1;this.aShareAtk=pS(.0004);this.aShareRel=pS(.032);
-if(this.port){this.port.onmessage=e=>{const d=e.data;if(!d)return;if(d.dispose)this.disposed=true;if(d.refBypass!==undefined)this.refBypass=!!d.refBypass;if(d.strictRef!==undefined)this.strictRef=!!d.strictRef;if(isFinite(+d.dist))this.tDist=Math.max(.30,Math.min(1.10,+d.dist));if(isFinite(+d.spkHalf))this.tSpkHalf=+d.spkHalf>.05?Math.max(.10,Math.min(.22,+d.spkHalf)):0;if(isFinite(+d.impactAttackMs)){this.impactAttackMs=Math.max(3,Math.min(10,+d.impactAttackMs));this.tdDecA=Math.exp(-1/((.0055*this.impactAttackMs)*this.fs));}if(isFinite(+d.impactBodyMs)){this.impactBodyMs=Math.max(40,Math.min(120,+d.impactBodyMs));this.bDec=Math.exp(-1/((this.impactBodyMs*.00072)*this.fs));}if(isFinite(+d.poseX))this.tPoseX=Math.max(-.28,Math.min(.28,+d.poseX));if(d.pose&&typeof d.pose==="object"){if(isFinite(+d.pose.d))this.tDist=Math.max(.30,Math.min(1.10,+d.pose.d));if(isFinite(+d.pose.x))this.tPoseX=Math.max(-.28,Math.min(.28,+d.pose.x));}if(isFinite(+d.xtcCalUs))this.xtcCalOffsetUs=Math.max(-60,Math.min(60,+d.xtcCalUs));if(d.dialoguePriority!==undefined)this.dialoguePriority=!!d.dialoguePriority;if(isFinite(+d.hrtfProfile))this.hrtfProfile=Math.max(0,Math.min(2,Math.round(+d.hrtfProfile)));if(isFinite(+d.cpuQualityTier))this.cpuQualityTier=Math.max(0,Math.min(2,Math.round(+d.cpuQualityTier)));if(d.dolbyAssist!==undefined)this.dolbyAssist=d.dolbyAssist?1:0;if(d.hudOpen!==undefined)this.hudOpen=!!d.hudOpen;if(d.s8uCal!==undefined)this.s8uCalEnabled=!!d.s8uCal;if(d.landscape!==undefined)this.isLandscape=!!d.landscape;if(d.abMatch!==undefined)this.abMatch=d.abMatch?1:0;if(d.abLock!==undefined){const wantLk=!!d.abLock;if(wantLk&&!this.abLock)this.abLockedDb=this.abGainDb;this.abLock=wantLk;}if(isFinite(+d.abExtDb))this.abExtDb=Math.max(-4,Math.min(6,+d.abExtDb));if(d.cal){const c=d.cal,prevM=this.calMode;if(c.mode==="ref"){this.refBypass=true;}else{if(d.refBypass===undefined)this.refBypass=false;if(c.mode==="v66"||c.mode===0)this.calMode=0;else if(c.mode==="current"||c.mode===1)this.calMode=1;else if(c.mode==="custom"||c.mode===2)this.calMode=2;else this.calMode=3;}if(this.calMode!==prevM)this.abSettleBlk=Math.max(4,Math.round(.14*this.fs/128));if(isFinite(+c.voiceBody))this.tCalVoice=Math.max(.5,Math.min(1.8,+c.voiceBody));if(isFinite(+c.sighDetail))this.tCalSigh=Math.max(.4,Math.min(1.8,+c.sighDetail));if(isFinite(+c.planeSep))this.tCalPlane=Math.max(.5,Math.min(1.8,+c.planeSep));if(isFinite(+c.ambClarity))this.tCalAmb=Math.max(.5,Math.min(1.8,+c.ambClarity));if(isFinite(+c.subImpact))this.tCalSub=Math.max(.5,Math.min(1.8,+c.subImpact));if(isFinite(+c.impactAttack))this.tCalImpAtk=Math.max(.5,Math.min(1.8,+c.impactAttack));if(isFinite(+c.impactBody))this.tCalImpBody=Math.max(.5,Math.min(1.8,+c.impactBody));if(c.dialoguePriority!==undefined)this.dialoguePriority=!!c.dialoguePriority;if(isFinite(+c.hrtfProfile))this.hrtfProfile=Math.max(0,Math.min(2,Math.round(+c.hrtfProfile)));}};}
+if(this.port){this.port.onmessage=e=>{const d=e.data;if(!d)return;if(d.dispose)this.disposed=true;if(d.refBypass!==undefined)this.refBypass=!!d.refBypass;if(d.strictRef!==undefined)this.strictRef=!!d.strictRef;if(isFinite(+d.dist))this.tDist=Math.max(.30,Math.min(1.10,+d.dist));if(isFinite(+d.spkHalf))this.tSpkHalf=+d.spkHalf>.05?Math.max(.10,Math.min(.22,+d.spkHalf)):0;if(isFinite(+d.impactAttackMs)){this.impactAttackMs=Math.max(3,Math.min(10,+d.impactAttackMs));this.tdDecA=Math.exp(-1/((.0055*this.impactAttackMs)*this.fs));}if(isFinite(+d.impactBodyMs)){this.impactBodyMs=Math.max(40,Math.min(120,+d.impactBodyMs));this.bDec=Math.exp(-1/((this.impactBodyMs*.00072)*this.fs));}if(isFinite(+d.poseX))this.tPoseX=Math.max(-.28,Math.min(.28,+d.poseX));if(d.pose&&typeof d.pose==="object"){if(isFinite(+d.pose.d))this.tDist=Math.max(.30,Math.min(1.10,+d.pose.d));if(isFinite(+d.pose.x))this.tPoseX=Math.max(-.28,Math.min(.28,+d.pose.x));}if(isFinite(+d.xtcCalUs))this.xtcCalOffsetUs=Math.max(-60,Math.min(60,+d.xtcCalUs));if(d.dialoguePriority!==undefined)this.dialoguePriority=!!d.dialoguePriority;if(isFinite(+d.hrtfProfile))this.hrtfProfile=Math.max(0,Math.min(2,Math.round(+d.hrtfProfile)));if(isFinite(+d.cpuQualityTier))this.cpuQualityTier=Math.max(0,Math.min(2,Math.round(+d.cpuQualityTier)));if(d.dolbyAssist!==undefined)this.dolbyAssist=d.dolbyAssist?1:0;if(d.hudOpen!==undefined)this.hudOpen=!!d.hudOpen;if(d.s8uCal!==undefined)this.s8uCalEnabled=!!d.s8uCal;if(d.roomEqOn!==undefined)this.roomEqEnabled=!!d.roomEqOn;if(Array.isArray(d.roomEq)&&d.roomEq.length===5)this.setRoomEq(d.roomEq);if(isFinite(+d.respiration))this.respirationMode=Math.max(0,Math.min(2,Math.round(+d.respiration)));if(d.landscape!==undefined)this.isLandscape=!!d.landscape;if(d.abMatch!==undefined)this.abMatch=d.abMatch?1:0;if(d.abLock!==undefined){const wantLk=!!d.abLock;if(wantLk&&!this.abLock)this.abLockedDb=this.abGainDb;this.abLock=wantLk;}if(isFinite(+d.abExtDb))this.abExtDb=Math.max(-4,Math.min(6,+d.abExtDb));if(d.cal){const c=d.cal,prevM=this.calMode;if(c.mode==="ref"){this.refBypass=true;}else{if(d.refBypass===undefined)this.refBypass=false;if(c.mode==="v66"||c.mode===0)this.calMode=0;else if(c.mode==="current"||c.mode===1)this.calMode=1;else if(c.mode==="custom"||c.mode===2)this.calMode=2;else this.calMode=3;}if(this.calMode!==prevM)this.abSettleBlk=Math.max(4,Math.round(.14*this.fs/128));if(isFinite(+c.voiceBody))this.tCalVoice=Math.max(.5,Math.min(1.8,+c.voiceBody));if(isFinite(+c.sighDetail))this.tCalSigh=Math.max(.4,Math.min(1.8,+c.sighDetail));if(isFinite(+c.planeSep))this.tCalPlane=Math.max(.5,Math.min(1.8,+c.planeSep));if(isFinite(+c.ambClarity))this.tCalAmb=Math.max(.5,Math.min(1.8,+c.ambClarity));if(isFinite(+c.subImpact))this.tCalSub=Math.max(.5,Math.min(1.8,+c.subImpact));if(isFinite(+c.impactAttack))this.tCalImpAtk=Math.max(.5,Math.min(1.8,+c.impactAttack));if(isFinite(+c.impactBody))this.tCalImpBody=Math.max(.5,Math.min(1.8,+c.impactBody));if(c.dialoguePriority!==undefined)this.dialoguePriority=!!c.dialoguePriority;if(isFinite(+c.hrtfProfile))this.hrtfProfile=Math.max(0,Math.min(2,Math.round(+c.hrtfProfile)));}};}
 this.finalLimitSamples=0;
 // Coefficients K-weighting ITU-R BS.1770-4 (pré-filtre +4 dB @ 1,68 kHz + passe-haut RLB @ 38 Hz, exact @ fs)
 {const K1=Math.tan(Math.PI*1681.974450955533/fs),Vh=1.584864701130855,Vb=Math.pow(Vh,0.4996667741545416),Q1=0.7071752369554196,d1=1+K1/Q1+K1*K1;
@@ -257,6 +263,7 @@ this.laPrev1L=0;this.laPrev2L=0;this.laPrev1R=0;this.laPrev2R=0;this.laHold=1;th
 this.pDc=pHz(6);this.dcOutL=0;this.dcOutR=0;
 }
 _gp(P,k,d){const a=P[k],v=a&&a.length?a[0]:d;return v===v&&v>-1e6&&v<1e6?v:d;}
+setRoomEq(bands){const freqs=[140,320,750,1800,4200];let any=false;const fs=this.fs||48000;for(let i=0;i<5;i++){const maxB=i===4?1.5:3.5;const db=isFinite(+bands[i])?Math.max(-3.5,Math.min(maxB,+bands[i])):0;this.roomEqBands[i]=db;if(Math.abs(db)>=.15)any=true;const o=i*5;if(Math.abs(db)<.05){this.roomEqC[o]=1;this.roomEqC[o+1]=0;this.roomEqC[o+2]=0;this.roomEqC[o+3]=0;this.roomEqC[o+4]=0;}else{const w=2*Math.PI*Math.min(freqs[i],fs*.44)/fs,cs=Math.cos(w),A=Math.pow(10,db/40),al=Math.sin(w)/(2*1.15),a0=1+al/A;this.roomEqC[o]=(1+al*A)/a0;this.roomEqC[o+1]=-2*cs/a0;this.roomEqC[o+2]=(1-al*A)/a0;this.roomEqC[o+3]=-2*cs/a0;this.roomEqC[o+4]=(1-al/A)/a0;}}this.roomEqNonZero=any;}
 setF(id,t,fc,q,fs){const w=2*Math.PI*Math.min(fc,fs*.44)/fs,c=Math.cos(w),a=Math.sin(w)/(2*q),a0=1+a,ci=id*5,C=this.bqC;if(t===0){C[ci]=(1+c)/(2*a0);C[ci+1]=-(1+c)/a0;C[ci+2]=C[ci];}else if(t===1){C[ci]=(1-c)/(2*a0);C[ci+1]=(1-c)/a0;C[ci+2]=C[ci];}else{C[ci]=a/a0;C[ci+1]=0;C[ci+2]=-a/a0;}C[ci+3]=-2*c/a0;C[ci+4]=(1-a)/a0;}
 bq(id,x){const ci=id*5,si=id*4,C=this.bqC,S=this.bqS;let y=C[ci]*x+C[ci+1]*S[si]+C[ci+2]*S[si+1]-C[ci+3]*S[si+2]-C[ci+4]*S[si+3];if(y>-1e-24&&y<1e-24)y=0;S[si+1]=S[si];S[si]=x;S[si+3]=S[si+2];S[si+2]=y;return y;}
 fastTanh(x){if(x>3)return 1;if(x<-3)return-1;const x2=x*x;return x*(27+x2)/(27+9*x2);}
@@ -337,7 +344,7 @@ const cRe=this.cRe,cIm=this.cIm,rlRe=this.rlRe,rlIm=this.rlIm,rrRe=this.rrRe,rrI
 const bLo=this.barkLo,bHi=this.barkHi,bWLo=this.barkWLo,bWHi=this.barkWHi,wVoc=this.wVoc,wHarsh=this.wHarsh,wSib=this.wSib,wChas=this.wChas,wDet=this.wDet,wElevAir=this.wElevAir;
 const eBarkC=this.eBarkC,eBarkBg=this.eBarkBg;eBarkC.fill(0);eBarkBg.fill(0);
 const aCoh=this.aCoh,bCoh=1-aCoh,aFlM=this.aFlM,bFlM=1-aFlM,flRise=this.flRise,aSpRel=this.aSpRel,bgF=this.aBgF,bgM=this.aBgM,bgS=this.aBgS;
-let eUp=1e-20,eVocTot=1e-20,eTot=1e-20,eL=1e-20,eR=1e-20,eMidU=1e-20,eDiffU=1e-20,eElevA=1e-20,eVoc=1e-20,eVocFl=1e-20,eHarsh=1e-20,eSib=1e-20,eChas=1e-20,eDet=1e-20,originalStage=0,tailDiffuse=0,speechPriorSum=0,speechPriorW=1e-12;
+let eUp=1e-20,eVocTot=1e-20,eTot=1e-20,eL=1e-20,eR=1e-20,eMidU=1e-20,eDiffU=1e-20,eSideU=1e-20,eElevA=1e-20,eVoc=1e-20,eVocFl=1e-20,eHarsh=1e-20,eSib=1e-20,eChas=1e-20,eDet=1e-20,originalStage=0,tailDiffuse=0,speechPriorSum=0,speechPriorW=1e-12;
 const kLo=this.kLo,kHi=this.kHi,binHz=this.fs/N,f0Now=this.ptF0Hz,hasF0=f0Now>=68&&f0Now<=450,spkChg=this.speakerChange;
 for(let k=1;k<H;k++){
 const kn=N-k,zr=re[k],zi=im[k],nr=re[kn],ni=im[kn];
@@ -385,7 +392,7 @@ speechPriorSum+=speechPrior[k]*pmc;speechPriorW+=pmc*wv;
 }else{speechPrior[k]=0;}
 const eBin=.5*(pl+pr);eTot+=eBin;eL+=pl;eR+=pr;
 if(k>=kLo&&k<=kHi){
-eMidU+=pmc;eDiffU+=pmr*af;
+eMidU+=pmc;eDiffU+=pmr*af;eSideU+=.25*((xlr-xrr)*(xlr-xrr)+(xli-xri)*(xli-xri));
 const freq=k*binHz;
 if(freq>=300&&freq<=5500){
 const side=.25*((xlr-xrr)*(xlr-xrr)+(xli-xri)*(xli-xri));
@@ -571,6 +578,30 @@ else if(this.scIntime>=this.scMusic&&this.scIntime>=this.scDlg&&this.scIntime>.2
 else if(this.scMusic>=this.scDlg&&this.scMusic>.26)this.scName="music";
 else this.scName="dialogue";
 const scInt=nx*this.scIntime,scMus=nx*this.scMusic,scAct=nx*this.scAction,lvNext=nx*sigFloorGate*lowVol,d20Syn=nx*d20;
+// Respiration dynamique de scène (0: Désactivé, 1: Cinéma naturel, 2: Spectaculaire) — contraste orthogonal espace uniquement
+const respMode=this.respirationMode|0;
+let respSideMul=1,respAmbMul=1,respXtcMul=1;
+if(respMode>0){
+const sideShare=eSideU/(eUp+1e-18);
+const sideBreadth=this.ss(.14,.48,Math.max(diffInst,this.cDiffUp,sideShare));
+const calmFocus=sigFloorGate*Math.max(this.scIntime,this.scDlg*(1-.68*this.scMusic)*(1-.75*this.scAction))*(1-.82*sideBreadth);
+const wideDrive=sigFloorGate*Math.min(1,1.18*this.scAction+.98*this.scMusic+.45*this.emoBloom+.90*sideBreadth);
+const respTgt=Math.max(-.85,Math.min(1,wideDrive-.55*calmFocus));
+const aRespAtk=respMode===2?.20:.085,aRespRel=respMode===2?.065:.045;
+this.sceneResp+=(respTgt>this.sceneResp?aRespAtk:aRespRel)*(respTgt-this.sceneResp);
+const rS=this.sceneResp;
+if(respMode===2){
+respSideMul=Math.max(.80,Math.min(1.32,1+.28*rS));
+respAmbMul=Math.max(.72,Math.min(1.52,1+.44*rS));
+respXtcMul=Math.max(.80,Math.min(1.30,1+.26*rS));
+}else{
+respSideMul=Math.max(.90,Math.min(1.16,1+.14*rS));
+respAmbMul=Math.max(.84,Math.min(1.26,1+.22*rS));
+respXtcMul=Math.max(.88,Math.min(1.16,1+.13*rS));
+}
+}else{
+this.sceneResp+=.12*(0-this.sceneResp);
+}
 // Retenue du fond calme pré-impact (Aura Next / Sur-Mesure) : préserve un vrai silence d'attente avant les frappes, relâche en ~8 ms sur impact/voix
 const shotW=Math.max(0,this.ctrlShot),dlgAny=isNext?dlgEffNext:Math.max(this.dlgConf,.65*this.dlgFast),conGuard=1-.34*wCon;
 const impactNow=Math.min(1,1.85*this.tdA+1.85*this.bAtt+1.65*pAttAny);
@@ -719,7 +750,7 @@ const gSideP=1+(sideLatBase+.22*actD*cPlane*immC*spRk)*(1-.45*vBinLock);
 const gSideA=1+(sideAmbOpen-1)*(1-.42*vBinLock);
 const sBarkKeep=isNext?(1-.24*bDk)/(1-.46*bDk+1e-6):1;
 const aBarkKeep=isNext?(1-.28*bDk)/(1-.50*bDk+1e-6):1;
-let gRemSide=pf*gp*sBarkKeep*gSideP+af*ga*aBarkKeep*gSideA;
+let gRemSide=(pf*gp*sBarkKeep*gSideP+af*ga*aBarkKeep*gSideA)*(1+(respSideMul-1)*(1-.65*vBinLock));
 if(isNext&&this.tailDamping>0&&gRemSide>1){
 const keep=1-(1-1/gRemSide)*.68*this.tailDamping*af*(1-spK);
 gRemSide*=keep;
@@ -745,12 +776,12 @@ for(let j=0;j<N;j++){const wsc=w[j]*sc;accL[j]+=re[j]*wsc;accR[j]+=im[j]*wsc;acc
 this.targetSpread=isNext?Math.max(0,Math.min(.52,(.42*roomDrive*this.ss(.10,.42,this.cDiffUp)+.14*cAmb*immC)*(1-.62*dlgAny)+.20*emoU)):0;
 const panGuard=(1-this.panAbs)*(1-this.panAbs),voiceDry=1-.54*this.dlgConf,vocChestLock=isV66?0:dlgAny*this.centerLock*cVoiceVoc;
 const sideAmbVoiceKeep=isNext?((1-.45*this.dlgConf)*(1-.70*this.tailDampingSmooth)):voiceDry;
-this.tVelvet=actD*cAmb*sigFloorGate*rAmt*(1-.34*calmBed)*((isNext?.70:.56)+.92*emoU+.30*wFan+.26*wCon+.55*d20Free-.26*wAct-.40*wVoi)*(.45+.55*imm)*(1-.22*scInt+.14*scMus)*sideAmbVoiceKeep;
+this.tVelvet=actD*cAmb*sigFloorGate*rAmt*(1-.34*calmBed)*((isNext?.70:.56)+.92*emoU+.30*wFan+.26*wCon+.55*d20Free-.26*wAct-.40*wVoi)*(.45+.55*imm)*(1-.22*scInt+.14*scMus)*sideAmbVoiceKeep*respAmbMul;
 const rearWant=Math.max(d20*(1-.72*calmBed),(isNext?.62:.46)*(emoU+.34*wEmo+wFan+wCon+.42*depthCue+.36*scMus+.32*this.cDiffUp)*(1-.55*calmBed));
-this.tRear=actD*cAmb*sigFloorGate*rearWant*immC*((isNext?.32:.20)+.54*d20Free+.44*emoU+.18*depthCue+.16*wFan+.12*wCon+.14*wAct+.14*scMus-.22*wVoi)*sideAmbVoiceKeep*(1-speechBlockD20);
-this.tDome=domeAmt*((isNext?.40:.20)+.16*d20+.14*scMus+.22*wEmo+.14*wFan+.10*wCon)*(1-.85*this.cSibCut)*(isNext?(1-.42*this.dlgConf):voiceDry);
+this.tRear=actD*cAmb*sigFloorGate*rearWant*immC*((isNext?.32:.20)+.54*d20Free+.44*emoU+.18*depthCue+.16*wFan+.12*wCon+.14*wAct+.14*scMus-.22*wVoi)*sideAmbVoiceKeep*(1-speechBlockD20)*respAmbMul;
+this.tDome=domeAmt*((isNext?.40:.20)+.16*d20+.14*scMus+.22*wEmo+.14*wFan+.10*wCon)*(1-.85*this.cSibCut)*(isNext?(1-.42*this.dlgConf):voiceDry)*respAmbMul;
 const s8uPortraitGuard=(isNext&&this.s8uCalEnabled&&!this.isLandscape)?.52:1;
-this.tXtc=actD*sigFloorGate*spk*immC*panGuard*s8uPortraitGuard*(1-.68*d20)*(1-.36*calmBed)*((isNext?.46:.28)+(isNext?.34:.24)*emoU+(isNext?.18:.10)*wFan+(isNext?.16:.06)*wAct+(isNext?.16:.06)*wCon+.12*nx*(scMus+scAct)-.22*wVoi)*(isNext?(1-.32*this.dlgConf):voiceDry);
+this.tXtc=actD*sigFloorGate*spk*immC*panGuard*s8uPortraitGuard*(1-.68*d20)*(1-.36*calmBed)*((isNext?.46:.28)+(isNext?.34:.24)*emoU+(isNext?.18:.10)*wFan+(isNext?.16:.06)*wAct+(isNext?.16:.06)*wCon+.12*nx*(scMus+scAct)-.22*wVoi)*(isNext?(1-.32*this.dlgConf):voiceDry)*respXtcMul;
 this.tTriode=actD*(cVoiceBase+.45*vBassDelta*vocStrictGate)*sigFloorGate*(1-.55*calmBed*(1-dlgAny))*((.105+.195*wEmo+.050*wFan+.055*wVoi+(isNext?.020:.030)*lowVol+.115*emoU+.050*intimate+(isNext?.055:.045)*vocChestLock)*(1+.14*scInt))*(1-.40*wAct);
 // Bus Grave : Impact Cinéma serré (<160 Hz) sur tous modes sans congestion ni pompage vocal
 const subScale=Math.min(1.55,subAmt/.18)*cSub,lowBassGain=isNext?(1+(.12+.14*wEmo+.06*wVoi)*lowVol):(1+(.16+.12*wEmo+.08*wVoi)*lowVol);
@@ -1133,6 +1164,23 @@ if(o2>-1e-24&&o2<1e-24)o2=0;
 sR[si+1]=sR[si];sR[si]=yR;sR[si+3]=sR[si+2];sR[si+2]=o2;yR=o2;
 }
 preL+=this.s8uMix*(yL-preL);preR+=this.s8uMix*(yR-preR);
+}
+// Correction Auto-EQ acoustique pièce 5 bandes mesurée au micro (HP uniquement, 0-diff sur casque ou désactivé)
+const roomEqTgt=(this.roomEqEnabled&&this.roomEqNonZero&&this.spkMix>.5)?this.activeDrive:0;
+this.roomEqMix+=aPar*(roomEqTgt-this.roomEqMix);
+if(this.roomEqMix>1e-4){
+const rC=this.roomEqC,rL=this.roomEqSL,rR=this.roomEqSR;
+let qL=preL,qR=preR;
+for(let st=0;st<5;st++){
+const ci=st*5,si=st*4;
+let o1=rC[ci]*qL+rC[ci+1]*rL[si]+rC[ci+2]*rL[si+1]-rC[ci+3]*rL[si+2]-rC[ci+4]*rL[si+3];
+if(o1>-1e-24&&o1<1e-24)o1=0;
+rL[si+1]=rL[si];rL[si]=qL;rL[si+3]=rL[si+2];rL[si+2]=o1;qL=o1;
+let o2=rC[ci]*qR+rC[ci+1]*rR[si]+rC[ci+2]*rR[si+1]-rC[ci+3]*rR[si+2]-rC[ci+4]*rR[si+3];
+if(o2>-1e-24&&o2<1e-24)o2=0;
+rR[si+1]=rR[si];rR[si]=qR;rR[si+3]=rR[si+2];rR[si+2]=o2;qR=o2;
+}
+preL+=this.roomEqMix*(qL-preL);preR+=this.roomEqMix*(qR-preR);
 }
 this.abGainLin+=abAlpha*(this.abGainTgt-this.abGainLin);
 let oL=preL*this.abGainLin,oR=preR*this.abGainLin;

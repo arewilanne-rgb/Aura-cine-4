@@ -6,6 +6,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.example.data.AuraCalMode
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -2350,6 +2351,177 @@ class AuraNativeDspProcessorTest {
             "Acoustic xtcCalOffsetUs (+40 us) must audibly adapt stereo XTC projection in Aura Next",
             maxAbsDiff(zeroTrim, posTrim) > 0.003,
         )
+    }
+
+    @Test
+    fun roomAutoEqShapesSpeakersAndBypassesHeadphonesOrWhenDisabled() {
+        val frames = (sampleRate * 1.2).toInt()
+        val tone320 = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val s = (0.28 * sin(2.0 * PI * 320.0 * n / sampleRate)).toFloat()
+            tone320[n * 2] = s
+            tone320[n * 2 + 1] = s
+        }
+        val cut320Bands = listOf(0f, -3.5f, 0f, 0f, 0f)
+        val start = (sampleRate * 0.35).toInt()
+
+        // 1. Speakers: Room Auto-EQ ON vs OFF must cut 320 Hz cleanly (~ -2.5 to -3.6 dB)
+        val spkOff = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                roomEqBandsDb = cut320Bands,
+                roomEqEnabled = false,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            tone320,
+        )
+        val spkOn = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                roomEqBandsDb = cut320Bands,
+                roomEqEnabled = true,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            tone320,
+        )
+        val deltaDb = rmsDb(spkOn, start, frames) - rmsDb(spkOff, start, frames)
+        assertTrue(
+            "Room Auto-EQ -3.5 dB at 320 Hz must attenuate speakers by ~3 dB (got $deltaDb dB)",
+            deltaDb in -4.2..-2.2,
+        )
+
+        // 2. Headphones: Room Auto-EQ must be 0-diff bypassed even when roomEqEnabled = true
+        val hpOff = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                roomEqBandsDb = cut320Bands,
+                roomEqEnabled = false,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = true,
+            ),
+            tone320,
+        )
+        val hpOn = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                roomEqBandsDb = cut320Bands,
+                roomEqEnabled = true,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = true,
+            ),
+            tone320,
+        )
+        assertEquals(
+            "Headphones must strictly bypass Room Auto-EQ with 0-diff",
+            0.0,
+            maxAbsDiff(hpOff, hpOn),
+            1e-6,
+        )
+    }
+
+    @Test
+    fun sceneRespirationExpandsWideActionWithoutAlteringCenteredDialogueAndLivePoseMapsCleanly() {
+        val frames = (sampleRate * 1.6).toInt()
+        val wideAction = FloatArray(frames * 2)
+        val monoVoice = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            // Wide stereo action/orchestral cue
+            val sL = 0.16 * sin(2.0 * PI * 420.0 * t) + 0.14 * sin(2.0 * PI * 1350.0 * t)
+            val sR = -0.16 * sin(2.0 * PI * 420.0 * t) - 0.12 * sin(2.0 * PI * 1350.0 * t)
+            val mid = 0.08 * sin(2.0 * PI * 180.0 * t)
+            wideAction[n * 2] = (mid + sL).toFloat()
+            wideAction[n * 2 + 1] = (mid + sR).toFloat()
+
+            // Pure centered mono dialogue
+            val syll = 0.25 + 0.75 * ((0.5 * (1.0 + sin(2.0 * PI * 4.0 * t))).let { it * it })
+            val v = (0.14 * syll * (0.55 * sin(2.0 * PI * 175.0 * t) + 0.45 * sin(2.0 * PI * 920.0 * t) + 0.30 * sin(2.0 * PI * 2100.0 * t))).toFloat()
+            monoVoice[n * 2] = v
+            monoVoice[n * 2 + 1] = v
+        }
+
+        val start = (sampleRate * 0.5).toInt()
+        fun sideRms(buf: FloatArray): Double {
+            var sum = 0.0
+            for (n in start until frames) {
+                val s = 0.5 * (buf[n * 2] - buf[n * 2 + 1])
+                sum += s * s
+            }
+            return sqrt(sum / (frames - start).coerceAtLeast(1))
+        }
+
+        val offOut = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                sceneRespiration = com.example.data.AuraSceneRespiration.OFF,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            wideAction,
+        )
+        val natOut = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                sceneRespiration = com.example.data.AuraSceneRespiration.NATURAL,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            wideAction,
+        )
+        val spectOut = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                sceneRespiration = com.example.data.AuraSceneRespiration.SPECTACULAR,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            wideAction,
+        )
+        val wOff = sideRms(offOut)
+        val wNat = sideRms(natOut)
+        val wSpect = sideRms(spectOut)
+        assertTrue(
+            "Scene Respiration must progressively expand wide action stage (OFF=$wOff < NAT=$wNat < SPECT=$wSpect)",
+            wSpect > wNat && wNat > wOff * 1.03,
+        )
+
+        // Centered dialogue level must remain rock-solid across OFF vs SPECTACULAR (< 0.15 dB delta)
+        val vOff = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                sceneRespiration = com.example.data.AuraSceneRespiration.OFF,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            monoVoice,
+        )
+        val vSpect = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                sceneRespiration = com.example.data.AuraSceneRespiration.SPECTACULAR,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            monoVoice,
+        )
+        val vocDeltaDb = abs(rmsDb(vSpect, start, frames) - rmsDb(vOff, start, frames))
+        assertTrue("Centered dialogue level must stay rock-solid across Respiration modes (delta=$vocDeltaDb dB)", vocDeltaDb < 0.15)
+
+        // LiveHeadPose overrides dist & headOffset ONLY when enabled on speakers
+        val sEnabled = com.example.data.AuraSettings(dist = 0.55f, headOffsetMeters = 0f, liveHeadTrackingEnabled = true)
+        val livePose = com.example.data.LiveHeadPose(xMeters = 0.11f, distMeters = 0.48f, active = true)
+        val mappedSpk = AuraNativeDspProcessor.DspConfig.from(sEnabled, isExternalOutput = false, isLandscape = true, volumeDb = -6f, liveHeadPose = livePose)
+        val mappedHp = AuraNativeDspProcessor.DspConfig.from(sEnabled, isExternalOutput = true, isLandscape = true, volumeDb = -6f, liveHeadPose = livePose)
+        org.junit.Assert.assertEquals(0.11f, mappedSpk.headOffsetMeters, 1e-5f)
+        org.junit.Assert.assertEquals(0.48f, mappedSpk.dist, 1e-5f)
+        org.junit.Assert.assertEquals(0.0f, mappedHp.headOffsetMeters, 1e-5f)
+        org.junit.Assert.assertEquals(0.55f, mappedHp.dist, 1e-5f)
     }
 }
 

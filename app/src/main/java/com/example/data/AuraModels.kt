@@ -88,6 +88,28 @@ enum class AuraDeviceProfile(val wireValue: String) {
     }
 }
 
+enum class AuraSceneRespiration(val wireValue: String, val index: Int) {
+    OFF("off", 0),
+    NATURAL("natural", 1),
+    SPECTACULAR("spectacular", 2);
+
+    companion object {
+        fun fromWire(value: String?): AuraSceneRespiration =
+            entries.firstOrNull { it.wireValue == value } ?: NATURAL
+
+        fun fromIndex(idx: Int): AuraSceneRespiration =
+            entries.firstOrNull { it.index == idx } ?: NATURAL
+    }
+}
+
+data class LiveHeadPose(
+    val active: Boolean = false,
+    val faceDetected: Boolean = false,
+    val xMeters: Float = 0f,
+    val distMeters: Float = 0.55f,
+    val updatedAtMs: Long = 0L,
+)
+
 data class AuraSettings(
     val enabled: Boolean = true,
     val adBlockEnabled: Boolean = true,
@@ -128,11 +150,29 @@ data class AuraSettings(
     val abMatchLocked: Boolean = false,
     val strictAbReference: Boolean = false,
     val tabS8UltraCalEnabled: Boolean = true,
+    val roomEqBandsDb: List<Float> = DEFAULT_ROOM_EQ_BANDS, // 140, 320, 750, 1800, 4200 Hz (-3.5..+3.5 dB, +1.5 dB cap >= 2.5 kHz)
+    val roomEqEnabled: Boolean = false,
+    val liveHeadTrackingEnabled: Boolean = false,
+    val sceneRespiration: AuraSceneRespiration = AuraSceneRespiration.NATURAL,
     val enhance: Int = 0,
     val bright: Int = 0,
     val desktopMode: Boolean = false,
     val blockedHosts: Set<String> = emptySet(),
-)
+) {
+    companion object {
+        val ROOM_EQ_FREQS_HZ: IntArray = intArrayOf(140, 320, 750, 1800, 4200)
+        val DEFAULT_ROOM_EQ_BANDS: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
+
+        fun sanitizeRoomEqBands(raw: List<Float>?): List<Float> {
+            if (raw == null || raw.size != 5) return DEFAULT_ROOM_EQ_BANDS
+            return List(5) { idx ->
+                val v = raw[idx].takeIf { it.isFinite() } ?: 0f
+                val maxBoost = if (idx == 4) 1.5f else 3.5f
+                v.coerceIn(-3.5f, maxBoost)
+            }
+        }
+    }
+}
 
 data class DetectedStream(
     val url: String,
@@ -192,6 +232,8 @@ data class AuraUiState(
     val detectedStreams: List<DetectedStream> = emptyList(),
     val blockedRedirect: BlockedRedirect? = null,
     val pauseCounter: Int = 0,
+    val liveHeadPose: LiveHeadPose = LiveHeadPose(),
+    val isCalibrationRunning: Boolean = false,
 ) {
     val isOfflineLocalPlayer: Boolean
         get() = activeLocalVideo != null || currentHost.equals("aura.local", ignoreCase = true)

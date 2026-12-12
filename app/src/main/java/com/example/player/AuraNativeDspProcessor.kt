@@ -7,9 +7,11 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.example.data.AuraCalMode
 import com.example.data.AuraDeviceProfile
+import com.example.data.AuraSceneRespiration
 import com.example.data.AuraSettings
 import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
+import com.example.data.LiveHeadPose
 import com.example.player.dsp.CpuBudgetGuard
 import com.example.player.dsp.DeviceProfileSpec
 import com.example.player.dsp.DspChain
@@ -87,6 +89,9 @@ class AuraNativeDspProcessor(
         val tuneBurst: Float = 1.00f,
         val tuneEnvDb: Float = 2.80f,
         val strictAbReference: Boolean = false, // Pure linear latency-aligned A/B reference (zero non-linearities)
+        val roomEqBandsDb: List<Float> = AuraSettings.DEFAULT_ROOM_EQ_BANDS,
+        val roomEqEnabled: Boolean = false,
+        val sceneRespiration: AuraSceneRespiration = AuraSceneRespiration.NATURAL,
     ) {
         companion object {
             fun from(
@@ -94,46 +99,55 @@ class AuraNativeDspProcessor(
                 isExternalOutput: Boolean,
                 isLandscape: Boolean,
                 volumeDb: Float,
-            ): DspConfig = DspConfig(
-                enabled = settings.enabled,
-                calMode = settings.calMode,
-                space = settings.space,
-                voice = settings.voice,
-                bass = settings.bass,
-                immersion = settings.immersion,
-                punch = settings.punch,
-                room = settings.room,
-                cinema = settings.cinema,
-                loud = settings.loud,
-                heightSound = settings.heightSound,
-                calVoiceBody = settings.calVoiceBody,
-                calSighDetail = settings.calSighDetail,
-                calPlaneSep = settings.calPlaneSep,
-                calAmbClarity = settings.calAmbClarity,
-                calSubImpact = settings.calSubImpact,
-                abRefMode = settings.abRefMode,
-                abMatchEnabled = settings.abMatchEnabled,
-                abMatchLocked = settings.abMatchLocked,
-                tabS8UltraCalEnabled = settings.tabS8UltraCalEnabled,
-                isExternalOutput = isExternalOutput,
-                isLandscape = isLandscape,
-                volumeDb = volumeDb,
-                dist = settings.dist,
-                spkHalfMeters = settings.spkHalfMeters,
-                headOffsetMeters = settings.headOffsetMeters,
-                xtcCalOffsetUs = settings.xtcCalOffsetUs,
-                hrtfProfile = settings.hrtfProfile,
-                impactAttackMs = settings.impactAttackMs,
-                impactBodyMs = settings.impactBodyMs,
-                deviceProfile = settings.deviceProfile,
-                look = settings.look,
-                reliefStrong = settings.reliefStrong,
-                dolbyEnv = settings.dolbyEnv,
-                tuneGain = settings.tuneGain,
-                tuneBurst = settings.tuneBurst,
-                tuneEnvDb = settings.tuneEnvDb,
-                strictAbReference = settings.strictAbReference,
-            )
+                liveHeadPose: LiveHeadPose? = null,
+            ): DspConfig {
+                val useLivePose = settings.liveHeadTrackingEnabled &&
+                    liveHeadPose?.active == true &&
+                    !isExternalOutput
+                return DspConfig(
+                    enabled = settings.enabled,
+                    calMode = settings.calMode,
+                    space = settings.space,
+                    voice = settings.voice,
+                    bass = settings.bass,
+                    immersion = settings.immersion,
+                    punch = settings.punch,
+                    room = settings.room,
+                    cinema = settings.cinema,
+                    loud = settings.loud,
+                    heightSound = settings.heightSound,
+                    calVoiceBody = settings.calVoiceBody,
+                    calSighDetail = settings.calSighDetail,
+                    calPlaneSep = settings.calPlaneSep,
+                    calAmbClarity = settings.calAmbClarity,
+                    calSubImpact = settings.calSubImpact,
+                    abRefMode = settings.abRefMode,
+                    abMatchEnabled = settings.abMatchEnabled,
+                    abMatchLocked = settings.abMatchLocked,
+                    tabS8UltraCalEnabled = settings.tabS8UltraCalEnabled,
+                    isExternalOutput = isExternalOutput,
+                    isLandscape = isLandscape,
+                    volumeDb = volumeDb,
+                    dist = if (useLivePose) liveHeadPose.distMeters else settings.dist,
+                    spkHalfMeters = settings.spkHalfMeters,
+                    headOffsetMeters = if (useLivePose) liveHeadPose.xMeters else settings.headOffsetMeters,
+                    xtcCalOffsetUs = settings.xtcCalOffsetUs,
+                    hrtfProfile = settings.hrtfProfile,
+                    impactAttackMs = settings.impactAttackMs,
+                    impactBodyMs = settings.impactBodyMs,
+                    deviceProfile = settings.deviceProfile,
+                    look = settings.look,
+                    reliefStrong = settings.reliefStrong,
+                    dolbyEnv = settings.dolbyEnv,
+                    tuneGain = settings.tuneGain,
+                    tuneBurst = settings.tuneBurst,
+                    tuneEnvDb = settings.tuneEnvDb,
+                    strictAbReference = settings.strictAbReference,
+                    roomEqBandsDb = settings.roomEqBandsDb,
+                    roomEqEnabled = settings.roomEqEnabled,
+                    sceneRespiration = settings.sceneRespiration,
+                )
+            }
         }
     }
 
@@ -198,6 +212,7 @@ class AuraNativeDspProcessor(
     private var midGainSm = 1.0
     private var lookOutGainLinSm = 1.0
     private var deviceEqMixSm = 0.0
+    private var roomEqMixSm = 0.0
     private var dolbyEnvGainSm = 0.0
     private var abGainLinSm = 1.0
     private var strictAbRefMixSm = 0.0
@@ -268,6 +283,7 @@ class AuraNativeDspProcessor(
             calAmbClarity = cfg.calAmbClarity,
             deviceProfile = devProfile,
         )
+        chain.limiter.configureRoomEq(cfg.roomEqBandsDb)
         val outCh = if (channelCount >= 2) 2 else 1
         return if (outCh == inputAudioFormat.channelCount && outEncoding == inputAudioFormat.encoding) {
             inputAudioFormat
@@ -325,6 +341,7 @@ class AuraNativeDspProcessor(
             calAmbClarity = cfg.calAmbClarity,
             deviceProfile = devProfile,
         )
+        chain.limiter.configureRoomEq(cfg.roomEqBandsDb)
 
         val inBytesPerSample = when (encoding) {
             C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_32BIT -> 4
@@ -382,6 +399,7 @@ class AuraNativeDspProcessor(
         } else {
             0.0
         }
+        val roomEqMixTarget = if (isNextOrCustom && cfg.roomEqEnabled && !isExternalEffective) 1.0 else 0.0
 
         val effPlaneSep = when (cfg.calMode) {
             AuraCalMode.V66 -> 0.0
@@ -554,6 +572,7 @@ class AuraNativeDspProcessor(
         f.impactAttackMs = atkMs
         f.impactBodyMs = bodyMs
         f.fdnPollLp = fdnPollLp
+        f.sceneRespirationMode = if (isNextOrCustom) cfg.sceneRespiration.index else 0
 
         val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
         val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
@@ -571,6 +590,7 @@ class AuraNativeDspProcessor(
             midGainSm = midGain
             lookOutGainLinSm = lookOutGainLin
             deviceEqMixSm = deviceEqMixTarget
+            roomEqMixSm = roomEqMixTarget
             dolbyEnvGainSm = dolbyEnvGainTarget
             abGainLinSm = chain.limiter.abGainLin
             strictAbRefMixSm = strictAbRefTarget
@@ -595,6 +615,7 @@ class AuraNativeDspProcessor(
             midGainSm += paramAlpha * (midGain - midGainSm)
             lookOutGainLinSm += paramAlpha * (lookOutGainLin - lookOutGainLinSm)
             deviceEqMixSm += paramAlpha * (deviceEqMixTarget - deviceEqMixSm)
+            roomEqMixSm += paramAlpha * (roomEqMixTarget - roomEqMixSm)
             dolbyEnvGainSm += paramAlpha * (dolbyEnvGainTarget - dolbyEnvGainSm)
             abGainLinSm += paramAlpha * (chain.limiter.abGainLin - abGainLinSm)
             strictAbRefMixSm += strictAbAlpha * (strictAbRefTarget - strictAbRefMixSm)
@@ -629,6 +650,7 @@ class AuraNativeDspProcessor(
             f.midGainSm = midGainSm
             f.lookOutGainLinSm = lookOutGainLinSm
             f.deviceEqMixSm = deviceEqMixSm
+            f.roomEqMixSm = roomEqMixSm
             f.dolbyEnvGainSm = dolbyEnvGainSm
             f.abGainLinSm = abGainLinSm
             f.strictAbRefMixSm = strictAbRefMixSm

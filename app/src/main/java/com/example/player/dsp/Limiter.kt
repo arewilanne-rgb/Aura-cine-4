@@ -29,6 +29,13 @@ class Limiter : DspStage {
     private val devAirLift = StereoBiquad()
     private var configuredProfile: DeviceProfileSpec? = null
 
+    // 5-band acoustic Room Auto-EQ (speakers-only, gentle +/-3.5 dB anti-fatigue, +1.5 dB cap at 4.2 kHz)
+    private val roomEqBiquads = Array(5) { StereoBiquad() }
+    private val configuredRoomEqDb = DoubleArray(5)
+    private var roomEqDirty = true
+    var hasNonZeroRoomEq: Boolean = false
+        private set
+
     // Headphone 7.6 kHz pinna elevation notch
     private val hrtfPinnaNotch = StereoBiquad()
 
@@ -149,6 +156,8 @@ class Limiter : DspStage {
 
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
+        roomEqDirty = true
+        applyRoomEqCoefficients()
         reset()
     }
 
@@ -156,6 +165,7 @@ class Limiter : DspStage {
         dirLr4.resetState()
         addLr4.resetState()
         devHpf.resetState(); devLowPunch.resetState(); devWarmMid.resetState(); devAirLift.resetState()
+        for (i in 0 until 5) roomEqBiquads[i].resetState()
         hrtfPinnaNotch.resetState()
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
@@ -183,6 +193,34 @@ class Limiter : DspStage {
         devLowPunch.setPeaking(sampleRateHz, profile.lowPunchHz, profile.lowPunchQ, profile.lowPunchDb)
         devWarmMid.setPeaking(sampleRateHz, profile.warmMidHz, profile.warmMidQ, profile.warmMidDb)
         devAirLift.setPeaking(sampleRateHz, profile.airLiftHz, profile.airLiftQ, profile.airLiftDb)
+    }
+
+    /** Configures the 5-band speakers-only Room Auto-EQ (140, 320, 750, 1800, 4200 Hz, Q=1.15). */
+    fun configureRoomEq(bandsDb: List<Float>) {
+        var changed = roomEqDirty
+        var anyActive = false
+        for (i in 0 until 5) {
+            val raw = bandsDb.getOrNull(i)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+            val maxGain = if (i == 4) 1.5 else 3.5
+            val clamped = raw.coerceIn(-3.5, maxGain)
+            if (abs(clamped - configuredRoomEqDb[i]) > 0.005) {
+                configuredRoomEqDb[i] = clamped
+                changed = true
+            }
+            if (abs(configuredRoomEqDb[i]) > 0.03) anyActive = true
+        }
+        hasNonZeroRoomEq = anyActive
+        if (changed) {
+            applyRoomEqCoefficients()
+        }
+    }
+
+    private fun applyRoomEqCoefficients() {
+        val freqs = doubleArrayOf(140.0, 320.0, 750.0, 1800.0, 4200.0)
+        for (i in 0 until 5) {
+            roomEqBiquads[i].setPeaking(sampleRateHz, freqs[i], 1.15, configuredRoomEqDb[i])
+        }
+        roomEqDirty = false
     }
 
     /** Tracks original dry input crest factor BEFORE stages run so Limiter has live dynamic headroom margin. */
@@ -296,6 +334,20 @@ class Limiter : DspStage {
             sR = devAirLift.processR(sR)
             outL += frame.deviceEqMixSm * (sL - outL)
             outR += frame.deviceEqMixSm * (sR - outR)
+        }
+
+        // 5-band Room Auto-EQ measured via microphone (speakers-only, 0-diff bypass on headphones or off)
+        if (frame.roomEqMixSm > 1e-4 && hasNonZeroRoomEq && !frame.isExternalEffective) {
+            var rEqL = outL
+            var rEqR = outR
+            for (i in 0 until 5) {
+                if (abs(configuredRoomEqDb[i]) > 0.03) {
+                    rEqL = roomEqBiquads[i].processL(rEqL)
+                    rEqR = roomEqBiquads[i].processR(rEqR)
+                }
+            }
+            outL += frame.roomEqMixSm * (rEqL - outL)
+            outR += frame.roomEqMixSm * (rEqR - outR)
         }
 
         // BS.1770-4 K-Weighted energy integration (time-aligned Reference B vs Processed)

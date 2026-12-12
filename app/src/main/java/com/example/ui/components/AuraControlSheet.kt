@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import com.example.R
 import com.example.data.AuraCalMode
 import com.example.data.AuraDeviceProfile
+import com.example.data.AuraSceneRespiration
 import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
 import com.example.data.AuraUiState
@@ -82,7 +83,20 @@ fun AuraControlSheet(
     onToggleStrictAbReference: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
     onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
-    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int, room: Float?, headOffsetMeters: Float?, xtcCalOffsetUs: Float?) -> Unit,
+    onToggleRoomEq: (Boolean) -> Unit,
+    onToggleLiveHeadTracking: (Boolean) -> Unit,
+    onSelectSceneRespiration: (AuraSceneRespiration) -> Unit,
+    onCalibrationRunningChanged: (Boolean) -> Unit,
+    onSaveCalibration: (
+        distMeters: Float,
+        spkHalfMeters: Float,
+        hrtfProfile: Int,
+        room: Float?,
+        headOffsetMeters: Float?,
+        xtcCalOffsetUs: Float?,
+        roomEqBandsDb: List<Float>?,
+        roomEqEnabled: Boolean?,
+    ) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
     onCalSighDetailChange: (Float) -> Unit,
     onCalPlaneSepChange: (Float) -> Unit,
@@ -524,6 +538,7 @@ fun AuraControlSheet(
                 settings = settings,
                 isExternalOutput = telemetry.isExternalOutput,
                 isLandscape = telemetry.isLandscape,
+                liveHeadPose = uiState.liveHeadPose,
                 abGainDb = telemetry.abGainDb,
                 abScene = telemetry.abScene,
                 onQuickToggleAB = onQuickToggleAB,
@@ -533,6 +548,10 @@ fun AuraControlSheet(
                 onToggleStrictAbReference = onToggleStrictAbReference,
                 onToggleTabS8UltraCal = onToggleTabS8UltraCal,
                 onSelectDeviceProfile = onSelectDeviceProfile,
+                onToggleRoomEq = onToggleRoomEq,
+                onToggleLiveHeadTracking = onToggleLiveHeadTracking,
+                onSelectSceneRespiration = onSelectSceneRespiration,
+                onCalibrationRunningChanged = onCalibrationRunningChanged,
                 onSaveCalibration = onSaveCalibration,
                 onSelectSoundLook = onSelectSoundLook,
                 onSelectCalMode = onSelectCalMode,

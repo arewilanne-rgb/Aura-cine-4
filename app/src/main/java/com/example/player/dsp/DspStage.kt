@@ -320,6 +320,9 @@ class DspFrame {
     var midGainSm: Double = 1.06
     var lookOutGainLinSm: Double = 1.0
     var deviceEqMixSm: Double = 0.0
+    var roomEqMixSm: Double = 0.0
+    var sceneRespirationMode: Int = 1
+    var sceneRespLive: Double = 0.0
     var dolbyEnvGainSm: Double = 0.0
     var fdnPollLp: Double = 0.36
     var abGainLinSm: Double = 1.0

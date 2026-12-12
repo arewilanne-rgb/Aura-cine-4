@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -45,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +62,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -70,6 +78,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.AuraDeviceProfile
 import com.example.data.AuraSettings
+import com.example.data.LiveHeadPose
 import com.example.player.AcousticRoomCalibrator
 import com.example.player.CalibrationAudioEngine
 import com.example.player.FrontCameraDistanceMeasurer
@@ -78,6 +87,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
@@ -90,6 +100,8 @@ private data class CalibrationSnapshot(
     val headOffset: Float,
     val xtcCalOffsetUs: Float,
     val hrtfProfile: Int,
+    val roomEqBandsDb: List<Float>,
+    val roomEqEnabled: Boolean,
 )
 
 private data class AutoCalibrationReport(
@@ -114,15 +126,20 @@ private enum class AutoRunStage {
 }
 
 /**
- * Real hardware-backed Auto-Calibration Card (Camera2 + Microphone FFT Deconvolution + Adaptive HRTF).
+ * Real hardware-backed Auto-Calibration Card (Camera2 + Microphone FFT Deconvolution + 5-Band Room Auto-EQ + Adaptive HRTF).
  * Features a single smart button auto-adapted to the active output (built-in speakers vs headphones),
- * displays Before -> After measured results with one-tap Restore, and offers a collapsible manual drawer.
+ * displays Before -> After measured results with one-tap Restore, 5-band Room Auto-EQ A/B toggle,
+ * discrete Live Head Tracking switch, and a collapsible manual drawer.
  */
 @Composable
 fun AuraCalibrationWizardCard(
     settings: AuraSettings,
     isExternalOutput: Boolean,
     isLandscape: Boolean,
+    liveHeadPose: LiveHeadPose,
+    onToggleRoomEq: (Boolean) -> Unit,
+    onToggleLiveHeadTracking: (Boolean) -> Unit,
+    onCalibrationRunningChanged: (Boolean) -> Unit,
     onSaveCalibration: (
         distMeters: Float,
         spkHalfMeters: Float,
@@ -130,6 +147,8 @@ fun AuraCalibrationWizardCard(
         room: Float?,
         headOffsetMeters: Float?,
         xtcCalOffsetUs: Float?,
+        roomEqBandsDb: List<Float>?,
+        roomEqEnabled: Boolean?,
     ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -209,10 +228,15 @@ fun AuraCalibrationWizardCard(
     val cameraMeasurer = remember { FrontCameraDistanceMeasurer() }
     val acousticCalibrator = remember { AcousticRoomCalibrator() }
 
+    LaunchedEffect(autoStage) {
+        onCalibrationRunningChanged(autoStage != AutoRunStage.IDLE)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             autoJob?.cancel()
             audioEngine.release()
+            onCalibrationRunningChanged(false)
         }
     }
 
@@ -254,6 +278,8 @@ fun AuraCalibrationWizardCard(
             headOffset = settings.headOffsetMeters.coerceIn(-0.20f, 0.20f),
             xtcCalOffsetUs = settings.xtcCalOffsetUs.coerceIn(-60f, 60f),
             hrtfProfile = settings.hrtfProfile.coerceIn(-1, 2),
+            roomEqBandsDb = settings.roomEqBandsDb,
+            roomEqEnabled = settings.roomEqEnabled,
         )
 
         autoJob = scope.launch {
@@ -319,6 +345,8 @@ fun AuraCalibrationWizardCard(
                     val finalHeadOffset = if (camOk) camResult.headOffsetMeters else beforeSnap.headOffset
                     val finalRoom = if (micOk) acousticResult.recommendedRoom else beforeSnap.room
                     val finalXtcTrim = if (micOk) acousticResult.xtcCalOffsetUs else beforeSnap.xtcCalOffsetUs
+                    val finalRoomEqBands = if (micOk) acousticResult.roomEqBandsDb else beforeSnap.roomEqBandsDb
+                    val finalRoomEqEnabled = if (micOk) true else beforeSnap.roomEqEnabled
                     val finalSpkHalf = beforeSnap.spkHalf
 
                     onSaveCalibration(
@@ -328,6 +356,8 @@ fun AuraCalibrationWizardCard(
                         if (micOk) finalRoom else null,
                         if (camOk) finalHeadOffset else null,
                         if (micOk) finalXtcTrim else null,
+                        if (micOk) finalRoomEqBands else null,
+                        if (micOk) finalRoomEqEnabled else null,
                     )
 
                     val partialNote = when {
@@ -347,6 +377,8 @@ fun AuraCalibrationWizardCard(
                             headOffset = finalHeadOffset,
                             xtcCalOffsetUs = finalXtcTrim,
                             hrtfProfile = beforeSnap.hrtfProfile,
+                            roomEqBandsDb = finalRoomEqBands,
+                            roomEqEnabled = finalRoomEqEnabled,
                         ),
                         isHeadphoneRun = false,
                         outputLabel = outputNow.displayLabel,
@@ -446,6 +478,8 @@ fun AuraCalibrationWizardCard(
                         null,
                         if (camOk) measuredHeadOffset else null,
                         null,
+                        null,
+                        null,
                     )
 
                     val note = if (hrtfUserLockedProfile != null) {
@@ -495,6 +529,18 @@ fun AuraCalibrationWizardCard(
         val micOk = results[Manifest.permission.RECORD_AUDIO]
             ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         runAutoCalibration(cameraGranted = camOk, micGranted = micOk)
+    }
+
+    val headTrackCamPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleLiveHeadTracking(true)
+            statusNotice = "Suivi de tête XTC activé"
+        } else {
+            onToggleLiveHeadTracking(false)
+            errorNotice = "Permission caméra requise pour activer le suivi de tête XTC en direct."
+        }
     }
 
     fun onTriggerAutoCalibration() {
@@ -889,7 +935,16 @@ fun AuraCalibrationWizardCard(
                         OutlinedButton(
                             onClick = {
                                 val b = report.before
-                                onSaveCalibration(b.dist, b.spkHalf, b.hrtfProfile, b.room, b.headOffset, b.xtcCalOffsetUs)
+                                onSaveCalibration(
+                                    b.dist,
+                                    b.spkHalf,
+                                    b.hrtfProfile,
+                                    b.room,
+                                    b.headOffset,
+                                    b.xtcCalOffsetUs,
+                                    b.roomEqBandsDb,
+                                    b.roomEqEnabled,
+                                )
                                 lastReport = null
                                 statusNotice = "Réglages précédents rétablis"
                             },
@@ -907,6 +962,159 @@ fun AuraCalibrationWizardCard(
                             Text(text = stringResource(R.string.cal_wizard_restore))
                         }
                     }
+                }
+            }
+
+            // 5-Band Room Auto-EQ Curve + Instant A/B Switch (shown whenever measured bands are non-zero)
+            val hasMeasuredRoomEq = settings.roomEqBandsDb.any { abs(it) > 0.05f }
+            if (hasMeasuredRoomEq && !isRunningAuto) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colorScheme.surface.copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (settings.roomEqEnabled && !detectedOutput.isHeadphonesOrExternal) {
+                            colorScheme.secondary.copy(alpha = 0.6f)
+                        } else {
+                            colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.room_eq_title),
+                                    style = typography.labelLarge,
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (detectedOutput.isHeadphonesOrExternal) {
+                                        stringResource(R.string.room_eq_status_headphones)
+                                    } else {
+                                        stringResource(R.string.room_eq_subtitle)
+                                    },
+                                    style = typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = settings.roomEqEnabled,
+                                onCheckedChange = onToggleRoomEq,
+                                modifier = Modifier.testTag("cal_wizard_room_eq_switch")
+                            )
+                        }
+                        RoomEqMiniCurve(
+                            bandsDb = settings.roomEqBandsDb,
+                            active = settings.roomEqEnabled && !detectedOutput.isHeadphonesOrExternal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                        )
+                    }
+                }
+            }
+
+            // Discrete Live Camera Head Tracking Toggle (XTC Dynamic Sweet Spot)
+            val headTrackActiveNow = settings.liveHeadTrackingEnabled &&
+                !detectedOutput.isHeadphonesOrExternal &&
+                !isRunningAuto
+            val headTrackStatusText = when {
+                !settings.liveHeadTrackingEnabled -> stringResource(R.string.head_track_status_off)
+                detectedOutput.isHeadphonesOrExternal -> stringResource(R.string.head_track_status_headphones)
+                isRunningAuto -> stringResource(R.string.head_track_status_cal)
+                liveHeadPose.active && !liveHeadPose.faceDetected -> stringResource(R.string.head_track_status_hold)
+                liveHeadPose.active -> {
+                    val xCm = (liveHeadPose.xMeters * 100f).roundToInt()
+                    val dCm = (liveHeadPose.distMeters * 100f).roundToInt()
+                    val xStr = if (xCm == 0) "centré" else "${if (xCm > 0) "+" else ""}$xCm cm"
+                    "Suivi actif · $xStr · $dCm cm"
+                }
+                else -> stringResource(R.string.head_track_subtitle)
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (headTrackActiveNow) {
+                    colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                } else {
+                    colorScheme.surface.copy(alpha = 0.70f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (headTrackActiveNow) colorScheme.secondary.copy(alpha = 0.55f) else colorScheme.outlineVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Face,
+                            contentDescription = null,
+                            tint = if (headTrackActiveNow) colorScheme.secondary else colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.head_track_title),
+                                style = typography.labelLarge,
+                                color = colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = headTrackStatusText,
+                                style = typography.labelSmall,
+                                color = if (headTrackActiveNow) colorScheme.secondary else colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.liveHeadTrackingEnabled,
+                        onCheckedChange = { want ->
+                            if (!want) {
+                                onToggleLiveHeadTracking(false)
+                            } else {
+                                val hasCam = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasCam) {
+                                    onToggleLiveHeadTracking(true)
+                                } else {
+                                    headTrackCamPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("cal_wizard_head_track_switch")
+                    )
                 }
             }
 
@@ -970,7 +1178,7 @@ fun AuraCalibrationWizardCard(
                             value = draftDist,
                             onValueChange = {
                                 draftDist = it
-                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs)
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs, null, null)
                             },
                             valueRange = 0.30f..1.10f,
                             colors = SliderDefaults.colors(
@@ -1001,7 +1209,7 @@ fun AuraCalibrationWizardCard(
                             value = draftSpkHalf,
                             onValueChange = {
                                 draftSpkHalf = it
-                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs)
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs, null, null)
                             },
                             valueRange = 0.10f..0.22f,
                             colors = SliderDefaults.colors(
@@ -1033,7 +1241,7 @@ fun AuraCalibrationWizardCard(
                             value = draftXtcTrimUs,
                             onValueChange = {
                                 draftXtcTrimUs = it
-                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs)
+                                onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs, null, null)
                             },
                             valueRange = -60f..60f,
                             colors = SliderDefaults.colors(
@@ -1107,7 +1315,7 @@ fun AuraCalibrationWizardCard(
                                     selected = draftHrtf == profId,
                                     onClick = {
                                         draftHrtf = profId
-                                        onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs)
+                                        onSaveCalibration(draftDist, draftSpkHalf, draftHrtf, null, null, draftXtcTrimUs, null, null)
                                         statusNotice = "Profil HRTF ${hrtfLabel(profId)} enregistré"
                                     },
                                     label = {
@@ -1188,6 +1396,105 @@ private fun SummaryMetricRow(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun RoomEqMiniCurve(
+    bandsDb: List<Float>,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val safeBands = remember(bandsDb) { AuraSettings.sanitizeRoomEqBands(bandsDb) }
+    val labels = remember { listOf("140", "320", "750", "1,8k", "4,2k") }
+    val curveColor = if (active) colorScheme.secondary else colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val zeroLineColor = colorScheme.outlineVariant
+    val dotFill = if (active) colorScheme.primary else colorScheme.outline
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            val w = size.width
+            val h = size.height
+            if (w <= 4f || h <= 4f) return@Canvas
+            val padX = w * 0.08f
+            val padY = 6f
+            val usableW = w - 2f * padX
+            val midY = h * 0.5f
+            val halfSpanY = (h * 0.5f - padY).coerceAtLeast(4f)
+
+            // 0 dB center reference line
+            drawLine(
+                color = zeroLineColor,
+                start = Offset(padX, midY),
+                end = Offset(w - padX, midY),
+                strokeWidth = 1.2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            )
+
+            val pts = List(5) { idx ->
+                val x = padX + usableW * (idx / 4f)
+                val db = safeBands[idx].coerceIn(-3.5f, 3.5f)
+                val y = midY - (db / 3.5f) * halfSpanY
+                Offset(x, y)
+            }
+
+            // Smooth cubic curve across the 5 bands
+            val path = Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 0 until 4) {
+                    val p0 = pts[i]
+                    val p1 = pts[i + 1]
+                    val midX = (p0.x + p1.x) * 0.5f
+                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                }
+            }
+            drawPath(
+                path = path,
+                color = curveColor,
+                style = Stroke(width = 3f, cap = StrokeCap.Round)
+            )
+
+            // Vertical stems & band nodes
+            pts.forEach { p ->
+                drawLine(
+                    color = curveColor.copy(alpha = 0.35f),
+                    start = Offset(p.x, midY),
+                    end = p,
+                    strokeWidth = 1.8f
+                )
+                drawCircle(color = dotFill, radius = 4.5f, center = p)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            for (i in 0 until 5) {
+                val db = safeBands[i]
+                val dbStr = String.format(Locale.FRANCE, "%+.1f", db)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = dbStr,
+                        style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = if (active) colorScheme.secondary else colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = labels[i],
+                        style = typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 

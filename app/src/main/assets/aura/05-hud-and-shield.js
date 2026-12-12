@@ -86,6 +86,21 @@
         quickToggleAB();
       });
       abQuickBtn.title = "Basculer instantanément A/B à sonie perçue égale (BS.1770)";
+      var headTrackBtn = pillButton("◎ Suivi", function () {
+        var next = !settings.liveHeadTrack;
+        settings.liveHeadTrack = next;
+        try { bridge.report("headtrack", next ? "1" : "0"); } catch (e) {}
+        syncSceneBadge();
+      });
+      headTrackBtn.title = "Suivi de tête XTC en direct par caméra frontale (~6 Hz)";
+      var respBtn = pillButton("Resp · Nat.", function () {
+        var cur = isFinite(+settings.respiration) ? Math.max(0, Math.min(2, Math.round(+settings.respiration))) : 1;
+        var next = (cur + 1) % 3;
+        settings.respiration = next;
+        try { bridge.report("respiration", String(next)); } catch (e) {}
+        syncSceneBadge();
+      });
+      respBtn.title = "Respiration dynamique de scène (Désactivé / Cinéma naturel / Spectaculaire)";
       var voiceBassWrap = document.createElement("label");
       voiceBassWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;background:rgba(23,33,40,0.92);border:1px solid rgba(131,218,207,0.42);color:#e6eef2;padding:4px 10px;border-radius:999px;min-height:36px;box-sizing:border-box;font:600 12px system-ui;white-space:nowrap";
       voiceBassWrap.title = "Caractère & présence des voix (coffre, clarté douce anti-fatigue et volume adaptatif isolés sur le dialogue, actif dans tous les modes)";
@@ -134,6 +149,18 @@
         abQuickBtn.textContent = "A↔B · " + curShort + matchTag;
         abQuickBtn.style.borderColor = isRefB ? "#f9bf78" : "#83dacf";
         abQuickBtn.style.color = isRefB ? "#f9d6a7" : "#83dacf";
+        var htOn = !!settings.liveHeadTrack && !settings.external;
+        headTrackBtn.setAttribute("aria-pressed", String(htOn));
+        if (htOn && settings.pose && settings.pose.live && isFinite(+settings.pose.x)) {
+          var xCm = Math.round(+settings.pose.x * 100);
+          headTrackBtn.textContent = "● Suivi " + (xCm === 0 ? "0" : (xCm > 0 ? "+" + xCm : String(xCm))) + "cm";
+        } else {
+          headTrackBtn.textContent = (htOn ? "● " : "◎ ") + "Suivi";
+        }
+        var rMode = isFinite(+settings.respiration) ? Math.max(0, Math.min(2, Math.round(+settings.respiration))) : 1;
+        respBtn.textContent = rMode === 0 ? "Resp · Off" : (rMode === 2 ? "Resp · Spect." : "Resp · Nat.");
+        respBtn.style.borderColor = rMode === 2 ? "#f9bf78" : (rMode === 1 ? "#83dacf" : "rgba(255,255,255,0.28)");
+        respBtn.style.color = rMode === 2 ? "#f9bf78" : (rMode === 1 ? "#83dacf" : "#b8c7cf");
       }
       function syncCalUi() {
         syncSceneBadge();
@@ -150,6 +177,8 @@
         host: host,
         bar: bar,
         abQuickBtn: abQuickBtn,
+        headTrackBtn: headTrackBtn,
+        respBtn: respBtn,
         switch: trackingSwitch,
         voiceBassWrap: voiceBassWrap,
         voiceBassInput: voiceBassInput,
@@ -284,7 +313,10 @@
         var impAtkMs = isFinite(+s.impactAttackMs) ? Math.max(3.0, Math.min(10.0, +s.impactAttackMs)) : 6.0;
         var impBodyMs = isFinite(+s.impactBodyMs) ? Math.max(40.0, Math.min(120.0, +s.impactBodyMs)) : 75.0;
         var strictRefOn = !!(s.ab && s.ab.strictRef);
-        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0);
+        var roomEqOnVal = !!s.roomEqOn;
+        var roomEqArr = Array.isArray(s.roomEq) && s.roomEq.length === 5 ? s.roomEq.map(function (v) { return isFinite(+v) ? Math.round(+v * 10) / 10 : 0; }) : [0, 0, 0, 0, 0];
+        var respModeVal = isFinite(+s.respiration) ? Math.max(0, Math.min(2, Math.round(+s.respiration))) : 1;
+        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + roomEqArr.join(",") + "|" + respModeVal;
         var key = JSON.stringify([lookName, dolbyEnv, dolbyFit, dolbySteer, tuneEnvOverride, userTune.env, s.rearCue, s.on, s.blocked, s.landscape, s.external, s.voice, s.immersion, s.bass, s.punch, s.room, s.loud, s.vol, s.hear, s.space, monitor.surround,
           pose && Math.round(200 * (+pose.x || 0)), pose && Math.round(20 * pose.d), calSig]);
         if (key === lastSettings) return;
@@ -309,7 +341,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: roomEqArr, respiration: respModeVal }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));

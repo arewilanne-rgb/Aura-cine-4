@@ -51,8 +51,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AuraCalMode
 import com.example.data.AuraDeviceProfile
+import com.example.data.AuraSceneRespiration
 import com.example.data.AuraSettings
 import com.example.data.AuraSoundLook
+import com.example.data.LiveHeadPose
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -61,6 +63,7 @@ fun AuraDspProSection(
     settings: AuraSettings,
     isExternalOutput: Boolean,
     isLandscape: Boolean,
+    liveHeadPose: LiveHeadPose,
     abGainDb: Float,
     abScene: String,
     onQuickToggleAB: () -> Unit,
@@ -70,7 +73,20 @@ fun AuraDspProSection(
     onToggleStrictAbReference: (Boolean) -> Unit,
     onToggleTabS8UltraCal: (Boolean) -> Unit,
     onSelectDeviceProfile: (AuraDeviceProfile) -> Unit,
-    onSaveCalibration: (distMeters: Float, spkHalfMeters: Float, hrtfProfile: Int, room: Float?, headOffsetMeters: Float?, xtcCalOffsetUs: Float?) -> Unit,
+    onToggleRoomEq: (Boolean) -> Unit,
+    onToggleLiveHeadTracking: (Boolean) -> Unit,
+    onSelectSceneRespiration: (AuraSceneRespiration) -> Unit,
+    onCalibrationRunningChanged: (Boolean) -> Unit,
+    onSaveCalibration: (
+        distMeters: Float,
+        spkHalfMeters: Float,
+        hrtfProfile: Int,
+        room: Float?,
+        headOffsetMeters: Float?,
+        xtcCalOffsetUs: Float?,
+        roomEqBandsDb: List<Float>?,
+        roomEqEnabled: Boolean?,
+    ) -> Unit,
     onSelectSoundLook: (AuraSoundLook) -> Unit,
     onSelectCalMode: (AuraCalMode) -> Unit,
     onCalVoiceBodyChange: (Float) -> Unit,
@@ -558,13 +574,108 @@ fun AuraDspProSection(
             }
         }
 
-        // Auto-adapted XTC, Room & HRTF Calibration Assistant
+        // Auto-adapted XTC, Room Auto-EQ & HRTF Calibration Assistant + Live Head Tracking
         AuraCalibrationWizardCard(
             settings = settings,
             isExternalOutput = isExternalOutput,
             isLandscape = isLandscape,
+            liveHeadPose = liveHeadPose,
+            onToggleRoomEq = onToggleRoomEq,
+            onToggleLiveHeadTracking = onToggleLiveHeadTracking,
+            onCalibrationRunningChanged = onCalibrationRunningChanged,
             onSaveCalibration = onSaveCalibration,
         )
+
+        // Dynamic Scene Respiration (3-mode orthogonal spatial modulation)
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            border = BorderStroke(
+                1.dp,
+                if (settings.sceneRespiration != AuraSceneRespiration.OFF) {
+                    colorScheme.secondary.copy(alpha = 0.45f)
+                } else {
+                    colorScheme.outlineVariant
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.respiration_title),
+                            style = typography.titleSmall,
+                            color = colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.respiration_subtitle),
+                            style = typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (abScene.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                        ) {
+                            Text(
+                                text = abScene,
+                                style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val modes = listOf(
+                        AuraSceneRespiration.OFF to stringResource(R.string.respiration_off),
+                        AuraSceneRespiration.NATURAL to stringResource(R.string.respiration_natural),
+                        AuraSceneRespiration.SPECTACULAR to stringResource(R.string.respiration_spectacular),
+                    )
+                    modes.forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.sceneRespiration == mode,
+                            onClick = { onSelectSceneRespiration(mode) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colorScheme.secondaryContainer,
+                                selectedLabelColor = colorScheme.secondary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("chip_respiration_${mode.index}")
+                        )
+                    }
+                }
+            }
+        }
 
         // Sound Look (Étalonnage sonore DSP)
         Text(

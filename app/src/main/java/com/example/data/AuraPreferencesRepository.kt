@@ -58,6 +58,10 @@ class AuraPreferencesRepository(private val context: Context) {
         val AB_MATCH_ENABLED = booleanPreferencesKey("ab_match_enabled")
         val AB_MATCH_LOCKED = booleanPreferencesKey("ab_match_locked")
         val TAB_S8U_CAL = booleanPreferencesKey("tab_s8u_cal")
+        val ROOM_EQ_BANDS_CSV = stringPreferencesKey("room_eq_bands_csv")
+        val ROOM_EQ_ENABLED = booleanPreferencesKey("room_eq_enabled")
+        val LIVE_HEAD_TRACKING = booleanPreferencesKey("live_head_tracking_enabled")
+        val SCENE_RESPIRATION = stringPreferencesKey("scene_respiration")
         val ENHANCE = intPreferencesKey("enhance")
         val BRIGHT = intPreferencesKey("bright")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
@@ -110,6 +114,10 @@ class AuraPreferencesRepository(private val context: Context) {
             abMatchEnabled = prefs[Keys.AB_MATCH_ENABLED] ?: true,
             abMatchLocked = prefs[Keys.AB_MATCH_LOCKED] ?: false,
             tabS8UltraCalEnabled = prefs[Keys.TAB_S8U_CAL] ?: true,
+            roomEqBandsDb = decodeRoomEqBands(prefs[Keys.ROOM_EQ_BANDS_CSV]),
+            roomEqEnabled = prefs[Keys.ROOM_EQ_ENABLED] ?: false,
+            liveHeadTrackingEnabled = prefs[Keys.LIVE_HEAD_TRACKING] ?: false,
+            sceneRespiration = AuraSceneRespiration.fromWire(prefs[Keys.SCENE_RESPIRATION]),
             enhance = (prefs[Keys.ENHANCE] ?: 0).coerceIn(0, 2),
             bright = (prefs[Keys.BRIGHT] ?: 0).coerceIn(0, 2),
             desktopMode = prefs[Keys.DESKTOP_MODE] ?: false,
@@ -169,6 +177,10 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.AB_MATCH_ENABLED] = settings.abMatchEnabled
             prefs[Keys.AB_MATCH_LOCKED] = settings.abMatchLocked
             prefs[Keys.TAB_S8U_CAL] = settings.tabS8UltraCalEnabled
+            prefs[Keys.ROOM_EQ_BANDS_CSV] = encodeRoomEqBands(settings.roomEqBandsDb)
+            prefs[Keys.ROOM_EQ_ENABLED] = settings.roomEqEnabled
+            prefs[Keys.LIVE_HEAD_TRACKING] = settings.liveHeadTrackingEnabled
+            prefs[Keys.SCENE_RESPIRATION] = settings.sceneRespiration.wireValue
             prefs[Keys.ENHANCE] = settings.enhance
             prefs[Keys.BRIGHT] = settings.bright
             prefs[Keys.DESKTOP_MODE] = settings.desktopMode
@@ -276,5 +288,16 @@ class AuraPreferencesRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun encodeRoomEqBands(bands: List<Float>): String {
+        val safe = AuraSettings.sanitizeRoomEqBands(bands)
+        return safe.joinToString(",") { String.format(java.util.Locale.US, "%.2f", it) }
+    }
+
+    private fun decodeRoomEqBands(raw: String?): List<Float> {
+        if (raw.isNullOrBlank()) return AuraSettings.DEFAULT_ROOM_EQ_BANDS
+        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        return AuraSettings.sanitizeRoomEqBands(parsed)
     }
 }

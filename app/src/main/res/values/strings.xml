@@ -196,4 +196,19 @@
     <string name="diag_export_csv">Exporter CSV (%1$d)</string>
     <string name="diag_export_csv_done">Télémétrie CSV enregistrée</string>
     <string name="diag_export_csv_error">Impossible d’enregistrer le fichier CSV</string>
+    <string name="room_eq_title">Correction pièce Auto-EQ (5 bandes)</string>
+    <string name="room_eq_subtitle">Douce sans fatigue (±3,5 dB max · haut-parleurs uniquement)</string>
+    <string name="room_eq_status_headphones">Auto-bypass sur casque / Bluetooth</string>
+    <string name="head_track_title">Suivi de tête XTC en direct</string>
+    <string name="head_track_subtitle">Caméra frontale basse conso (~6 Hz) · adapte le sweet spot</string>
+    <string name="head_track_status_off">Désactivé · position fixe</string>
+    <string name="head_track_status_headphones">En pause automatique sur casque</string>
+    <string name="head_track_status_hold">Position maintenue (faible lumière)</string>
+    <string name="head_track_status_cal">En pause durant la calibration</string>
+    <string name="cd_native_head_track">Activer ou couper le suivi de tête XTC</string>
+    <string name="respiration_title">Respiration dynamique de scène</string>
+    <string name="respiration_subtitle">Ouvre la largeur sur l’action/musique · voix centrées intactes</string>
+    <string name="respiration_off">Désactivé</string>
+    <string name="respiration_natural">Cinéma naturel</string>
+    <string name="respiration_spectacular">Spectaculaire</string>
 </resources>

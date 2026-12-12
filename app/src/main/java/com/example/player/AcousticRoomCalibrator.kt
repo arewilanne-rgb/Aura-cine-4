@@ -64,15 +64,17 @@ class AcousticRoomCalibrator {
         val lrAsymmetryUs: Float = 0f,
         val confidencePct: Int = 0,
         val roomDescription: String = "",
+        val roomEqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
         val errorMessage: String? = null,
     )
 
     companion object {
         const val SAMPLE_RATE = 48_000
-        const val CHIRP_SAMPLES = 14_400 // 0.30 s log sine chirp (280 Hz -> 5600 Hz)
+        const val CHIRP_SAMPLES = 14_400 // 0.30 s log sine chirp (110 Hz -> 9600 Hz)
         const val NOISE_WINDOW_SAMPLES = 28_800 // 0.60 s ambient silence check
         const val SLOT_SAMPLES = 33_600 // 0.70 s per chirp + 0.40 s room decay tail
         const val MIN_VALID_SNR_DB = 16.0 // Above extreme-value crest of pure noise (~13 dB over 22k samples)
+        val ROOM_EQ_CENTERS_HZ: DoubleArray = doubleArrayOf(140.0, 320.0, 750.0, 1800.0, 4200.0)
 
         /**
          * Detects active output hardware so the single auto-calibration button automatically picks
@@ -126,13 +128,14 @@ class AcousticRoomCalibrator {
         }
 
         /**
-         * Generates a smooth cosine-tapered exponential sine chirp (280 Hz -> 5600 Hz).
+         * Generates a smooth cosine-tapered exponential sine chirp (110 Hz -> 9600 Hz)
+         * spanning all 5 Room Auto-EQ perceptual bands cleanly.
          */
         fun generateLogChirp(
             numSamples: Int = CHIRP_SAMPLES,
             sampleRate: Int = SAMPLE_RATE,
-            fStartHz: Double = 280.0,
-            fEndHz: Double = 5600.0,
+            fStartHz: Double = 110.0,
+            fEndHz: Double = 9600.0,
             amplitude: Double = 0.42,
         ): FloatArray {
             val out = FloatArray(numSamples)
@@ -481,7 +484,20 @@ class AcousticRoomCalibrator {
             }
             val xtcTrimUs = (0.22 * lrAsymUs + boundaryTrimUs).coerceIn(-45.0, 45.0).toFloat()
 
-            // 5. Confidence score from real SNR & L/R consistency
+            // 5. Extract zero-fatigue 5-band Room Auto-EQ (140, 320, 750, 1800, 4200 Hz)
+            // Normalized against the exact auto-correlation spectrum of the log chirp so 0 dB tilt error.
+            val roomEqBands = extractRoomEqBands(
+                irL = irL,
+                peakL = stL.peakIndex,
+                irR = irR,
+                peakR = stR.peakIndex,
+                irStereo = irStereo,
+                peakStereo = stStereo.peakIndex,
+                chirp = chirp,
+                sampleRate = sampleRate,
+            )
+
+            // 6. Confidence score from real SNR & L/R consistency
             val snrScore = ((avgSnrDb - MIN_VALID_SNR_DB) / 22.0).coerceIn(0.0, 1.0)
             val lrConsistency = 1.0 - (abs(stL.drrDb - stR.drrDb) / 14.0).coerceIn(0.0, 0.45)
             val confidencePct = ((0.55 + 0.45 * snrScore) * lrConsistency * 100.0).toInt().coerceIn(50, 99)
@@ -496,7 +512,105 @@ class AcousticRoomCalibrator {
                 lrAsymmetryUs = lrAsymUs.toFloat(),
                 confidencePct = confidencePct,
                 roomDescription = roomDesc,
+                roomEqBandsDb = roomEqBands,
             )
+        }
+
+        /**
+         * Computes a gentle, zero-fatigue 5-band Room Auto-EQ correction (dB) at
+         * [140, 320, 750, 1800, 4200] Hz from the early-windowed room impulse responses.
+         *
+         * Strictly bounded to [-3.5, +3.5] dB with an anti-fatigue +1.5 dB ceiling at 4.2 kHz
+         * and zero-mean normalization so overall loudness never increases.
+         */
+        fun extractRoomEqBands(
+            irL: FloatArray,
+            peakL: Int,
+            irR: FloatArray,
+            peakR: Int,
+            irStereo: FloatArray,
+            peakStereo: Int,
+            chirp: FloatArray,
+            sampleRate: Int = SAMPLE_RATE,
+        ): List<Float> {
+            val fftSize = 4096 // ~11.7 Hz/bin at 48 kHz -> clean resolution even at 140 Hz
+            val preSamples = (sampleRate * 0.002).toInt() // 2 ms pre-peak
+            val postSamples = (sampleRate * 0.045).toInt() // 45 ms early room + boundary coloration
+            val winLen = (preSamples + postSamples).coerceAtMost(fftSize)
+
+            fun bandEnergies(ir: FloatArray, peakIdx: Int): DoubleArray {
+                val re = DoubleArray(fftSize)
+                val im = DoubleArray(fftSize)
+                val start = peakIdx - preSamples
+                for (i in 0 until winLen) {
+                    val src = start + i
+                    val sample = if (src in ir.indices) ir[src].toDouble() else 0.0
+                    // Smooth half-cosine fade-in (first 1.5 ms) and fade-out (last 10 ms)
+                    val fadeIn = if (i < 72) 0.5 * (1.0 - cos(PI * i / 72.0)) else 1.0
+                    val tailIdx = winLen - 1 - i
+                    val fadeOut = if (tailIdx < 480) 0.5 * (1.0 - cos(PI * tailIdx / 480.0)) else 1.0
+                    re[i] = sample * fadeIn * fadeOut
+                }
+                fftInPlace(re, im, false)
+
+                val binHz = sampleRate.toDouble() / fftSize.toDouble()
+                val energies = DoubleArray(ROOM_EQ_CENTERS_HZ.size)
+                for (b in ROOM_EQ_CENTERS_HZ.indices) {
+                    val fc = ROOM_EQ_CENTERS_HZ[b]
+                    val kLo = max(1, ((fc * 0.72) / binHz).toInt())
+                    val kHi = min(fftSize / 2 - 1, ((fc * 1.38) / binHz).toInt()).coerceAtLeast(kLo)
+                    var sum = 0.0
+                    for (k in kLo..kHi) {
+                        sum += re[k] * re[k] + im[k] * im[k]
+                    }
+                    energies[b] = sum / max(1, kHi - kLo + 1)
+                }
+                return energies
+            }
+
+            // Reference auto-correlation of the chirp itself (delayed by 512 samples so pre-peak & post-peak
+            // lobes match irL/irR/irStereo symmetrically and log-sweep -3 dB/oct tilt cancels out to 0.0 dB)
+            val refPad = 512
+            val delayedChirp = FloatArray(chirp.size + refPad)
+            System.arraycopy(chirp, 0, delayedChirp, refPad, chirp.size)
+            val autoChirp = crossCorrelateFft(delayedChirp, chirp)
+            var refPeak = refPad
+            var refMax = 0.0
+            for (i in autoChirp.indices) {
+                val a = abs(autoChirp[i].toDouble())
+                if (a > refMax) {
+                    refMax = a
+                    refPeak = i
+                }
+            }
+            val refE = bandEnergies(autoChirp, refPeak)
+            val eL = bandEnergies(irL, peakL)
+            val eR = bandEnergies(irR, peakR)
+            val eS = bandEnergies(irStereo, peakStereo)
+
+            val rawDb = DoubleArray(ROOM_EQ_CENTERS_HZ.size) { b ->
+                val meas = 0.30 * eL[b] + 0.30 * eR[b] + 0.40 * eS[b]
+                val ref = max(1e-18, refE[b])
+                10.0 * log10((meas + 1e-18) / ref)
+            }
+
+            // Center around median response (volume-independent room tonal deviation)
+            val sorted = rawDb.sorted()
+            val medianDb = sorted[sorted.size / 2]
+
+            // Gentle 0.65x inversion + zero-mean shift + strict anti-fatigue bounds
+            val inverted = DoubleArray(rawDb.size) { b ->
+                val dev = rawDb[b] - medianDb
+                // Ignore tiny <0.35 dB noise ripples
+                if (abs(dev) < 0.35) 0.0 else (-0.65 * dev).coerceIn(-4.2, 4.2)
+            }
+            val meanCorr = inverted.average()
+            return List(inverted.size) { b ->
+                val maxBoost = if (b == 4) 1.5 else 3.5 // Strict anti-fatigue ceiling at 4.2 kHz
+                val centered = (inverted[b] - meanCorr).coerceIn(-3.5, maxBoost)
+                // Quantize cleanly to 0.1 dB steps
+                (kotlin.math.round(centered * 10.0) / 10.0).toFloat()
+            }
         }
     }
 
