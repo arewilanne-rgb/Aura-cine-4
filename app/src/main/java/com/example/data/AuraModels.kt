@@ -156,6 +156,7 @@ data class AuraSettings(
     val sceneRespiration: AuraSceneRespiration = AuraSceneRespiration.NATURAL,
     val enhance: Int = 0,
     val bright: Int = 0,
+    val subtitleScale: Int = 1, // 0 = Petit, 1 = Normal, 2 = Grand
     val desktopMode: Boolean = false,
     val blockedHosts: Set<String> = emptySet(),
 ) {

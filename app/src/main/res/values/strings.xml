@@ -211,4 +211,22 @@
     <string name="respiration_off">Désactivé</string>
     <string name="respiration_natural">Cinéma naturel</string>
     <string name="respiration_spectacular">Spectaculaire</string>
+    <string name="xtc_dual_band_badge">XTC Bi-Bande · %1$d µs</string>
+    <string name="xtc_dual_band_short">XTC Bi-Bande</string>
+    <string name="native_subtitles_size">Taille des sous-titres</string>
+    <string name="native_subtitles_small">Petit</string>
+    <string name="native_subtitles_normal">Normal</string>
+    <string name="native_subtitles_large">Grand</string>
+    <string name="native_lock">Verrou</string>
+    <string name="native_unlock">Déverrouiller</string>
+    <string name="cd_native_lock">Verrouiller l’écran</string>
+    <string name="cd_native_unlock">Déverrouiller l’écran</string>
+    <string name="home_resume_title">Reprendre la lecture</string>
+    <string name="home_resume_cta">Reprendre</string>
+    <string name="home_portals_hint">Lecture cinéma plein écran</string>
+    <string name="studio_drawer_scene_title">Réglages fins &amp; Scène</string>
+    <string name="studio_drawer_lab_title">Labo Audio &amp; A/B Pro</string>
+    <string name="studio_drawer_video_web_title">Image &amp; Navigateur</string>
+    <string name="studio_drawer_expand">Déplier la section</string>
+    <string name="studio_drawer_collapse">Replier la section</string>
 </resources>

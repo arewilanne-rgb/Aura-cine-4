@@ -469,7 +469,7 @@ class AuraNativeDspProcessor(
         val midGain = if (isNextOrCustom) 1.06 * lk.midMul else 1.00
         val fdnPollLp = 1.0 - exp(-2.0 * PI * lk.fdnCutHz / sampleRateHz)
 
-        // Asymmetric Band-Regularized XTC + Geometry-Coupled Early Reflections
+        // Dual-Band Holographic Off-Screen XTC + Geometry-Coupled Early Reflections
         val dCl = cfg.dist.toDouble().coerceIn(0.30, 1.10)
         val spkHalf = if (cfg.spkHalfMeters > 0.05f) {
             cfg.spkHalfMeters.toDouble().coerceIn(0.10, 0.22)
@@ -489,20 +489,35 @@ class AuraNativeDspProcessor(
         val xtcTapF = (xtcTauS * sampleRateHz).coerceIn(1.0, maxXtcTap)
         val xtcTapFL = (xtcTauL * sampleRateHz).coerceIn(1.0, maxXtcTap)
         val xtcTapFR = (xtcTauR * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        // Woodworth low-frequency spherical diffraction factor (~1.12x longer effective ITD below 950 Hz)
+        val xtcTapLoFL = ((xtcTauL * 1.12).coerceIn(0.000075, 0.00046) * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        val xtcTapLoFR = ((xtcTauR * 1.12).coerceIn(0.000075, 0.00046) * sampleRateHz).coerceIn(1.0, maxXtcTap)
+        // Frequency-dependent head-shadow ILD: gentle below 950 Hz, stronger above 950 Hz
         val headIld = if (isNextOrCustom) (hx * 0.45).coerceIn(-0.12, 0.12) else 0.0
         val xtcIldL = 1.0 - headIld
         val xtcIldR = 1.0 + headIld
+        val headIldLo = if (isNextOrCustom) (hx * 0.22).coerceIn(-0.07, 0.07) else 0.0
+        val headIldHi = if (isNextOrCustom) (hx * 1.15).coerceIn(-0.24, 0.24) else 0.0
+        val xtcIldLoL = 1.0 - headIldLo
+        val xtcIldLoR = 1.0 + headIldLo
+        val xtcIldHiL = 1.0 - headIldHi
+        val xtcIldHiR = 1.0 + headIldHi
         chain.spatial.updateGeometry(spkHalf, dCl)
         chain.spatial.updateXtcRegularization(xtcTauS)
         val xtcBaseFc = if (cfg.isLandscape) devProfile.xtcBaseFcLandscapeHz else devProfile.xtcBaseFcPortraitHz
-        val xtcFc = xtcBaseFc + 950.0 * ((0.85 - dCl) / 0.50).coerceIn(0.0, 1.0)
+        val distFactor = ((0.85 - dCl) / 0.50).coerceIn(0.0, 1.0)
+        val xtcFc = xtcBaseFc + 950.0 * distFactor
         val xtcLpA = 1.0 - exp(-2.0 * PI * xtcFc / sampleRateHz)
+        // Band 1 cutoff (820 Hz) & Band 2 spherical head-shadow cross-path cutoff (2.45-2.85 kHz landscape / 2.15-2.55 kHz portrait)
+        val xtcLoLpA = 1.0 - exp(-2.0 * PI * 820.0 / sampleRateHz)
+        val xtcHiFc = (if (cfg.isLandscape) 2450.0 else 2150.0) + 400.0 * distFactor
+        val xtcHiLpA = 1.0 - exp(-2.0 * PI * xtcHiFc / sampleRateHz)
         val xtcActive = isNextOrCustom && !isExternalEffective && cfg.space != AuraSpaceMode.STEREO
         val xtcMix = if (xtcActive) {
-            val portraitGuard = if (cfg.isLandscape) 1.0 else 0.52
-            val rawXtc = (0.34 + 0.22 * cfg.immersion.toDouble()) * portraitGuard *
-                (if (cfg.space == AuraSpaceMode.AURA) 1.15 else 0.92) * (0.85 + 0.15 * tuneGainFactor)
-            rawXtc.coerceIn(0.0, 0.58)
+            val portraitGuard = if (cfg.isLandscape) 1.0 else 0.56
+            val rawXtc = (0.35 + 0.22 * cfg.immersion.toDouble()) * portraitGuard *
+                (if (cfg.space == AuraSpaceMode.AURA) 1.16 else 0.94) * (0.85 + 0.15 * tuneGainFactor)
+            rawXtc.coerceIn(0.0, 0.54)
         } else {
             0.0
         }
@@ -564,10 +579,19 @@ class AuraNativeDspProcessor(
         f.xtcTapF = xtcTapF
         f.xtcTapFL = xtcTapFL
         f.xtcTapFR = xtcTapFR
+        f.xtcTapLoFL = xtcTapLoFL
+        f.xtcTapLoFR = xtcTapLoFR
         f.xtcIldL = xtcIldL
         f.xtcIldR = xtcIldR
+        f.xtcIldLoL = xtcIldLoL
+        f.xtcIldLoR = xtcIldLoR
+        f.xtcIldHiL = xtcIldHiL
+        f.xtcIldHiR = xtcIldHiR
         f.xtcLpA = xtcLpA
+        f.xtcLoLpA = xtcLoLpA
+        f.xtcHiLpA = xtcHiLpA
         f.xtcTauS = xtcTauS
+        f.xtcHiCpuFade = if (cpuGuard.qualityTier >= 2) 0.35 else 1.0
         f.punchScale = punchScale
         f.impactAttackMs = atkMs
         f.impactBodyMs = bodyMs

@@ -68,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AuraCalMode
 import com.example.data.AuraSoundLook
 import com.example.data.AuraSpaceMode
 import com.example.data.AuraUiState
@@ -119,6 +120,21 @@ fun AuraStartHub(
                 )
             }
 
+            // One-tap Resume Playback spotlight when a local movie is in progress
+            val resumeCandidate = uiState.localVideos.firstOrNull { item ->
+                item.durationMs > 0L &&
+                    item.lastPositionMs > 3_000L &&
+                    item.lastPositionMs < (item.durationMs * 0.95).toLong()
+            }
+            if (resumeCandidate != null) {
+                item(key = "resume_spotlight_${resumeCandidate.id}") {
+                    ResumePlaybackSpotlightCard(
+                        item = resumeCandidate,
+                        onResume = { onOpenLocalVideo(resumeCandidate) },
+                    )
+                }
+            }
+
             // Segmented Tab Strip: Portails | Favoris | Hors ligne
             item {
                 HomeTabStrip(
@@ -143,7 +159,7 @@ fun AuraStartHub(
                             color = colorScheme.onBackground,
                         )
                         Text(
-                            text = "WebView + AuraBridge",
+                            text = stringResource(R.string.home_portals_hint),
                             style = typography.labelSmall,
                             color = colorScheme.onSurfaceVariant,
                         )
@@ -940,9 +956,18 @@ private fun CinemaHeroCard(
                             )
                         }
                     }
+                    val isDualBandSpeaker = uiState.settings.enabled &&
+                        !uiState.telemetry.isExternalOutput &&
+                        (uiState.settings.calMode == AuraCalMode.NEXT || uiState.settings.calMode == AuraCalMode.CUSTOM) &&
+                        uiState.settings.space != AuraSpaceMode.STEREO
+                    val primarySummary = if (isDualBandSpeaker) {
+                        "$spaceLabel · $lookLabel · ${stringResource(R.string.xtc_dual_band_short)}"
+                    } else {
+                        "$spaceLabel · $lookLabel · $outputLabel"
+                    }
                     Column {
                         Text(
-                            text = "$spaceLabel · $lookLabel · $outputLabel",
+                            text = primarySummary,
                             style = typography.titleSmall,
                             color = colorScheme.onSurface,
                             maxLines = 1,
@@ -973,6 +998,100 @@ private fun CinemaHeroCard(
                     Text("Studio")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ResumePlaybackSpotlightCard(
+    item: LocalVideoItem,
+    onResume: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val progress = (item.lastPositionMs.toFloat() / item.durationMs.coerceAtLeast(1L).toFloat())
+        .coerceIn(0.02f, 1f)
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable(onClick = onResume)
+            .testTag("home_resume_video_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colorScheme.primaryContainer,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.home_resume_title),
+                            style = typography.labelSmall,
+                            color = colorScheme.primary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = item.title,
+                            style = typography.titleMedium,
+                            color = colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${formatDurationMs(item.lastPositionMs)} / ${formatDurationMs(item.durationMs)}",
+                            style = typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                FilledTonalButton(
+                    onClick = onResume,
+                    modifier = Modifier.testTag("home_resume_video_cta"),
+                ) {
+                    Text(stringResource(R.string.home_resume_cta))
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = colorScheme.primary,
+                trackColor = colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+            )
         }
     }
 }

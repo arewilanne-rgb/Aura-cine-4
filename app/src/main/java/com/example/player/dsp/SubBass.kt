@@ -25,6 +25,7 @@ class SubBass : DspStage {
     private val quadHarmLpf1 = MonoBiquad()
     private val quadHarmLpf2 = MonoBiquad()
     private val impactHfHpf = MonoBiquad()
+    private val subInfraLp = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -35,6 +36,7 @@ class SubBass : DspStage {
     private var subFastAtk = 0.009; private var subFastRel = 0.00065
     private var subSlowA = 0.0003; private var subArticDec = 0.9996
     private var subLimRel = 0.0005
+    private var excAtk = 0.0026; private var excRel = 0.00022
 
     private var fastEnv = 0.0
     private var medEnv = 0.0
@@ -48,6 +50,7 @@ class SubBass : DspStage {
     private var subArticFast = 0.0
     private var subArticSlow = 0.0
     private var subArticEnv = 0.0
+    private var excursionEnv = 0.0
     private var subLimGain = 1.0
 
     // Cached split impact alphas (recomputed only when sliders change)
@@ -75,6 +78,8 @@ class SubBass : DspStage {
         quadHarmLpf2.setLowPass(sampleRateHz, 158.0, 0.7071)
         // > 2 kHz spectral rise verifier confirming wide-band impact front (rejects low-only swells)
         impactHfHpf.setHighPass(sampleRateHz, 2000.0, 0.7071)
+        // < 55 Hz infrasonic excursion monitor for small tablet speakers
+        subInfraLp.setLowPass(sampleRateHz, 55.0, 0.7071)
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -92,6 +97,8 @@ class SubBass : DspStage {
         subSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.068))
         subArticDec = exp(-1.0 / (sampleRateHz * 0.055))
         subLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.042))
+        excAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
+        excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
 
         cachedAttackMs = -1.0
         cachedBodyMs = -1.0
@@ -109,10 +116,12 @@ class SubBass : DspStage {
         quadHarmLpf1.resetState()
         quadHarmLpf2.resetState()
         impactHfHpf.resetState()
+        subInfraLp.resetState()
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
         subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0
+        excursionEnv = 0.0
         subLimGain = 1.0
     }
 
@@ -246,14 +255,32 @@ class SubBass : DspStage {
         }
 
         val subSustDuck = if (isNextOrCustom) (1.0 - 0.46 * vocGate * (1.0 - 0.60 * subArticEnv)) else 1.0
-        val spkSubTrim = if (isNextOrCustom && !frame.isExternalEffective) (0.72 + 0.42 * subArticEnv) else 1.0
+        val spkNext = isNextOrCustom && !frame.isExternalEffective
+        val spkSubTrim = if (spkNext) (0.72 + 0.42 * subArticEnv) else 1.0
         val impactTransientExtra = if (isNextOrCustom) {
             (0.95 * impactAtkEnv + 1.15 * impactBodyEnv) * (1.0 - 0.82 * vocGate)
         } else {
             0.0
         }
-        var subTotalL = subCleanL * (frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim + impactTransientExtra) + quadHarm
-        var subTotalR = subCleanR * (frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim + impactTransientExtra) + quadHarm
+        val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim + impactTransientExtra
+        // Aura Next speakers-only <55 Hz excursion monitor: transfers clean punch into <158 Hz harmonics
+        // (phase-coherent 1-pole cone excursion trim is applied on total speaker output in Limiter)
+        val subEffL = subCleanL * subDriveMul
+        val subEffR = subCleanR * subDriveMul
+        var quadEff = quadHarm
+        if (spkNext) {
+            val infraSub = subInfraLp.process(frame.mid)
+            val absInf = abs(infraSub)
+            excursionEnv += (if (absInf > excursionEnv) excAtk else excRel) * (absInf - excursionEnv)
+            val excGuard = smoothStep(0.16, 0.42, excursionEnv)
+            if (excGuard > 1e-4) {
+                quadEff *= (1.0 + 0.28 * excGuard)
+            }
+        } else {
+            excursionEnv *= 0.98
+        }
+        var subTotalL = subEffL + quadEff
+        var subTotalR = subEffR + quadEff
 
         // Dedicated Sub-Bus Anti-IMD Limiter (catches massive sub peaks before they can intermodulate voices)
         if (isNextOrCustom) {

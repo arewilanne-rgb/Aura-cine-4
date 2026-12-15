@@ -2,9 +2,12 @@ package com.example.player
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -12,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +46,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -98,6 +104,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.AuraCalMode
@@ -108,6 +115,7 @@ import com.example.player.dsp.TelemetrySnapshot
 import kotlinx.coroutines.delay
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -119,6 +127,7 @@ fun AuraNativeOfflinePlayerScreen(
     uiState: AuraUiState,
     onQuickToggleAB: () -> Unit,
     onToggleLiveHeadTracking: (Boolean) -> Unit,
+    onSetSubtitleScale: (Int) -> Unit,
     onOpenStudio: () -> Unit,
     onSaveProgress: (videoId: String, positionMs: Long, durationMs: Long) -> Unit,
     onTelemetryUpdate: (isPlaying: Boolean, abGainDb: Float, abScene: String) -> Unit,
@@ -145,6 +154,9 @@ fun AuraNativeOfflinePlayerScreen(
 
     var hudVisible by remember { mutableStateOf(true) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
+    var isLocked by remember { mutableStateOf(false) }
+    var showUnlockChip by remember { mutableStateOf(false) }
+    var unlockChipTick by remember { mutableIntStateOf(0) }
     var showTracksSheet by remember { mutableStateOf(false) }
     var currentTracks by remember(video.id) { mutableStateOf(Tracks.EMPTY) }
     var subtitlesDisabled by remember(video.id) { mutableStateOf(false) }
@@ -154,6 +166,11 @@ fun AuraNativeOfflinePlayerScreen(
     // Cinema gesture overlay states
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
     var seekFeedbackTick by remember { mutableIntStateOf(0) }
+    var seekAccumSec by remember { mutableIntStateOf(0) }
+    var lastSeekTapMs by remember { mutableLongStateOf(0L) }
+    var isHorizontalScrubbing by remember { mutableStateOf(false) }
+    var horizontalScrubTargetMs by remember { mutableLongStateOf(0L) }
+    var horizontalScrubDeltaSec by remember { mutableLongStateOf(0L) }
     var gestureHudLabel by remember { mutableStateOf<String?>(null) }
     var gestureHudIsVolume by remember { mutableStateOf(true) }
     var gestureHudFraction by remember { mutableFloatStateOf(0.5f) }
@@ -163,6 +180,12 @@ fun AuraNativeOfflinePlayerScreen(
             (context as? Activity)?.window?.attributes?.screenBrightness
                 ?.takeIf { it > 0f } ?: 0.55f
         )
+    }
+
+    // Intercept system back press while screen is locked
+    BackHandler(enabled = isLocked) {
+        showUnlockChip = true
+        unlockChipTick++
     }
 
     val dspProcessor = remember(telemetryCsvLogger) {
@@ -391,11 +414,20 @@ fun AuraNativeOfflinePlayerScreen(
         }
     }
 
-    // Auto-dismiss double-tap seek indicator
+    // Auto-hide floating unlock chip after 2.5 seconds
+    LaunchedEffect(showUnlockChip, unlockChipTick) {
+        if (showUnlockChip) {
+            delay(2500L)
+            showUnlockChip = false
+        }
+    }
+
+    // Auto-dismiss cumulative multi-tap seek indicator
     LaunchedEffect(seekFeedbackTick) {
         if (seekFeedbackText != null) {
-            delay(750L)
+            delay(900L)
             seekFeedbackText = null
+            seekAccumSec = 0
         }
     }
 
@@ -416,7 +448,16 @@ fun AuraNativeOfflinePlayerScreen(
         val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
         exoPlayer.seekTo(target)
         positionMs = target
-        seekFeedbackText = if (deltaMs > 0L) "+10 s" else "−10 s"
+        val stepSec = (deltaMs / 1000L).toInt()
+        val now = SystemClock.elapsedRealtime()
+        val sameDir = (seekAccumSec > 0 && stepSec > 0) || (seekAccumSec < 0 && stepSec < 0)
+        seekAccumSec = if (sameDir && (now - lastSeekTapMs) <= 850L) {
+            seekAccumSec + stepSec
+        } else {
+            stepSec
+        }
+        lastSeekTapMs = now
+        seekFeedbackText = if (seekAccumSec > 0) "+${seekAccumSec} s" else "−${abs(seekAccumSec)} s"
         seekFeedbackTick++
     }
 
@@ -426,7 +467,8 @@ fun AuraNativeOfflinePlayerScreen(
             .background(Color.Black)
             .testTag("native_offline_player_root"),
     ) {
-        // Hardware-accelerated Media3 Video Surface + Embedded Subtitles
+        // Hardware-accelerated Media3 Video Surface + Cinema-Styled Embedded Subtitles
+        val subtitleScale = uiState.settings.subtitleScale
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -438,26 +480,38 @@ fun AuraNativeOfflinePlayerScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
+                    applyCinemaSubtitles(this, subtitleScale)
                 }
             },
             update = { view ->
                 if (view.player !== exoPlayer) view.player = exoPlayer
                 if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+                applyCinemaSubtitles(view, subtitleScale)
             },
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Cinema Gesture Layer (single tap HUD, double tap ±10s, vertical drag left=brightness / right=volume)
+        // Cinema Gesture Layer (single tap HUD/unlock, cumulative double tap ±10s, vertical drag, horizontal scrub)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                .pointerInput(isLocked) {
                     detectTapGestures(
                         onTap = {
-                            hudVisible = !hudVisible
-                            if (hudVisible) bumpHud()
+                            if (isLocked) {
+                                showUnlockChip = !showUnlockChip
+                                if (showUnlockChip) unlockChipTick++
+                            } else {
+                                hudVisible = !hudVisible
+                                if (hudVisible) bumpHud()
+                            }
                         },
                         onDoubleTap = { offset ->
+                            if (isLocked) {
+                                showUnlockChip = true
+                                unlockChipTick++
+                                return@detectTapGestures
+                            }
                             val w = size.width.toFloat().coerceAtLeast(1f)
                             when {
                                 offset.x < w * 0.38f -> seekBy(-10_000L)
@@ -471,12 +525,13 @@ fun AuraNativeOfflinePlayerScreen(
                         },
                     )
                 }
-                .pointerInput(audioManager) {
+                .pointerInput(isLocked, audioManager) {
                     var dragIsRightSide = true
                     var dragAccumulatedVol = 0f
                     var lastAppliedVolStep = -1
                     detectVerticalDragGestures(
                         onDragStart = { offset ->
+                            if (isLocked) return@detectVerticalDragGestures
                             dragIsRightSide = offset.x >= size.width * 0.5f
                             if (dragIsRightSide && audioManager != null) {
                                 val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -486,6 +541,7 @@ fun AuraNativeOfflinePlayerScreen(
                             }
                         },
                         onVerticalDrag = { _, dragAmount ->
+                            if (isLocked) return@detectVerticalDragGestures
                             val h = size.height.toFloat().coerceAtLeast(300f)
                             val delta = -dragAmount / (h * 0.65f)
                             if (dragIsRightSide) {
@@ -515,31 +571,139 @@ fun AuraNativeOfflinePlayerScreen(
                             }
                         },
                     )
+                }
+                .pointerInput(isLocked, exoPlayer) {
+                    var scrubActive = false
+                    var scrubStartPosMs = 0L
+                    var scrubDurMs = 0L
+                    var scrubAccumPx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            if (isLocked) {
+                                scrubActive = false
+                                return@detectHorizontalDragGestures
+                            }
+                            val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            if (dur <= 0L) {
+                                scrubActive = false
+                                return@detectHorizontalDragGestures
+                            }
+                            scrubActive = true
+                            scrubDurMs = dur
+                            scrubStartPosMs = exoPlayer.currentPosition.coerceIn(0L, dur)
+                            scrubAccumPx = 0f
+                            horizontalScrubTargetMs = scrubStartPosMs
+                            horizontalScrubDeltaSec = 0L
+                            isHorizontalScrubbing = true
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (!scrubActive || isLocked) return@detectHorizontalDragGestures
+                            scrubAccumPx += dragAmount
+                            val wPx = size.width.toFloat().coerceAtLeast(300f)
+                            val spanMs = minOf(scrubDurMs, 180_000L).coerceAtLeast(30_000L)
+                            val deltaMs = ((scrubAccumPx / wPx) * spanMs).toLong()
+                            val target = (scrubStartPosMs + deltaMs).coerceIn(0L, scrubDurMs)
+                            horizontalScrubTargetMs = target
+                            horizontalScrubDeltaSec = (target - scrubStartPosMs) / 1000L
+                            positionMs = target
+                        },
+                        onDragEnd = {
+                            if (scrubActive) {
+                                exoPlayer.seekTo(horizontalScrubTargetMs)
+                                positionMs = horizontalScrubTargetMs
+                            }
+                            scrubActive = false
+                            isHorizontalScrubbing = false
+                        },
+                        onDragCancel = {
+                            scrubActive = false
+                            isHorizontalScrubbing = false
+                        },
+                    )
                 },
         )
 
-        // Double-tap seek feedback badge
+        // Cumulative double-tap seek feedback badge
         AnimatedVisibility(
-            visible = seekFeedbackText != null,
+            visible = seekFeedbackText != null && !isHorizontalScrubbing,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center),
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = Color.Black.copy(alpha = 0.72f),
+                color = Color.Black.copy(alpha = 0.76f),
                 border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f)),
             ) {
                 Text(
                     text = seekFeedbackText.orEmpty(),
-                    style = typography.titleLarge,
+                    style = typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
                     color = Color.White,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
                 )
             }
         }
 
-        // Brightness / Volume gesture indicator
+        // Horizontal drag-to-scrub preview badge
+        AnimatedVisibility(
+            visible = isHorizontalScrubbing,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            val deltaSign = if (horizontalScrubDeltaSec >= 0L) "+" else "−"
+            val deltaFormatted = formatDurationMs(abs(horizontalScrubDeltaSec) * 1000L)
+            val scrubFrac = if (durationMs > 0L) {
+                (horizontalScrubTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.80f),
+                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier.testTag("native_player_scrub_preview"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = formatDurationMs(horizontalScrubTargetMs),
+                            style = typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "$deltaSign$deltaFormatted",
+                            style = typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                            color = colorScheme.primary,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(172.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.24f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(scrubFrac)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(colorScheme.primary),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Brightness / Volume gesture indicator with inline progress bar
         AnimatedVisibility(
             visible = gestureHudLabel != null,
             enter = fadeIn(),
@@ -551,30 +715,95 @@ fun AuraNativeOfflinePlayerScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color.Black.copy(alpha = 0.76f),
+                color = Color.Black.copy(alpha = 0.78f),
                 border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (gestureHudIsVolume) {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            } else {
+                                Icons.Filled.Brightness6
+                            },
+                            contentDescription = null,
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = (if (gestureHudIsVolume) {
+                                stringResource(R.string.native_gesture_volume)
+                            } else {
+                                stringResource(R.string.native_gesture_brightness)
+                            }) + " · " + gestureHudLabel.orEmpty(),
+                            style = typography.labelLarge,
+                            color = Color.White,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(156.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.24f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(gestureHudFraction.coerceIn(0f, 1f))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(colorScheme.primary),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating unlock pill when screen lock is active
+        AnimatedVisibility(
+            visible = isLocked && showUnlockChip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 26.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.80f),
+                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.72f)),
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        isLocked = false
+                        showUnlockChip = false
+                        hudVisible = true
+                        bumpHud()
+                    }
+                    .testTag("native_player_unlock"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = if (gestureHudIsVolume) {
-                            Icons.AutoMirrored.Filled.VolumeUp
-                        } else {
-                            Icons.Filled.Brightness6
-                        },
-                        contentDescription = null,
+                        imageVector = Icons.Filled.LockOpen,
+                        contentDescription = stringResource(R.string.cd_native_unlock),
                         tint = colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = (if (gestureHudIsVolume) {
-                            stringResource(R.string.native_gesture_volume)
-                        } else {
-                            stringResource(R.string.native_gesture_brightness)
-                        }) + " · " + gestureHudLabel.orEmpty(),
+                        text = stringResource(R.string.native_unlock),
                         style = typography.labelLarge,
                         color = Color.White,
                     )
@@ -584,7 +813,7 @@ fun AuraNativeOfflinePlayerScreen(
 
         // Full Cinema HUD Overlay (Top Bar, Center Transport, Bottom Timeline)
         AnimatedVisibility(
-            visible = hudVisible,
+            visible = hudVisible && !isLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -742,23 +971,6 @@ fun AuraNativeOfflinePlayerScreen(
                                     )
                                 }
                             }
-                        }
-
-                        // Audio / Subtitles Track Picker button
-                        IconButton(
-                            onClick = {
-                                showTracksSheet = true
-                                bumpHud()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("native_player_tracks"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Subtitles,
-                                contentDescription = stringResource(R.string.cd_native_tracks),
-                                tint = Color.White,
-                            )
                         }
 
                         // Studio DSP button
@@ -961,15 +1173,31 @@ fun AuraNativeOfflinePlayerScreen(
                             )
                         }
 
-                        PlayerControlPill(
-                            icon = Icons.Filled.Subtitles,
-                            label = stringResource(R.string.native_tracks_short),
-                            onClick = {
-                                showTracksSheet = true
-                                bumpHud()
-                            },
-                            testTag = "native_player_tracks_bottom",
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerControlPill(
+                                icon = Icons.Filled.Lock,
+                                label = stringResource(R.string.native_lock),
+                                onClick = {
+                                    isLocked = true
+                                    hudVisible = false
+                                    showUnlockChip = true
+                                    unlockChipTick++
+                                },
+                                testTag = "native_player_lock",
+                            )
+                            PlayerControlPill(
+                                icon = Icons.Filled.Subtitles,
+                                label = stringResource(R.string.native_tracks_short),
+                                onClick = {
+                                    showTracksSheet = true
+                                    bumpHud()
+                                },
+                                testTag = "native_player_tracks",
+                            )
+                        }
                     }
                 }
             }
@@ -1057,6 +1285,11 @@ fun AuraNativeOfflinePlayerScreen(
         AuraTrackPickerSheet(
             tracks = currentTracks,
             subtitlesDisabled = subtitlesDisabled,
+            subtitleScale = uiState.settings.subtitleScale,
+            onSelectSubtitleScale = { scale ->
+                onSetSubtitleScale(scale)
+                bumpHud()
+            },
             onSelectAudio = { group, trackIdx ->
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
@@ -1087,6 +1320,33 @@ fun AuraNativeOfflinePlayerScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
+private fun applyCinemaSubtitles(playerView: PlayerView, subtitleScale: Int) {
+    val subView = playerView.subtitleView ?: return
+    val appliedTag = subView.tag as? Int
+    if (appliedTag == subtitleScale) return
+    subView.tag = subtitleScale
+    subView.setApplyEmbeddedStyles(false)
+    subView.setApplyEmbeddedFontSizes(false)
+    subView.setStyle(
+        CaptionStyleCompat(
+            0xFFF2F0EB.toInt(),
+            0x40000000,
+            AndroidColor.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+            AndroidColor.BLACK,
+            null,
+        )
+    )
+    val fraction = when (subtitleScale) {
+        0 -> 0.044f
+        2 -> 0.072f
+        else -> 0.056f
+    }
+    subView.setFractionalTextSize(fraction)
+    subView.setBottomPaddingFraction(0.06f)
+}
+
 @Composable
 private fun PlayerControlPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1105,7 +1365,7 @@ private fun PlayerControlPill(
             .testTag(testTag),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1119,6 +1379,7 @@ private fun PlayerControlPill(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
+                maxLines = 1,
             )
         }
     }

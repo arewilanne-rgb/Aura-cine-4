@@ -618,6 +618,7 @@ fun AuraBrowserScreen(
                 telemetryCsvLogger = viewModel.telemetryCsvLogger,
                 onQuickToggleAB = viewModel::quickToggleAB,
                 onToggleLiveHeadTracking = ::requestToggleLiveHeadTracking,
+                onSetSubtitleScale = viewModel::setSubtitleScale,
                 onOpenStudio = { showStudioSheet = true },
                 onSaveProgress = viewModel::updateLocalVideoProgress,
                 onTelemetryUpdate = viewModel::onNativePlayerTelemetry,

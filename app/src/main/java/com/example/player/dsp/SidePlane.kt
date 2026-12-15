@@ -3,6 +3,7 @@ package com.example.player.dsp
 import com.example.data.AuraCalMode
 import com.example.data.AuraSpaceMode
 import kotlin.math.abs
+import kotlin.math.exp
 
 /**
  * Side & Ambience Plane stage:
@@ -10,6 +11,7 @@ import kotlin.math.abs
  * - Applies Dialogue Priority ducking selectively on the 150 Hz–5 kHz vocal band (preserving >5 kHz spatial air!)
  * - Applies active [DeviceProfileSpec] Side-only box/glare cuts so centered speech stays crisp and projected
  * - Carves 225 Hz Side mud during speech so bass never encroaches on vocal intelligibility
+ * - In Aura Next speakers: shifts dome air to silky 6.4 kHz, adds calm-adaptive >7.5 kHz shimmer and 285 Hz low-mid cleanup
  */
 class SidePlane : DspStage {
     private val sideSubHp = MonoBiquad()
@@ -20,8 +22,13 @@ class SidePlane : DspStage {
     private val sideDevGlareCut = MonoBiquad()
     private val sideMudBand = MonoBiquad()
     private val sideVoiceBandLp = MonoBiquad()
+    private val sideLowMidCleanBand = MonoBiquad()
+    private val sideSilkAirShelf = MonoBiquad()
 
     private var sampleRateHz = 48000.0
+    private var silkPeakAtk = 0.0012
+    private var silkPeakRel = 0.0001
+    private var sidePeakEnv = 0.0
     private var configuredProfile: DeviceProfileSpec? = null
     var curSideClarityDb = Double.NaN
         private set
@@ -32,11 +39,15 @@ class SidePlane : DspStage {
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
+        silkPeakAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
+        silkPeakRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
         sideSubHp.setHighPass(sampleRateHz, 195.0, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, 280.0, 0.75)
         sideMudBand.setBandPass(sampleRateHz, 225.0, 0.90)
         // 5 kHz split so Dialogue Priority ducks ONLY 150 Hz–5 kHz Side while leaving >5 kHz air untouched
         sideVoiceBandLp.setLowPass(sampleRateHz, 5000.0, 0.7071)
+        sideLowMidCleanBand.setBandPass(sampleRateHz, 285.0, 1.00)
+        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 2.2)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -51,6 +62,9 @@ class SidePlane : DspStage {
         sideDevGlareCut.resetState()
         sideMudBand.resetState()
         sideVoiceBandLp.resetState()
+        sideLowMidCleanBand.resetState()
+        sideSilkAirShelf.resetState()
+        sidePeakEnv = 0.0
         curSideClarityDb = Double.NaN
         curDomeAirDb = Double.NaN
         hasPendingSlew = false
@@ -70,6 +84,7 @@ class SidePlane : DspStage {
         immersion: Double,
         effAmb: Double,
         look: LookSpec,
+        isExternalEffective: Boolean = false,
     ) {
         val fs = sampleRateHz
         val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
@@ -99,6 +114,7 @@ class SidePlane : DspStage {
     override fun process(frame: DspFrame) {
         val side = frame.side
         val isNextOrCustom = frame.isNextOrCustom
+        val spkNext = isNextOrCustom && !frame.isExternalEffective
         val vocGate = frame.vocGateSmooth
 
         val sideSpatial = if (isNextOrCustom) sideSubHp.process(side) else side
@@ -126,6 +142,21 @@ class SidePlane : DspStage {
                 0.0
             }
             sideOut -= (baseCarve + extraCarve).coerceAtMost(0.28) * sideLowMid
+        }
+
+        // Aura Next speakers-only lateral low-mid cleanup (285 Hz) & adaptive silky >7.5 kHz cinema air
+        if (spkNext) {
+            val lowMid285 = sideLowMidCleanBand.process(sideSpatial)
+            sideOut -= 0.11 * (0.55 + 0.45 * vocGate) * lowMid285
+
+            val absS = abs(sideOut)
+            sidePeakEnv += (if (absS > sidePeakEnv) silkPeakAtk else silkPeakRel) * (absS - sidePeakEnv)
+            val silkAirShaped = sideSilkAirShelf.process(sideOut)
+            val peakEase = smoothStep(0.16, 0.45, sidePeakEnv)
+            val silkMix = 0.85 * (1.0 - 0.82 * peakEase)
+            sideOut += silkMix * (silkAirShaped - sideOut)
+        } else {
+            sidePeakEnv *= 0.98
         }
 
         // Band-selective Dialogue Priority: duck ONLY 150 Hz–5 kHz Side (guided by 8-band Bark STFT),

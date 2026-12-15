@@ -1505,8 +1505,181 @@ test("29. Dynamic Scene Respiration SPECTACULAR > NATURAL > OFF on wide stereo w
   );
 });
 
+// 30. Dual-Band Holographic Off-Screen XTC widens both low-mid (420 Hz) and presence (3.2 kHz) in Aura Next & 0-diff bypasses headphones
+test("30. Dual-Band Holographic XTC widens low-mid (420 Hz) and presence (3.2 kHz) off-screen in Aura Next with 0-diff headphone bypass", () => {
+  const n = Math.floor(FS * 1.4);
+  const start = Math.floor(0.45 * FS);
+  const makeWide = (fSide) => {
+    const l = new Float32Array(n);
+    const r = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / FS;
+      const mid = 0.05 * Math.sin(2 * Math.PI * 140 * t);
+      const side = 0.14 * Math.sin(2 * Math.PI * fSide * t);
+      l[i] = mid + side;
+      r[i] = mid - side;
+    }
+    return { l, r };
+  };
+
+  const runDual = (sig, { mode, spk, poseX = 0 }) => {
+    const Cls = loadWorkletClass();
+    const p = new Cls();
+    p.port.onmessage({
+      data: { cal: { mode }, s8uCal: false, abMatch: false, respiration: 0, poseX, landscape: true },
+    });
+    const outL = new Float32Array(n);
+    const outR = new Float32Array(n);
+    const params = {
+      immersion: new Float32Array([0.82]),
+      voice: new Float32Array([0.55]),
+      bloom: new Float32Array([0.65]),
+      reflections: new Float32Array([0.14]),
+      subBody: new Float32Array([0.20]),
+      speakerMode: new Float32Array([spk]),
+      dolby20: new Float32Array([0]),
+      volNorm: new Float32Array([0.65]),
+      lookMode: new Float32Array([0]),
+    };
+    for (let off = 0; off + 128 <= n; off += 128) {
+      const bL = new Float32Array(128);
+      const bR = new Float32Array(128);
+      p.process([[sig.l.subarray(off, off + 128), sig.r.subarray(off, off + 128)]], [[bL, bR]], params);
+      outL.set(bL, off);
+      outR.set(bR, off);
+    }
+    return { outL, outR };
+  };
+
+  const sideRms = (res) => {
+    let s = 0;
+    for (let i = start; i < n; i++) {
+      const d = 0.5 * (res.outL[i] - res.outR[i]);
+      s += d * d;
+    }
+    return Math.sqrt(s / (n - start));
+  };
+
+  const lowSig = makeWide(420);
+  const hiSig = makeWide(3200);
+
+  const loV66 = sideRms(runDual(lowSig, { mode: "v66", spk: 1 }));
+  const loNext = sideRms(runDual(lowSig, { mode: "next", spk: 1 }));
+  assert.ok(
+    loNext > loV66 * 1.15,
+    `Expected Dual-Band XTC low-mid (420 Hz) wider in Aura Next (${loNext.toFixed(4)}) vs v66 (${loV66.toFixed(4)})`
+  );
+
+  const hiV66 = sideRms(runDual(hiSig, { mode: "v66", spk: 1 }));
+  const hiNext = sideRms(runDual(hiSig, { mode: "next", spk: 1 }));
+  assert.ok(
+    hiNext > hiV66 * 1.15,
+    `Expected Dual-Band XTC high-presence (3.2 kHz) wider in Aura Next (${hiNext.toFixed(4)}) vs v66 (${hiV66.toFixed(4)})`
+  );
+
+  // Headphones: 0-diff bypass regardless of head poseX
+  const hp0 = runDual(hiSig, { mode: "next", spk: 0, poseX: 0 });
+  const hp1 = runDual(hiSig, { mode: "next", spk: 0, poseX: 0.14 });
+  const hpDiff = maxDiff(hp0.outL, hp1.outL);
+  assert.equal(hpDiff, 0, `Expected 0-diff headphone bypass for Dual-Band XTC, got ${hpDiff}`);
+});
+
+// 31. Full-spectrum speaker refinements: zero vocal compression, 3.5 kHz fatigue shield, <55 Hz excursion guard & mono symmetry
+test("31. Full-spectrum speaker refinements preserve 20 dB vocal dynamics, tame sustained 3.5 kHz glare, and guard <55 Hz excursion", () => {
+  const n = Math.floor(FS * 1.6);
+  const start = Math.floor(0.55 * FS);
+  const rmsDb = (bufL, bufR, s0, s1) => {
+    let acc = 0;
+    for (let i = s0; i < s1; i++) acc += 0.5 * (bufL[i] * bufL[i] + bufR[i] * bufR[i]);
+    return 10 * Math.log10(acc / Math.max(1, s1 - s0) + 1e-18);
+  };
+
+  // A) Zero vocal dynamic compression: -28 dBFS whisper vs -8 dBFS shout (+20.0 dB) must stay within ±0.5 dB
+  const makeVoice = (amp) => {
+    const l = new Float32Array(n);
+    const r = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / FS;
+      const v =
+        amp *
+        (0.50 * Math.sin(2 * Math.PI * 210 * t) +
+          0.38 * Math.sin(2 * Math.PI * 420 * t) +
+          0.32 * Math.sin(2 * Math.PI * 1150 * t) +
+          0.22 * Math.sin(2 * Math.PI * 2400 * t) +
+          0.12 * Math.sin(2 * Math.PI * 9200 * t));
+      l[i] = v;
+      r[i] = v;
+    }
+    return { l, r };
+  };
+  const wSig = makeVoice(0.032);
+  const sSig = makeVoice(0.320);
+  const wOut = runWorklet({ inL: wSig.l, inR: wSig.r, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const sOut = runWorklet({ inL: sSig.l, inR: sSig.r, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const inRatio = rmsDb(sSig.l, sSig.r, start, n) - rmsDb(wSig.l, wSig.r, start, n);
+  const outRatio = rmsDb(sOut.outL, sOut.outR, start, n) - rmsDb(wOut.outL, wOut.outR, start, n);
+  assert.ok(
+    outRatio >= inRatio - 0.5 && outRatio <= inRatio + 0.85,
+    `Expected zero vocal dynamic compression (inRatio=${inRatio.toFixed(2)} dB, outRatio=${outRatio.toFixed(2)} dB)`
+  );
+
+  // Centered mono voice symmetry (zero leak from lateral >1.2 kHz all-pass diffusion)
+  let maxAsym = 0;
+  for (let i = start; i < n; i++) {
+    const d = Math.abs(wOut.outL[i] - wOut.outR[i]);
+    if (d > maxAsym) maxAsym = d;
+  }
+  assert.ok(maxAsym < 1e-4, `Expected lateral micro-diffusion to preserve mono vocal symmetry, maxAsym=${maxAsym}`);
+
+  // B) Dynamic 3.5 kHz ear-fatigue shield
+  const nH = Math.floor(FS * 2.2);
+  const sH = Math.floor(1.4 * FS);
+  const makeTone = (fHz, amp, len) => {
+    const l = new Float32Array(len);
+    const r = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const v = amp * Math.sin((2 * Math.PI * fHz * i) / FS);
+      l[i] = v;
+      r[i] = v;
+    }
+    return { l, r };
+  };
+  const soft3k5 = makeTone(3500, 0.045, nH);
+  const loud3k5 = makeTone(3500, 0.360, nH);
+  const outSoft = runWorklet({ inL: soft3k5.l, inR: soft3k5.r, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const outLoud = runWorklet({ inL: loud3k5.l, inR: loud3k5.r, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const gSoft = rmsDb(outSoft.outL, outSoft.outR, sH, nH) - rmsDb(soft3k5.l, soft3k5.r, sH, nH);
+  const gLoud = rmsDb(outLoud.outL, outLoud.outR, sH, nH) - rmsDb(loud3k5.l, loud3k5.r, sH, nH);
+  assert.ok(
+    gLoud < gSoft - 0.5,
+    `Expected dynamic 3.5 kHz fatigue shield to damp sustained harshness (softGain=${gSoft.toFixed(2)} dB, loudGain=${gLoud.toFixed(2)} dB)`
+  );
+
+  // C) < 55 Hz speaker excursion guard trims excessive 38 Hz cone rumble in Aura Next vs v66
+  const infra38 = makeTone(38, 0.48, n);
+  const infNext = runWorklet({ inL: infra38.l, inR: infra38.r, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false, subBody: 0.36 });
+  const infV66 = runWorklet({ inL: infra38.l, inR: infra38.r, calMode: "v66", speakerMode: 1, abMatch: false, s8uCal: false, subBody: 0.36 });
+  const dft38 = (res) => {
+    let c = 0, s = 0;
+    for (let i = start; i < n; i++) {
+      const m = 0.5 * (res.outL[i] + res.outR[i]);
+      const a = (2 * Math.PI * 38 * i) / FS;
+      c += m * Math.cos(a);
+      s += m * Math.sin(a);
+    }
+    return (2 * Math.hypot(c, s)) / (n - start);
+  };
+  const aNext = dft38(infNext);
+  const aV66 = dft38(infV66);
+  assert.ok(
+    aNext < aV66 * 0.92,
+    `Expected <55 Hz excursion guard to trim 38 Hz cone rumble in Aura Next (${aNext.toFixed(4)}) vs v66 (${aV66.toFixed(4)})`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);
 }
+
 

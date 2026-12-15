@@ -64,6 +64,7 @@ class AuraPreferencesRepository(private val context: Context) {
         val SCENE_RESPIRATION = stringPreferencesKey("scene_respiration")
         val ENHANCE = intPreferencesKey("enhance")
         val BRIGHT = intPreferencesKey("bright")
+        val SUBTITLE_SCALE = intPreferencesKey("subtitle_scale")
         val DESKTOP_MODE = booleanPreferencesKey("desktop_mode")
         val BLOCKED_HOSTS = stringSetPreferencesKey("blocked_hosts")
         val FAVORITES_JSON = stringPreferencesKey("site_favorites_json")
@@ -120,6 +121,7 @@ class AuraPreferencesRepository(private val context: Context) {
             sceneRespiration = AuraSceneRespiration.fromWire(prefs[Keys.SCENE_RESPIRATION]),
             enhance = (prefs[Keys.ENHANCE] ?: 0).coerceIn(0, 2),
             bright = (prefs[Keys.BRIGHT] ?: 0).coerceIn(0, 2),
+            subtitleScale = (prefs[Keys.SUBTITLE_SCALE] ?: 1).coerceIn(0, 2),
             desktopMode = prefs[Keys.DESKTOP_MODE] ?: false,
             blockedHosts = prefs[Keys.BLOCKED_HOSTS] ?: emptySet(),
         )
@@ -183,6 +185,7 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.SCENE_RESPIRATION] = settings.sceneRespiration.wireValue
             prefs[Keys.ENHANCE] = settings.enhance
             prefs[Keys.BRIGHT] = settings.bright
+            prefs[Keys.SUBTITLE_SCALE] = settings.subtitleScale.coerceIn(0, 2)
             prefs[Keys.DESKTOP_MODE] = settings.desktopMode
             prefs[Keys.BLOCKED_HOSTS] = settings.blockedHosts
         }

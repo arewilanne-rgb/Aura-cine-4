@@ -2523,6 +2523,190 @@ class AuraNativeDspProcessorTest {
         org.junit.Assert.assertEquals(0.0f, mappedHp.headOffsetMeters, 1e-5f)
         org.junit.Assert.assertEquals(0.55f, mappedHp.dist, 1e-5f)
     }
+
+    @Test
+    fun dualBandHolographicXtcWidensLowMidAndHighPresenceOffScreenWhilePreservingVoiceAndHeadphoneBypass() {
+        val frames = (sampleRate * 1.4).toInt()
+        val start = (sampleRate * 0.45).toInt()
+
+        fun makeWideTone(sideFreqHz: Double): FloatArray = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val mid = 0.05 * sin(2.0 * PI * 140.0 * t)
+                val side = 0.14 * sin(2.0 * PI * sideFreqHz * t)
+                this[i * 2] = (mid + side).toFloat()
+                this[i * 2 + 1] = (mid - side).toFloat()
+            }
+        }
+        fun sideRms(buf: FloatArray): Double {
+            var acc = 0.0
+            for (i in start until frames) {
+                val s = 0.5 * (buf[i * 2].toDouble() - buf[i * 2 + 1].toDouble())
+                acc += s * s
+            }
+            return sqrt(acc / (frames - start))
+        }
+        fun lrRatio(buf: FloatArray): Double {
+            var eL = 0.0
+            var eR = 0.0
+            for (i in start until frames) {
+                val l = buf[i * 2].toDouble()
+                val r = buf[i * 2 + 1].toDouble()
+                eL += l * l
+                eR += r * r
+            }
+            return sqrt(eR / (eL + 1e-18))
+        }
+
+        val lowMidWide = makeWideTone(420.0)
+        val hiPresWide = makeWideTone(3200.0)
+
+        val cfgV66 = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.V66,
+            immersion = 0.80f,
+            sceneRespiration = com.example.data.AuraSceneRespiration.OFF,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+        val cfgNext = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.80f,
+            sceneRespiration = com.example.data.AuraSceneRespiration.OFF,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+
+        val loV66 = sideRms(runProcessorFloat(cfgV66, lowMidWide))
+        val loNext = sideRms(runProcessorFloat(cfgNext, lowMidWide))
+        assertTrue(
+            "Dual-Band XTC must widen low-mid (420 Hz) off-screen stage in Aura Next vs v66 (next=$loNext, v66=$loV66)",
+            loNext > loV66 * 1.18,
+        )
+
+        val hiV66 = sideRms(runProcessorFloat(cfgV66, hiPresWide))
+        val hiNext = sideRms(runProcessorFloat(cfgNext, hiPresWide))
+        assertTrue(
+            "Dual-Band XTC must widen high-mid/presence (3.2 kHz) off-screen stage in Aura Next vs v66 (next=$hiNext, v66=$hiV66)",
+            hiNext > hiV66 * 1.18,
+        )
+
+        // Frequency-dependent head-shadow ITD + ILD: off-center head (+14 cm) creates stronger L/R asymmetry at 3.2 kHz than 420 Hz
+        val cfgHeadRight = cfgNext.copy(headOffsetMeters = 0.14f)
+        val asymLo = abs(lrRatio(runProcessorFloat(cfgHeadRight, lowMidWide)) - 1.0)
+        val asymHi = abs(lrRatio(runProcessorFloat(cfgHeadRight, hiPresWide)) - 1.0)
+        assertTrue(
+            "Off-center head (+14 cm) must apply stronger head-shadow asymmetry at 3.2 kHz ($asymHi) than 420 Hz ($asymLo)",
+            asymHi > asymLo * 1.5 && asymHi > 0.05,
+        )
+
+        // Headphones must 0-diff bypass Dual-Band XTC regardless of headOffsetMeters
+        val hpCenter = runProcessorFloat(cfgNext.copy(isExternalOutput = true, headOffsetMeters = 0.0f), hiPresWide)
+        val hpMoved = runProcessorFloat(cfgNext.copy(isExternalOutput = true, headOffsetMeters = 0.14f), hiPresWide)
+        assertArrayEquals("Headphones must strictly 0-diff bypass Dual-Band XTC", hpCenter, hpMoved, 0f)
+    }
+
+    @Test
+    fun fullSpectrumSpeakerRefinementsPreserveVocalDynamicsAndTameFatigue() {
+        val frames = (sampleRate * 1.6).toInt()
+        val start = (sampleRate * 0.55).toInt()
+
+        // 1) Zero vocal dynamic compression: whisper (-28 dBFS) vs shout (-8 dBFS) must preserve 20.0 dB ratio (±0.5 dB)
+        fun makeCenteredVoice(amp: Double): FloatArray = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val s = amp * (
+                    0.50 * sin(2.0 * PI * 210.0 * t) +
+                        0.38 * sin(2.0 * PI * 420.0 * t) +
+                        0.32 * sin(2.0 * PI * 1150.0 * t) +
+                        0.22 * sin(2.0 * PI * 2400.0 * t) +
+                        0.12 * sin(2.0 * PI * 9200.0 * t)
+                    )
+                this[i * 2] = s.toFloat()
+                this[i * 2 + 1] = s.toFloat()
+            }
+        }
+        val cfgNextSpk = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.75f,
+            voice = 0.60f,
+            bass = 0.55f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+        val whisperIn = makeCenteredVoice(0.032) // ~ -28 dBFS
+        val shoutIn = makeCenteredVoice(0.320)   // exactly +20 dB louder (~ -8 dBFS)
+        val whisperOut = runProcessorFloat(cfgNextSpk, whisperIn)
+        val shoutOut = runProcessorFloat(cfgNextSpk, shoutIn)
+        val inRatioDb = rmsDb(shoutIn, start, frames) - rmsDb(whisperIn, start, frames)
+        val outRatioDb = rmsDb(shoutOut, start, frames) - rmsDb(whisperOut, start, frames)
+        assertTrue(
+            "Centered vocal dynamics must NEVER be compressed (inRatio=$inRatioDb dB, outRatio=$outRatioDb dB)",
+            abs(outRatioDb - inRatioDb) < 0.5,
+        )
+
+        // Centered mono voice must stay strictly symmetric L == R (zero leak from lateral >1.2 kHz all-pass diffusion)
+        var maxMonoAsym = 0.0
+        for (i in start until frames) {
+            val d = abs(whisperOut[i * 2].toDouble() - whisperOut[i * 2 + 1].toDouble())
+            if (d > maxMonoAsym) maxMonoAsym = d
+        }
+        assertTrue(
+            "Lateral phase diffusion must keep centered mono voice strictly symmetric (maxAsym=$maxMonoAsym)",
+            maxMonoAsym < 1e-4,
+        )
+
+        // 2) Dynamic 3.5 kHz ear-fatigue shield: sustained loud harshness is damped relative to gentle 3.5 kHz
+        val harshFrames = (sampleRate * 2.2).toInt()
+        val harshStart = (sampleRate * 1.4).toInt()
+        fun makeTone(freqHz: Double, amp: Double, nFrames: Int): FloatArray = FloatArray(nFrames * 2).apply {
+            for (i in 0 until nFrames) {
+                val s = (amp * sin(2.0 * PI * freqHz * i / sampleRate)).toFloat()
+                this[i * 2] = s
+                this[i * 2 + 1] = s
+            }
+        }
+        val soft3k5 = makeTone(3500.0, 0.045, harshFrames)
+        val loud3k5 = makeTone(3500.0, 0.360, harshFrames)
+        val outSoft3k5 = runProcessorFloat(cfgNextSpk, soft3k5)
+        val outLoud3k5 = runProcessorFloat(cfgNextSpk, loud3k5)
+        val gainSoftDb = rmsDb(outSoft3k5, harshStart, harshFrames) - rmsDb(soft3k5, harshStart, harshFrames)
+        val gainLoudDb = rmsDb(outLoud3k5, harshStart, harshFrames) - rmsDb(loud3k5, harshStart, harshFrames)
+        assertTrue(
+            "Dynamic 3.5 kHz ear-fatigue shield must attenuate sustained loud harshness vs gentle signal (softGain=$gainSoftDb dB, loudGain=$gainLoudDb dB)",
+            gainLoudDb < gainSoftDb - 0.5,
+        )
+
+        // 3) Infrasonic < 55 Hz excursion guard keeps heavy 38 Hz rumble finite, bounded, and trims cone excursion
+        val infra38 = makeTone(38.0, 0.48, frames)
+        val outInfraSpk = runProcessorFloat(cfgNextSpk.copy(bass = 0.85f), infra38)
+        for (s in outInfraSpk) {
+            assertTrue("Output under heavy 38 Hz rumble must stay finite and <= 1.0", s.isFinite() && abs(s) <= 1.0f)
+        }
+        val outInfraV66 = runProcessorFloat(cfgNextSpk.copy(calMode = AuraCalMode.V66, bass = 0.85f), infra38)
+        fun dftMidAmp(buf: FloatArray, freqHz: Double): Double {
+            var c = 0.0
+            var s = 0.0
+            for (i in start until frames) {
+                val m = 0.5 * (buf[i * 2] + buf[i * 2 + 1])
+                val a = 2.0 * PI * freqHz * i / sampleRate
+                c += m * cos(a)
+                s += m * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (frames - start)
+        }
+        val infraFundNext = dftMidAmp(outInfraSpk, 38.0)
+        val infraFundV66 = dftMidAmp(outInfraV66, 38.0)
+        assertTrue(
+            "Speaker <55 Hz excursion guard must trim excessive 38 Hz cone rumble in Aura Next ($infraFundNext) vs v66 ($infraFundV66)",
+            infraFundNext < infraFundV66 * 0.92,
+        )
+    }
 }
 
 

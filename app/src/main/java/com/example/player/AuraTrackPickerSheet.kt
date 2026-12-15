@@ -59,6 +59,8 @@ private data class TrackOption(
 fun AuraTrackPickerSheet(
     tracks: Tracks,
     subtitlesDisabled: Boolean,
+    subtitleScale: Int = 1,
+    onSelectSubtitleScale: (Int) -> Unit = {},
     onSelectAudio: (Tracks.Group, Int) -> Unit,
     onSelectSubtitle: (Tracks.Group, Int) -> Unit,
     onDisableSubtitles: () -> Unit,
@@ -178,6 +180,61 @@ fun AuraTrackPickerSheet(
                         },
                         testTag = "subtitle_track_option_$idx",
                     )
+                }
+            }
+
+            // Subtitle text scale selector (Petit · Normal · Grand)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.native_subtitles_size),
+                    style = typography.labelLarge,
+                    color = colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val scales = listOf(
+                        0 to stringResource(R.string.native_subtitles_small),
+                        1 to stringResource(R.string.native_subtitles_normal),
+                        2 to stringResource(R.string.native_subtitles_large),
+                    )
+                    scales.forEach { (scaleIdx, scaleLabel) ->
+                        val selected = subtitleScale == scaleIdx
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) colorScheme.secondaryContainer else colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) colorScheme.secondary else colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectSubtitleScale(scaleIdx) }
+                                .testTag("subtitle_scale_$scaleIdx"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = scaleLabel,
+                                    style = typography.labelLarge,
+                                    color = if (selected) colorScheme.secondary else colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

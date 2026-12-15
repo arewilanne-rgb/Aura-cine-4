@@ -901,6 +901,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setEnhance(level: Int) = updateSettings { it.copy(enhance = level.coerceIn(0, 2)) }
     fun setBright(level: Int) = updateSettings { it.copy(bright = level.coerceIn(0, 2)) }
+    fun setSubtitleScale(scale: Int) = updateSettings { it.copy(subtitleScale = scale.coerceIn(0, 2)) }
     fun toggleDesktopMode(desktop: Boolean) = updateSettings { it.copy(desktopMode = desktop) }
 
     fun toggleCurrentHostBypass() {

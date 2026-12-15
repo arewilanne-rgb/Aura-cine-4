@@ -42,6 +42,7 @@ class DspChain {
     private var lastFilterIsStereoSpace = false
     private var lastFilterSighDetail = Float.NaN
     private var lastFilterAmbClarity = Float.NaN
+    private var lastFilterIsExternal = false
 
     fun prepare(sampleRateHz: Double) {
         frame.sampleRateHz = sampleRateHz
@@ -80,6 +81,7 @@ class DspChain {
         limiter.configureDeviceProfile(deviceProfile)
 
         val isStereoSpace = (space == AuraSpaceMode.STEREO)
+        val isExternalEffective = deviceProfile.isHeadphones
         val keyChanged = !filterKeyInitialized ||
             calMode != lastFilterCalMode ||
             look != lastFilterLook ||
@@ -87,10 +89,11 @@ class DspChain {
             immersion != lastFilterImmersion ||
             heightSound != lastFilterHeightSound ||
             isStereoSpace != lastFilterIsStereoSpace ||
+            isExternalEffective != lastFilterIsExternal ||
             (calMode == AuraCalMode.CUSTOM &&
                 (calSighDetail != lastFilterSighDetail || calAmbClarity != lastFilterAmbClarity))
 
-        if (!keyChanged && !sidePlane.hasPendingSlew) return
+        if (!keyChanged && !sidePlane.hasPendingSlew && !vocalPlane.hasPendingSlew) return
 
         val lookSpec = LookSpec.forLook(look)
         val effSigh = when (calMode) {
@@ -104,7 +107,7 @@ class DspChain {
             AuraCalMode.CUSTOM -> calAmbClarity.toDouble().coerceIn(0.50, 1.80)
         }
 
-        if (keyChanged) {
+        if (keyChanged || vocalPlane.hasPendingSlew) {
             vocalPlane.recomputeFilters(
                 calMode = calMode,
                 look = lookSpec,
@@ -119,6 +122,7 @@ class DspChain {
             immersion = immersion.toDouble().coerceIn(0.0, 1.0),
             effAmb = effAmb,
             look = lookSpec,
+            isExternalEffective = isExternalEffective,
         )
 
         filterKeyInitialized = true
@@ -128,6 +132,7 @@ class DspChain {
         lastFilterImmersion = immersion
         lastFilterHeightSound = heightSound
         lastFilterIsStereoSpace = isStereoSpace
+        lastFilterIsExternal = isExternalEffective
         lastFilterSighDetail = calSighDetail
         lastFilterAmbClarity = calAmbClarity
     }

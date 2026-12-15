@@ -76,8 +76,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.AuraCalMode
 import com.example.data.AuraDeviceProfile
 import com.example.data.AuraSettings
+import com.example.data.AuraSpaceMode
 import com.example.data.LiveHeadPose
 import com.example.player.AcousticRoomCalibrator
 import com.example.player.CalibrationAudioEngine
@@ -654,11 +656,14 @@ fun AuraCalibrationWizardCard(
                     color = colorScheme.surface.copy(alpha = 0.85f),
                     border = BorderStroke(1.dp, colorScheme.outlineVariant)
                 ) {
+                    val isDualBandXtcActive = !detectedOutput.isHeadphonesOrExternal &&
+                        (settings.calMode == AuraCalMode.NEXT || settings.calMode == AuraCalMode.CUSTOM) &&
+                        settings.space != AuraSpaceMode.STEREO
                     Text(
-                        text = if (detectedOutput.isHeadphonesOrExternal) {
-                            "HRTF ${hrtfLabel(settings.hrtfProfile)}"
-                        } else {
-                            "XTC ${currentXtcUs} µs"
+                        text = when {
+                            detectedOutput.isHeadphonesOrExternal -> "HRTF ${hrtfLabel(settings.hrtfProfile)}"
+                            isDualBandXtcActive -> stringResource(R.string.xtc_dual_band_badge, currentXtcUs)
+                            else -> "XTC ${currentXtcUs} µs"
                         },
                         style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = colorScheme.primary,

@@ -69,6 +69,19 @@ class StereoBiquad {
         a2 = (1.0 - alpha) / a0
     }
 
+    fun setBandPass(fs: Double, freq: Double, q: Double) {
+        val f = freq.coerceIn(30.0, fs * 0.45)
+        val w0 = 2.0 * PI * f / fs
+        val cw = cos(w0)
+        val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+        val a0 = 1.0 + alpha
+        b0 = alpha / a0
+        b1 = 0.0
+        b2 = -alpha / a0
+        a1 = (-2.0 * cw) / a0
+        a2 = (1.0 - alpha) / a0
+    }
+
     fun setHighShelf(fs: Double, freq: Double, slope: Double, gainDb: Double) {
         val f = freq.coerceIn(100.0, fs * 0.45)
         val a = 10.0.pow(gainDb / 40.0)
@@ -158,6 +171,19 @@ class MonoBiquad {
         b0 = alpha / a0
         b1 = 0.0
         b2 = -alpha / a0
+        a1 = (-2.0 * cw) / a0
+        a2 = (1.0 - alpha) / a0
+    }
+
+    fun setAllPass(fs: Double, freq: Double, q: Double) {
+        val f = freq.coerceIn(20.0, fs * 0.45)
+        val w0 = 2.0 * PI * f / fs
+        val cw = cos(w0)
+        val alpha = sin(w0) / (2.0 * q.coerceAtLeast(0.1))
+        val a0 = 1.0 + alpha
+        b0 = (1.0 - alpha) / a0
+        b1 = (-2.0 * cw) / a0
+        b2 = (1.0 + alpha) / a0
         a1 = (-2.0 * cw) / a0
         a2 = (1.0 - alpha) / a0
     }

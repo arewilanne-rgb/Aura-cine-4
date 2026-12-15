@@ -307,9 +307,17 @@ class DspFrame {
     var xtcTapF: Double = 6.5
     var xtcTapFL: Double = 6.5
     var xtcTapFR: Double = 6.5
+    var xtcTapLoFL: Double = 7.3
+    var xtcTapLoFR: Double = 7.3
     var xtcIldL: Double = 1.0
     var xtcIldR: Double = 1.0
+    var xtcIldLoL: Double = 1.0
+    var xtcIldLoR: Double = 1.0
+    var xtcIldHiL: Double = 1.0
+    var xtcIldHiR: Double = 1.0
     var xtcLpA: Double = 0.28
+    var xtcLoLpA: Double = 0.13
+    var xtcHiLpA: Double = 0.54
     var xtcTauS: Double = 0.000137
     var hrtfXfGainSm: Double = 0.0
     var hrtfConchaMixSm: Double = 0.0
@@ -332,6 +340,7 @@ class DspFrame {
     // Adaptive CPU quality crossfade weights (0..1) from CpuBudgetGuard
     var fdnCpuFade: Double = 1.0
     var xtcCpuFade: Double = 1.0
+    var xtcHiCpuFade: Double = 1.0
     var qualityTier: Int = 0
 
     // Raw & STFT-aligned sample inputs
