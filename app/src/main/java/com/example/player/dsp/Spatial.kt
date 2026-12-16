@@ -266,12 +266,13 @@ class Spatial : DspStage {
         val dlgPriorityMul = frame.dlgPriorityMul
         val mask = reflBufL.size - 1
 
-        // 0. Orthogonal Scene Respiration envelope (0=OFF, 1=NATURAL, 2=SPECTACULAR)
+        // 0. Orthogonal Scene Respiration envelope (0=OFF, 1=NATURAL, 2=SPECTACULAR) + musical depth cue
         respSideEnv += respEnvA * (abs(sideOut) - respSideEnv)
         respMidEnv += respEnvA * (abs(frame.midOut) - respMidEnv)
+        val sideRatio = (respSideEnv / (respMidEnv + respSideEnv + 1e-6)).coerceIn(0.0, 1.0)
+        val musicDepthOpen = if (isNextOrCustom) (1.0 - vocGate) * smoothStep(0.04, 0.26, sideRatio) else 0.0
         val respMode = if (isNextOrCustom) frame.sceneRespirationMode else 0
         if (respMode > 0) {
-            val sideRatio = (respSideEnv / (respMidEnv + respSideEnv + 1e-6)).coerceIn(0.0, 1.0)
             val wideDrive = smoothStep(0.10, 0.42, sideRatio)
             val impactDrive = if (frame.isImpact) 1.0 else smoothStep(1.02, 1.25, frame.impactBoost)
             val calmSpeech = smoothStep(0.35, 0.78, frame.speechProb) * (1.0 - 0.70 * impactDrive)
@@ -348,7 +349,7 @@ class Spatial : DspStage {
             rearShadowLpR += activeRearA * (rRawR - rearShadowLpR)
             val rContourL = rearBlauertContour.processL(rearShadowLpL)
             val rContourR = rearBlauertContour.processR(rearShadowLpR)
-            val rScale = frame.rearMixSm * respAmbMul * (1.0 - 0.32 * vocGate)
+            val rScale = frame.rearMixSm * respAmbMul * (1.0 - 0.16 * vocGate) * (1.0 + 0.10 * musicDepthOpen)
             rearSigL = rScale * (0.65 * rearShadowLpL + 0.35 * rContourL)
             rearSigR = rScale * (0.65 * rearShadowLpR + 0.35 * rContourR)
         } else {
@@ -369,7 +370,7 @@ class Spatial : DspStage {
             val activeDomeA = if (spkNext) domeHpASpk else domeHpA
             domeLpL += activeDomeA * (dRawL - domeLpL)
             domeLpR += activeDomeA * (dRawR - domeLpR)
-            val dScale = frame.domeMixSm * respAmbMul * (1.0 - 0.40 * vocGate)
+            val dScale = frame.domeMixSm * respAmbMul * (1.0 - 0.20 * vocGate)
             domeSigL = dScale * (dRawL - domeLpL)
             domeSigR = dScale * (dRawR - domeLpR)
         } else {
@@ -399,17 +400,18 @@ class Spatial : DspStage {
             val d01 = fdnLp0 - fdnLp1
             val s23 = fdnLp2 + fdnLp3
             val d23 = fdnLp2 - fdnLp3
-            val fb = (frame.look.fdnFb * 1.16) * dlgPriorityMul * fdnFade
+            val fb = (frame.look.fdnFb * (1.16 + 0.16 * musicDepthOpen)).coerceAtMost(0.245) * dlgPriorityMul * fdnFade
             fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
             fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
             fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
             fdnBuf3[fdnW] = (-sideOut + (d01 - d23) * fb).toFloat()
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2)
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3)
-            val fdnWgt = 0.38 * fdnFade
+            val fdnWgt = (0.38 + 0.08 * musicDepthOpen) * fdnFade
             val earlyWgt = 1.0 - fdnWgt
-            rL = (earlyWgt * earlyRefL + fdnWgt * fdnOutL) * effRoomMix * dlgPriorityMul
-            rR = (earlyWgt * earlyRefR + fdnWgt * fdnOutR) * effRoomMix * dlgPriorityMul
+            val depthMul = 1.0 + 0.10 * musicDepthOpen
+            rL = (earlyWgt * earlyRefL + fdnWgt * fdnOutL) * effRoomMix * dlgPriorityMul * depthMul
+            rR = (earlyWgt * earlyRefR + fdnWgt * fdnOutR) * effRoomMix * dlgPriorityMul * depthMul
         } else {
             if (isNextOrCustom) {
                 fdnBuf0[fdnW] = 0f; fdnBuf1[fdnW] = 0f; fdnBuf2[fdnW] = 0f; fdnBuf3[fdnW] = 0f
@@ -431,7 +433,7 @@ class Spatial : DspStage {
         val xtcAddL: Double
         val xtcAddR: Double
         if (effXtcMix > 1e-4) {
-            val vocScale = 1.0 - 0.34 * vocGate
+            val vocScale = 1.0 - 0.18 * vocGate
 
             // --- Band 1: Low-Mid Diffraction Dipole (200-950 Hz) ---
             val tgtTapLoFL = if (frame.xtcTapLoFL > 0.5) frame.xtcTapLoFL else (frame.xtcTapF * 1.12).coerceAtMost((xtcBufSize - 4).toDouble())

@@ -162,7 +162,7 @@
       // A broad candidate whose measurable points move with the background
       // is a camera artifact. Keep the original path when evidence is sparse.
       if (within.length>=12 && moving.length<=within.length*.15 &&
-          (Math.abs(scale)>=.035 || Math.abs(dx)+Math.abs(dy)>=2)) return [];
+          (Math.abs(scale)>=.035 || Math.abs(dx)+Math.abs(dy)>=1)) return [];
       return [candidate];
     });
     return {sources,scale};
@@ -263,10 +263,12 @@
     if (!clusters.length || area < .006 || clusters[0].mass < 13) return { reset: "Mouvement isolé introuvable" };
     if (keepCandidates) {
       const activeRegions = regions.reduce((sum, count) => sum + Number(count > 55), 0);
-      const cameraLike = activeRegions >= 4 && Math.abs(camera.dx) + Math.abs(camera.dy) >= 2 &&
-        clusters[0].mass < .74 * total;
+      const slowPan = activeRegions >= 5 && Math.abs(camera.dx) + Math.abs(camera.dy) >= 1 &&
+        clusters[0].mass < .62 * total;
+      const cameraLike = slowPan || (activeRegions >= 4 && Math.abs(camera.dx) + Math.abs(camera.dy) >= 2 &&
+        clusters[0].mass < .74 * total);
       const candidates = clusters.filter(cluster => cluster.mass >= 13).slice(0,4);
-      if (candidates.some(candidate => candidate.rx >= .625 || candidate.ry >= .833) ||
+      if (slowPan || candidates.some(candidate => candidate.rx >= .625 || candidate.ry >= .833) ||
           Math.abs(camera.dx)+Math.abs(camera.dy)>=2) {
         const refined = relativeMotion(previous,frame,candidates,camera,scratch.focus);
         if (refined) return {camera,area,cameraLike,candidates:refined.sources,cameraScale:refined.scale};

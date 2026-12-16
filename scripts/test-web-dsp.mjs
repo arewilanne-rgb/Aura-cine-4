@@ -1677,9 +1677,179 @@ test("31. Full-spectrum speaker refinements preserve 20 dB vocal dynamics, tame 
   );
 });
 
+// ---------------------------------------------------------------------------
+// Test 32: True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, latency-compensated strictRef)
+// ---------------------------------------------------------------------------
+test("32. True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, exact strictRef alignment)", () => {
+  const Cls = loadWorkletClass();
+  const proc = new Cls();
+  assert.strictEqual(proc.laLen, Math.round(0.002 * FS), "Expected 2.0 ms lookahead (96 samples @ 48 kHz)");
+  assert.ok(Math.abs(proc.tpCeil - 0.8912509381337456) < 1e-6, "Expected -1.0 dBTP ceiling");
+
+  // A) Quarter-phase asymmetric fs/4 hot burst capped strictly <= -0.90 dBTP
+  const n = Math.floor(FS * 1.2);
+  const L = new Float32Array(n);
+  const R = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const s =
+      i >= Math.floor(0.35 * FS) && i < Math.floor(0.75 * FS)
+        ? 1.18 * Math.sin(2 * Math.PI * (FS / 4) * t + (3 * Math.PI) / 8)
+        : 0.06 * Math.sin(2 * Math.PI * 440 * t);
+    L[i] = s;
+    R[i] = s;
+  }
+  const res = runWorklet({ inL: L, inR: R, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  let maxOut = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(Math.abs(res.outL[i]), Math.abs(res.outR[i]));
+    if (a > maxOut) maxOut = a;
+  }
+  assert.ok(maxOut <= 0.91, `Expected 2.0 ms 4x True-Peak limiter to cap output <= 0.91 (got ${maxOut.toFixed(4)})`);
+  assert.ok(
+    Number.isFinite(res.proc.truePeakDb) && res.proc.truePeakDb <= -0.9,
+    `Expected real 4x polyphase telemetry truePeakDb <= -0.9 dBTP (got ${res.proc.truePeakDb})`
+  );
+
+  // B) strictRef aligns to exact vfN + laLen (512 + 96 = 608 samples) in Aura Next
+  const procSr = new Cls();
+  procSr.port.onmessage({ data: { cal: { mode: "next" }, strictRef: true, abMatch: false, s8uCal: false } });
+  const params = {
+    immersion: new Float32Array([0.75]),
+    voice: new Float32Array([0.6]),
+    bloom: new Float32Array([0.7]),
+    reflections: new Float32Array([0.14]),
+    subBody: new Float32Array([0.24]),
+    speakerMode: new Float32Array([1]),
+    dolby20: new Float32Array([0]),
+    volNorm: new Float32Array([0.6]),
+    lookMode: new Float32Array([0]),
+  };
+  const nSr = 128 * 96;
+  const srInL = new Float32Array(nSr);
+  const srInR = new Float32Array(nSr);
+  const srOutL = new Float32Array(nSr);
+  const srOutR = new Float32Array(nSr);
+  for (let i = 0; i < nSr; i++) {
+    srInL[i] = 0.25 * Math.sin((2 * Math.PI * 523 * i) / FS);
+    srInR[i] = 0.22 * Math.cos((2 * Math.PI * 784 * i) / FS);
+  }
+  for (let off = 0; off + 128 <= nSr; off += 128) {
+    const bL = new Float32Array(128);
+    const bR = new Float32Array(128);
+    procSr.process([[srInL.subarray(off, off + 128), srInR.subarray(off, off + 128)]], [[bL, bR]], params);
+    srOutL.set(bL, off);
+    srOutR.set(bR, off);
+  }
+  const totalLat = procSr.vfN + procSr.laLen;
+  let maxErr = 0;
+  for (let i = totalLat + 8000; i < nSr; i++) {
+    const e = Math.max(Math.abs(srOutL[i] - srInL[i - totalLat]), Math.abs(srOutR[i] - srInR[i - totalLat]));
+    if (e > maxErr) maxErr = e;
+  }
+  assert.ok(maxErr < 1e-4, `Expected strictRef exact latency vfN + laLen (${totalLat}), maxErr=${maxErr}`);
+});
+
+// ---------------------------------------------------------------------------
+// Test 33: Adaptive bass harmonic self-backoff & freed cinema ambience behind dialogues
+// ---------------------------------------------------------------------------
+test("33. Adaptive bass harmonic self-backoff, freed <340 Hz / >3.2 kHz ambience & musical depth", () => {
+  const n = Math.floor(FS * 1.4);
+  const start = Math.floor(0.5 * FS);
+
+  // A) Harmonic self-backoff: rich natural 122 Hz bass reduces synthetic harmonics vs pure 52 Hz sub
+  const pureL = new Float32Array(n);
+  const pureR = new Float32Array(n);
+  const richL = new Float32Array(n);
+  const richR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const p52 = 0.22 * Math.sin(2 * Math.PI * 52 * t);
+    const rMix = p52 + 0.28 * Math.sin(2 * Math.PI * 122 * t);
+    pureL[i] = pureR[i] = p52;
+    richL[i] = richR[i] = rMix;
+  }
+  const resPure = runWorklet({ inL: pureL, inR: pureR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false, subBody: 0.36 });
+  const resRich = runWorklet({ inL: richL, inR: richR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false, subBody: 0.36 });
+  assert.ok(
+    resPure.proc.harmBackoff > 0.85 && resRich.proc.harmBackoff < resPure.proc.harmBackoff - 0.15,
+    `Expected harmonic self-backoff on naturally rich mid-bass (pure=${resPure.proc.harmBackoff.toFixed(3)}, rich=${resRich.proc.harmBackoff.toFixed(3)})`
+  );
+
+  // B) Freed <340 Hz warmth & >3.2 kHz air behind active dialogue: speech-triggered ducking focuses on 900 Hz vocal core
+  const dL = new Float32Array(n);
+  const dR = new Float32Array(n);
+  const sOnlyL = new Float32Array(n);
+  const sOnlyR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.30 + 0.70 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.2 * t)), 2);
+    const voice =
+      0.24 *
+      syll *
+      (0.50 * Math.sin(2 * Math.PI * 195 * t) +
+        0.40 * Math.sin(2 * Math.PI * 580 * t) +
+        0.32 * Math.sin(2 * Math.PI * 1420 * t) +
+        0.20 * Math.sin(2 * Math.PI * 2450 * t));
+    const side =
+      0.08 * Math.sin(2 * Math.PI * 210 * t) +
+      0.08 * Math.sin(2 * Math.PI * 900 * t) +
+      0.08 * Math.sin(2 * Math.PI * 6200 * t);
+    dL[i] = voice + side;
+    dR[i] = voice - side;
+    sOnlyL[i] = side;
+    sOnlyR[i] = -side;
+  }
+  const resDlg = runWorklet({ inL: dL, inR: dR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const resNoDlg = runWorklet({ inL: sOnlyL, inR: sOnlyR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: false });
+  const sideBinDb = (lArr, rArr, fHz) => {
+    let c = 0, s = 0;
+    for (let i = start; i < n; i++) {
+      const sd = 0.5 * (lArr[i] - rArr[i]);
+      const a = (2 * Math.PI * fHz * i) / FS;
+      c += sd * Math.cos(a);
+      s += sd * Math.sin(a);
+    }
+    return 20 * Math.log10((2 * Math.hypot(c, s)) / (n - start) + 1e-12);
+  };
+  const duck210 = sideBinDb(resDlg.outL, resDlg.outR, 210) - sideBinDb(resNoDlg.outL, resNoDlg.outR, 210);
+  const duck900 = sideBinDb(resDlg.outL, resDlg.outR, 900) - sideBinDb(resNoDlg.outL, resNoDlg.outR, 900);
+  const duck6200 = sideBinDb(resDlg.outL, resDlg.outR, 6200) - sideBinDb(resNoDlg.outL, resNoDlg.outR, 6200);
+  assert.ok(
+    duck210 > duck900 + 0.5 && duck6200 > duck900 + 0.12,
+    `Expected surgical vocal mask to keep 210 Hz (${duck210.toFixed(2)} dB) & 6.2 kHz (${duck6200.toFixed(2)} dB) freer than 900 Hz (${duck900.toFixed(2)} dB)`
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Test 34: Stereo traversal refinements (slow camera-pan rejection & brief occlusion coasting)
+// ---------------------------------------------------------------------------
+test("34. Stereo traversal refinements (slow pan cameraLike + brief occlusion coasting + AuraScene band-selective duck)", () => {
+  const bridgeSrc = moduleSources[0];
+  const motionSrc = moduleSources[1];
+
+  assert.ok(
+    bridgeSrc.includes("const slowPan = activeRegions >= 5") && bridgeSrc.includes("const cameraLike = slowPan ||"),
+    "Expected slow camera-pan discrimination in 01-bridge-core.js"
+  );
+  assert.ok(
+    motionSrc.includes("this.act * this.speechBand[k]"),
+    "Expected band-selective dialogue unmasking in AuraScene.place"
+  );
+  assert.ok(
+    motionSrc.includes("age < .21") && motionSrc.includes("const coastDecay = Math.max(.38, 1 - Math.max(0, age) * 2.8)"),
+    "Expected extended brief occlusion coasting (0.21s) with smooth confidence decay"
+  );
+  assert.ok(
+    motionSrc.includes("this.panTime - heard.time <= .048") && motionSrc.includes("heard.pan * motion.x > 0"),
+    "Expected refined A/V temporal coherence window (48 ms) with directional agreement"
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);
 }
+
 
 

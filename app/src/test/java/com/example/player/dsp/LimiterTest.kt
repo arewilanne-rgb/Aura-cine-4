@@ -295,7 +295,7 @@ class LimiterTest {
     fun predictiveLookaheadCapsInterSampleTruePeakWithoutHardStep() {
         val limiter = Limiter()
         limiter.prepare(sampleRate)
-        assertEquals("3.0 ms lookahead at 48 kHz must equal 144 samples", 144, limiter.lookaheadSamples)
+        assertEquals("2.0 ms lookahead at 48 kHz must equal 96 samples", 96, limiter.lookaheadSamples)
 
         val f = makeBaseFrame()
         val frames = 2048
@@ -337,8 +337,8 @@ class LimiterTest {
         limiter.consumeWindowMetrics(metrics)
         val truePeakDb = metrics[0]
         assertTrue(
-            "3 ms predictive lookahead 4x True-Peak limiter must keep inter-sample burst <= -0.85 dBTP (got $truePeakDb dBTP)",
-            truePeakDb <= -0.85f,
+            "2 ms predictive lookahead 4x True-Peak limiter must keep inter-sample burst <= -0.95 dBTP (got $truePeakDb dBTP)",
+            truePeakDb <= -0.95f,
         )
         assertTrue(
             "Lookahead reference ring must match exact lookaheadSamples delay (maxErr=$maxRefAlignErr)",
@@ -350,7 +350,70 @@ class LimiterTest {
         for (n in delayedBurstStart until (burstEnd + limiter.lookaheadSamples)) {
             if (abs(outL[n]) > peakOut) peakOut = abs(outL[n])
         }
-        assertTrue("Burst output must stay strictly below 0.92 peak (got $peakOut)", peakOut < 0.92f)
+        assertTrue("Burst output must stay strictly below 0.90 peak (got $peakOut)", peakOut < 0.90f)
+    }
+
+    @Test
+    fun true4xPolyphaseCatchesQuarterPhaseInterSamplePeakAndReducesAdditiveFirst() {
+        val limiter = Limiter()
+        limiter.prepare(sampleRate)
+        val f = makeBaseFrame()
+
+        // 1) Asymmetric quarter-phase (3*PI/8) fs/4 burst where peak sits at fractional phase 0.25/0.75
+        for (n in 0 until 1600) {
+            val t = n.toDouble() / sampleRate
+            val s = if (n in 400 until 800) {
+                1.26 * sin(2.0 * PI * (sampleRate / 4.0) * t + 3.0 * PI / 8.0)
+            } else {
+                0.04 * sin(2.0 * PI * 330.0 * t)
+            }
+            limiter.trackDryInput(s, s, f)
+            f.midOut = s; f.sideBase = 0.0
+            f.subTotalL = 0.0; f.subTotalR = 0.0
+            f.extraSide = 0.0; f.xtcAdd = 0.0; f.xtcAddL = 0.0; f.xtcAddR = 0.0
+            f.rL = 0.0; f.rR = 0.0; f.rearSigL = 0.0; f.rearSigR = 0.0
+            f.domeSigL = 0.0; f.domeSigR = 0.0; f.hrtfAddL = 0.0; f.hrtfAddR = 0.0
+            f.refAlignedL = s; f.refAlignedR = s
+            limiter.process(f)
+            limiter.trackFinalOutput(f.outL, f.outR)
+        }
+        val m1 = FloatArray(5)
+        limiter.consumeWindowMetrics(m1)
+        assertTrue(
+            "Real 4x polyphase detector must catch 0.25/0.75 inter-sample peak <= -0.95 dBTP (got ${m1[0]} dBTP)",
+            m1[0] <= -0.95f,
+        )
+
+        // 2) Additive-first gain-sharing pulls down added spatial/sub stems before crushing direct attack
+        limiter.reset()
+        var minShareAdded = 1.0
+        for (n in 0 until 1200) {
+            val t = n.toDouble() / sampleRate
+            val direct = 0.76 * sin(2.0 * PI * 440.0 * t)
+            val added = 0.55 * sin(2.0 * PI * 440.0 * t)
+            limiter.trackDryInput(direct, direct, f)
+            f.midOut = direct; f.sideBase = 0.0
+            f.subTotalL = 0.0; f.subTotalR = 0.0
+            f.rL = added; f.rR = added
+            f.extraSide = 0.0; f.xtcAdd = 0.0; f.xtcAddL = 0.0; f.xtcAddR = 0.0
+            f.rearSigL = 0.0; f.rearSigR = 0.0; f.domeSigL = 0.0; f.domeSigR = 0.0
+            f.hrtfAddL = 0.0; f.hrtfAddR = 0.0
+            f.refAlignedL = direct; f.refAlignedR = direct
+            limiter.process(f)
+            limiter.trackFinalOutput(f.outL, f.outR)
+            val cur = minOf(limiter.lastShareMid, limiter.lastShareHigh)
+            if (cur < minShareAdded) minShareAdded = cur
+        }
+        val m2 = FloatArray(5)
+        limiter.consumeWindowMetrics(m2)
+        assertTrue(
+            "Additive stems must be pulled back first when headroom is exceeded (minShareAdded=$minShareAdded)",
+            minShareAdded < 0.65,
+        )
+        assertTrue(
+            "Output must remain strictly capped <= -0.95 dBTP even under hot additive stems (got ${m2[0]} dBTP)",
+            m2[0] <= -0.95f,
+        )
     }
 
     @Test

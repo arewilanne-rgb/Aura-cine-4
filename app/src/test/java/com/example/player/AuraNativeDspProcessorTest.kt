@@ -642,7 +642,7 @@ class AuraNativeDspProcessorTest {
         )
 
         // Compare vocal SNR improvement (burst window vs music-only pause) between Next (STFT Wiener + lookahead latency) and Current (0-latency)
-        val nextLat = 1024 + 144
+        val nextLat = 1024 + 96
         val burstStart = (sampleRate * 2 / 3) + 400
         val burstEnd = burstStart + (sampleRate / 10)
         val pauseStart = burstEnd + 800
@@ -1663,7 +1663,7 @@ class AuraNativeDspProcessorTest {
         val slowAttack = runProcessorFloat(base.copy(impactAttackMs = 10.0f, impactBodyMs = 75f), impactSignal)
         val fastAttack = runProcessorFloat(base.copy(impactAttackMs = 3.0f, impactBodyMs = 75f), impactSignal)
 
-        val nextLat = 1024 + 144
+        val nextLat = 1024 + 96
         val tailStart = hitFrame + nextLat + (sampleRate * 0.045).toInt()
         val tailEnd = hitFrame + nextLat + (sampleRate * 0.115).toInt()
         val shortTailDb = rmsDb(shortBody, tailStart, tailEnd)
@@ -1923,8 +1923,8 @@ class AuraNativeDspProcessorTest {
 
         val latency = processor.totalLatencySamples
         assertTrue(
-            "Aura Next latency must equal STFT (1024) + 3 ms lookahead (144) = 1168 samples (got $latency)",
-            latency == 1024 + 144,
+            "Aura Next latency must equal STFT (1024) + 2 ms lookahead (96) = 1120 samples (got $latency)",
+            latency == 1024 + 96,
         )
 
         // 1. Settled Strict Reference window (after flush fade-in + latency, before toggleOff) must match exact delayed input to < -80 dB
@@ -2215,7 +2215,7 @@ class AuraNativeDspProcessorTest {
         p24.flush()
         org.junit.Assert.assertEquals(C.ENCODING_PCM_FLOAT, outFmt24.encoding)
         org.junit.Assert.assertEquals(2, outFmt24.channelCount)
-        org.junit.Assert.assertEquals(24_333L, p24.activeLatencyUs)
+        org.junit.Assert.assertEquals(23_333L, p24.activeLatencyUs)
 
         val frames24 = 2048
         val in24 = ByteBuffer.allocate(frames24 * 2 * 3).order(ByteOrder.nativeOrder())
@@ -2705,6 +2705,155 @@ class AuraNativeDspProcessorTest {
         assertTrue(
             "Speaker <55 Hz excursion guard must trim excessive 38 Hz cone rumble in Aura Next ($infraFundNext) vs v66 ($infraFundV66)",
             infraFundNext < infraFundV66 * 0.92,
+        )
+    }
+
+    @Test
+    fun adaptivePhaseAlignedBassAndFreedCinemaAmbienceAndTruePeak1dBtp() {
+        val frames = (sampleRate * 1.4).toInt()
+        val start = (sampleRate * 0.5).toInt()
+
+        // 1) SubBass automatic harmonic self-backoff: rich natural 122 Hz mid-bass backs off synthetic harmonics vs pure 52 Hz sub
+        val subPure = com.example.player.dsp.SubBass().apply { prepare(sampleRate.toDouble()) }
+        val subRich = com.example.player.dsp.SubBass().apply { prepare(sampleRate.toDouble()) }
+        val fPure = com.example.player.dsp.DspFrame().apply {
+            sampleRateHz = sampleRate.toDouble()
+            isNextOrCustom = true
+            isExternalEffective = false
+            subBoostSm = 0.34
+            punchScale = 0.40
+        }
+        val fRich = com.example.player.dsp.DspFrame().apply {
+            sampleRateHz = sampleRate.toDouble()
+            isNextOrCustom = true
+            isExternalEffective = false
+            subBoostSm = 0.34
+            punchScale = 0.40
+        }
+        for (n in 0 until (sampleRate * 0.6).toInt()) {
+            val t = n.toDouble() / sampleRate
+            val pure52 = 0.24 * sin(2.0 * PI * 52.0 * t)
+            val rich52And122 = 0.24 * sin(2.0 * PI * 52.0 * t) + 0.28 * sin(2.0 * PI * 122.0 * t)
+            fPure.mid = pure52; fPure.sigL = pure52; fPure.sigR = pure52
+            fRich.mid = rich52And122; fRich.sigL = rich52And122; fRich.sigR = rich52And122
+            subPure.process(fPure)
+            subRich.process(fRich)
+        }
+        assertTrue(
+            "Pure 52 Hz sub must keep high harmonic synthesis factor (${subPure.lastHarmBackoff}) while naturally rich 122 Hz bass must back off (${subRich.lastHarmBackoff})",
+            subPure.lastHarmBackoff > 0.85 && subRich.lastHarmBackoff < subPure.lastHarmBackoff - 0.18,
+        )
+
+        // 2) Phase-aligned bass reinforcement at 105 Hz adds constructively (zero phase cancellation)
+        val tone105 = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val s = (0.20 * sin(2.0 * PI * 105.0 * i / sampleRate)).toFloat()
+                this[i * 2] = s; this[i * 2 + 1] = s
+            }
+        }
+        val cfgBase = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.75f,
+            voice = 0.55f,
+            bass = 0.0f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+        )
+        val out105Off = runProcessorFloat(cfgBase, tone105)
+        val out105On = runProcessorFloat(cfgBase.copy(bass = 0.75f), tone105)
+        val db105Off = rmsDb(out105Off, start, frames)
+        val db105On = rmsDb(out105On, start, frames)
+        assertTrue(
+            "Phase-aligned 105 Hz bass reinforcement must sum constructively without cancellation (on=$db105On dB vs off=$db105Off dB)",
+            db105On > db105Off + 0.35,
+        )
+
+        // 3) Freed cinema ambience behind active dialogues: dialogue-induced Side ducking is milder at warmth (220 Hz) and air (6.5 kHz) than at 900 Hz vocal core
+        val ambOnly = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val side = 0.09 * sin(2.0 * PI * 220.0 * t) +
+                    0.09 * sin(2.0 * PI * 900.0 * t) +
+                    0.09 * sin(2.0 * PI * 6500.0 * t)
+                this[i * 2] = side.toFloat()
+                this[i * 2 + 1] = (-side).toFloat()
+            }
+        }
+        val dlgAmb = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val sBase = 0.5 * (1.0 + sin(2.0 * PI * 4.2 * t))
+                val syll = 0.30 + 0.70 * sBase * sBase
+                val voice = 0.24 * syll * (
+                    0.50 * sin(2.0 * PI * 195.0 * t) +
+                        0.40 * sin(2.0 * PI * 580.0 * t) +
+                        0.32 * sin(2.0 * PI * 1420.0 * t) +
+                        0.20 * sin(2.0 * PI * 2450.0 * t)
+                    )
+                val side = 0.09 * sin(2.0 * PI * 220.0 * t) +
+                    0.09 * sin(2.0 * PI * 900.0 * t) +
+                    0.09 * sin(2.0 * PI * 6500.0 * t)
+                this[i * 2] = (voice + side).toFloat()
+                this[i * 2 + 1] = (voice - side).toFloat()
+            }
+        }
+        val ambCfg = cfgBase.copy(bass = 0.45f, room = 0.60f)
+        val outAmbOnly = runProcessorFloat(ambCfg, ambOnly)
+        val outDlgAmb = runProcessorFloat(ambCfg, dlgAmb)
+        fun sideDftDb(buf: FloatArray, freqHz: Double): Double {
+            var c = 0.0; var s = 0.0
+            for (i in start until frames) {
+                val sd = 0.5 * (buf[i * 2] - buf[i * 2 + 1])
+                val a = 2.0 * PI * freqHz * i / sampleRate
+                c += sd * cos(a); s += sd * sin(a)
+            }
+            val mag = 2.0 * sqrt(c * c + s * s) / (frames - start)
+            return 20.0 * log10(mag + 1e-12)
+        }
+        val duck220Db = sideDftDb(outDlgAmb, 220.0) - sideDftDb(outAmbOnly, 220.0)
+        val duck900Db = sideDftDb(outDlgAmb, 900.0) - sideDftDb(outAmbOnly, 900.0)
+        val duck6500Db = sideDftDb(outDlgAmb, 6500.0) - sideDftDb(outAmbOnly, 6500.0)
+        assertTrue(
+            "Surgical vocal unmasking must duck Side warmth (220 Hz=$duck220Db dB) and air (6.5 kHz=$duck6500Db dB) less than 900 Hz vocal core ($duck900Db dB)",
+            duck220Db > duck900Db + 0.35 && duck6500Db > duck900Db + 0.35,
+        )
+
+        // 4) Hot inter-sample burst through full processor stays strictly <= -0.90 dBTP
+        val hotBurst = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val s = if (i in (sampleRate * 0.4).toInt() until (sampleRate * 0.7).toInt()) {
+                    (0.98 * sin(2.0 * PI * (sampleRate / 4.0) * t + PI / 4.0)).toFloat()
+                } else {
+                    (0.08 * sin(2.0 * PI * 440.0 * t)).toFloat()
+                }
+                this[i * 2] = s; this[i * 2 + 1] = s
+            }
+        }
+        val proc = AuraNativeDspProcessor()
+        proc.updateConfig(cfgBase.copy(bass = 0.65f, punch = 0.75f))
+        proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+        var pos = 0
+        var maxSample = 0f
+        while (pos < hotBurst.size) {
+            val count = minOf(1024, hotBurst.size - pos)
+            val inBuf = ByteBuffer.allocate(count * 4).order(ByteOrder.nativeOrder())
+            for (i in 0 until count) inBuf.putFloat(hotBurst[pos + i])
+            inBuf.flip()
+            proc.queueInput(inBuf)
+            val outBuf = proc.output
+            while (outBuf.remaining() >= 4) {
+                val v = outBuf.float
+                assertTrue("Hot burst sample must remain finite", v.isFinite())
+                if (abs(v) > maxSample) maxSample = abs(v)
+            }
+            pos += count
+        }
+        assertTrue(
+            "Full Aura Next chain must cap hot inter-sample burst <= 0.91 peak (maxSample=$maxSample, lastTruePeakDb=${proc.lastTruePeakDb})",
+            maxSample <= 0.91f && proc.lastTruePeakDb <= -0.90f,
         )
     }
 }

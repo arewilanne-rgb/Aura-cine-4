@@ -1,5 +1,6 @@
 package com.example.player.dsp
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -17,8 +18,13 @@ import kotlin.math.sqrt
  */
 class SubBass : DspStage {
     private val subLowPass = StereoBiquad()
+    // 1st-order 110 Hz phase-coherent LPF (<44° shift across 20–105 Hz) for constructive sub reinforcement without broadband dispersion
+    private var subPhaseLpL = 0.0
+    private var subPhaseLpR = 0.0
+    private var subPhaseLpA = 0.0143
     private val subBandHpf = MonoBiquad()
     private val subThirdLpf = MonoBiquad()
+    private val naturalMidBassBp = MonoBiquad()
     val hilbertSplitter = HilbertSubPhaseSplitter()
     private val hilbertThird = HilbertSubPhaseSplitter()
     private val quadHarmBp = MonoBiquad()
@@ -37,6 +43,7 @@ class SubBass : DspStage {
     private var subSlowA = 0.0003; private var subArticDec = 0.9996
     private var subLimRel = 0.0005
     private var excAtk = 0.0026; private var excRel = 0.00022
+    private var bassSenseAtk = 0.0017; private var bassSenseRel = 0.00025
 
     private var fastEnv = 0.0
     private var medEnv = 0.0
@@ -51,6 +58,8 @@ class SubBass : DspStage {
     private var subArticSlow = 0.0
     private var subArticEnv = 0.0
     private var excursionEnv = 0.0
+    private var subFundEnv = 0.0
+    private var midBassEnv = 0.0
     private var subLimGain = 1.0
 
     // Cached split impact alphas (recomputed only when sliders change)
@@ -63,13 +72,19 @@ class SubBass : DspStage {
 
     var lastHfFrontConf: Double = 0.0
         private set
+    var lastHarmBackoff: Double = 1.0
+        private set
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
-        subLowPass.setLowPass(sampleRateHz, 105.0, 0.7071)
+        // 2nd-order 105 Hz LPF for harmonic synthesis + 1st-order 110 Hz phase-coherent LPF for constructive direct sub addition
+        subLowPass.setLowPass(sampleRateHz, 105.0, 0.7071067811865476)
+        subPhaseLpA = 1.0 - exp(-2.0 * PI * 110.0 / sampleRateHz)
         subBandHpf.setHighPass(sampleRateHz, 32.0, 0.7071)
         // Only sub-fundamentals < 54 Hz feed 3rd harmonic so 3*f0 stays strictly <= 162 Hz (never 222 Hz chest!)
         subThirdLpf.setLowPass(sampleRateHz, 54.0, 0.7071)
+        // Senses existing natural 90–170 Hz mid-bass richness so synthetic harmonics self-reduce when unnecessary
+        naturalMidBassBp.setBandPass(sampleRateHz, 128.0, 1.15)
         hilbertSplitter.configure(sampleRateHz)
         hilbertThird.configure(sampleRateHz)
         quadHarmBp.setBandPass(sampleRateHz, 110.0, 0.92)
@@ -99,6 +114,8 @@ class SubBass : DspStage {
         subLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.042))
         excAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
         excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
+        bassSenseAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
+        bassSenseRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.085))
 
         cachedAttackMs = -1.0
         cachedBodyMs = -1.0
@@ -108,8 +125,11 @@ class SubBass : DspStage {
 
     override fun reset() {
         subLowPass.resetState()
+        subPhaseLpL = 0.0
+        subPhaseLpR = 0.0
         subBandHpf.resetState()
         subThirdLpf.resetState()
+        naturalMidBassBp.resetState()
         hilbertSplitter.resetState()
         hilbertThird.resetState()
         quadHarmBp.resetState()
@@ -121,7 +141,7 @@ class SubBass : DspStage {
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
         subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0
-        excursionEnv = 0.0
+        excursionEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
         subLimGain = 1.0
     }
 
@@ -207,13 +227,60 @@ class SubBass : DspStage {
         frame.isImpact = isImpact
         frame.impactBoost = impactBoost
 
-        // 4. Clean < 105 Hz Sub-Bass + Broadband 35–105 Hz Hilbert Quadrature Harmonics (strictly < 165 Hz)
-        val subCleanL = subLowPass.processL(frame.sigL)
-        val subCleanR = subLowPass.processR(frame.sigR)
-        val lowM = 0.5 * (subCleanL + subCleanR)
+        // 4. Phase-coherent < 110 Hz Sub-Bass (1st-order phase-aligned reinforcement + crisp 105 Hz harmonic source)
+        val lpSubL = subLowPass.processL(frame.sigL)
+        val lpSubR = subLowPass.processR(frame.sigR)
+        subPhaseLpL += subPhaseLpA * (frame.sigL - subPhaseLpL)
+        subPhaseLpR += subPhaseLpA * (frame.sigR - subPhaseLpR)
+        val subCleanL = if (isNextOrCustom) subPhaseLpL else lpSubL
+        val subCleanR = if (isNextOrCustom) subPhaseLpR else lpSubR
+        val lowM = 0.5 * (lpSubL + lpSubR)
+        val absSubM = abs(lowM)
+        val spkNext = isNextOrCustom && !frame.isExternalEffective
+
+        // Track <55 Hz infrasonic excursion, <105 Hz fundamental, and natural 90-170 Hz mid-bass richness (excluding <85 Hz sub)
+        val infraSub = subInfraLp.process(frame.mid)
+        val absInf = abs(infraSub)
+        if (isNextOrCustom) {
+            excursionEnv += (if (absInf > excursionEnv) excAtk else excRel) * (absInf - excursionEnv)
+            subFundEnv += (if (absSubM > subFundEnv) bassSenseAtk else bassSenseRel) * (absSubM - subFundEnv)
+            val midHigh = frame.mid - 0.5 * (subPhaseLpL + subPhaseLpR)
+            val natMidBass = abs(naturalMidBassBp.process(midHigh))
+            midBassEnv += (if (natMidBass > midBassEnv) bassSenseAtk else bassSenseRel) * (natMidBass - midBassEnv)
+        } else {
+            excursionEnv *= 0.98
+            subFundEnv *= 0.98
+            midBassEnv *= 0.98
+        }
+
+        // Source-type discriminators (continuous soft weights: explosion vs infrasonic rumble vs acoustic double bass)
+        val explosionW = if (isNextOrCustom) {
+            smoothStep(0.16, 0.60, hfFrontGate) * smoothStep(0.12, 0.50, max(impactSurge, subArticEnv)) * riserVeto
+        } else {
+            0.0
+        }
+        val infraRatio = excursionEnv / (subFundEnv + 0.003)
+        val rumbleW = if (isNextOrCustom) {
+            smoothStep(0.54, 0.86, infraRatio) * (1.0 - 0.85 * explosionW) * (1.0 - 0.75 * subArticEnv)
+        } else {
+            0.0
+        }
+        val doubleBassW = if (isNextOrCustom) {
+            (1.0 - explosionW) * (1.0 - rumbleW) * smoothStep(0.010, 0.042, subArticSlow) * (1.0 - 0.60 * subArticEnv)
+        } else {
+            0.0
+        }
+        // Automatic harmonic self-reduction when natural 90–170 Hz bass is already rich
+        val naturalRichness = if (isNextOrCustom) {
+            smoothStep(0.36, 1.05, midBassEnv / (subFundEnv + 0.004)) * smoothStep(0.014, 0.062, midBassEnv)
+        } else {
+            0.0
+        }
+        val harmSelfBackoff = 1.0 - 0.62 * naturalRichness
+        lastHarmBackoff = harmSelfBackoff
+
         val lk = frame.look
         val quadHarm = if (isNextOrCustom && frame.subBoostSm > 1e-4) {
-            val absSubM = abs(lowM)
             subArticFast += (if (absSubM > subArticFast) subFastAtk else subFastRel) * (absSubM - subArticFast)
             subArticSlow += subSlowA * (absSubM - subArticSlow)
             val subSurge = ((subArticFast / (subArticSlow + 0.0025) - 1.08) / 0.44).coerceIn(0.0, 1.0) *
@@ -242,42 +309,39 @@ class SubBass : DspStage {
             val gtn = rt / (rt + 0.0045)
             val h3 = gtn * tx * (tx * tx - 3.0 * ty * ty) / (rtSq + 1e-12)
 
+            // Double bass favors pure pitch-locked 2nd harmonic; rumble/explosion retain subtle 3rd weight
+            val h2W = 0.76 + 0.14 * doubleBassW + 0.10 * explosionW
+            val h3W = 0.34 * (1.0 - 0.55 * doubleBassW)
             // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 158 Hz keeps vocal body 100% pure
             val phaseLock = 0.14 * gn * hx
-            val bandHarm = quadHarmBp.process(0.76 * h2 + 0.34 * h3 + phaseLock)
+            val bandHarm = quadHarmBp.process(h2W * h2 + h3W * h3 + phaseLock)
             val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
             val subScale = (frame.subBoostSm / 0.24).coerceIn(0.28, lk.quadCap)
             val devScale = if (!frame.isExternalEffective) lk.quadDevSpk else lk.quadDevHp
-            val subDyn = (0.56 + 0.74 * subArticEnv + 0.42 * (impactBoost - 1.0).coerceAtLeast(0.0)).coerceIn(0.45, 1.60)
-            rawHarm * subScale * devScale * riserVeto * (1.0 - 0.88 * vocGate) * subDyn
+            val subDyn = (0.56 + 0.74 * subArticEnv + 0.42 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.20 * explosionW)
+                .coerceIn(0.45, 1.68)
+            rawHarm * subScale * devScale * harmSelfBackoff * riserVeto * (1.0 - 0.88 * vocGate) * subDyn
         } else {
             0.0
         }
 
         val subSustDuck = if (isNextOrCustom) (1.0 - 0.46 * vocGate * (1.0 - 0.60 * subArticEnv)) else 1.0
-        val spkNext = isNextOrCustom && !frame.isExternalEffective
-        val spkSubTrim = if (spkNext) (0.72 + 0.42 * subArticEnv) else 1.0
+        // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving explosion body
+        val spkSubTrim = if (spkNext) ((0.72 + 0.42 * subArticEnv) * (1.0 - 0.22 * rumbleW)) else 1.0
         val impactTransientExtra = if (isNextOrCustom) {
-            (0.95 * impactAtkEnv + 1.15 * impactBodyEnv) * (1.0 - 0.82 * vocGate)
+            (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.82 * vocGate)
         } else {
             0.0
         }
         val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim + impactTransientExtra
-        // Aura Next speakers-only <55 Hz excursion monitor: transfers clean punch into <158 Hz harmonics
-        // (phase-coherent 1-pole cone excursion trim is applied on total speaker output in Limiter)
         val subEffL = subCleanL * subDriveMul
         val subEffR = subCleanR * subDriveMul
         var quadEff = quadHarm
         if (spkNext) {
-            val infraSub = subInfraLp.process(frame.mid)
-            val absInf = abs(infraSub)
-            excursionEnv += (if (absInf > excursionEnv) excAtk else excRel) * (absInf - excursionEnv)
             val excGuard = smoothStep(0.16, 0.42, excursionEnv)
             if (excGuard > 1e-4) {
-                quadEff *= (1.0 + 0.28 * excGuard)
+                quadEff *= (1.0 + 0.28 * excGuard * harmSelfBackoff)
             }
-        } else {
-            excursionEnv *= 0.98
         }
         var subTotalL = subEffL + quadEff
         var subTotalR = subEffR + quadEff

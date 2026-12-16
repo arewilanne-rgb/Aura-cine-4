@@ -21,6 +21,7 @@ class SidePlane : DspStage {
     private val sideDevBoxCut = MonoBiquad()
     private val sideDevGlareCut = MonoBiquad()
     private val sideMudBand = MonoBiquad()
+    private val sideVoiceBandHp = MonoBiquad()
     private val sideVoiceBandLp = MonoBiquad()
     private val sideLowMidCleanBand = MonoBiquad()
     private val sideSilkAirShelf = MonoBiquad()
@@ -44,10 +45,11 @@ class SidePlane : DspStage {
         sideSubHp.setHighPass(sampleRateHz, 195.0, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, 280.0, 0.75)
         sideMudBand.setBandPass(sampleRateHz, 225.0, 0.90)
-        // 5 kHz split so Dialogue Priority ducks ONLY 150 Hz–5 kHz Side while leaving >5 kHz air untouched
-        sideVoiceBandLp.setLowPass(sampleRateHz, 5000.0, 0.7071)
+        // Surgical 340 Hz–3.2 kHz vocal-masking split: frees <340 Hz orchestral warmth and >3.2 kHz air behind dialogues
+        sideVoiceBandHp.setHighPass(sampleRateHz, 340.0, 0.7071)
+        sideVoiceBandLp.setLowPass(sampleRateHz, 3200.0, 0.7071)
         sideLowMidCleanBand.setBandPass(sampleRateHz, 285.0, 1.00)
-        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 2.2)
+        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 1.4)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -61,6 +63,7 @@ class SidePlane : DspStage {
         sideDevBoxCut.resetState()
         sideDevGlareCut.resetState()
         sideMudBand.resetState()
+        sideVoiceBandHp.resetState()
         sideVoiceBandLp.resetState()
         sideLowMidCleanBand.resetState()
         sideSilkAirShelf.resetState()
@@ -125,23 +128,23 @@ class SidePlane : DspStage {
         sideOut = sideDomeAir.process(sideOut)
 
         if (frame.dolbyEnvGainSm > 1e-4) {
-            // Protected 280 Hz Dolby side envelopment (-85% ducked during speech so voices stay crystal clear)
-            sideOut += frame.dolbyEnvGainSm * sideEnvSig * (1.0 - 0.85 * vocGate)
+            // Protected 280 Hz Dolby side envelopment (freed to -38% behind speech so the room stays alive)
+            sideOut += frame.dolbyEnvGainSm * sideEnvSig * (1.0 - 0.38 * vocGate)
         }
         if (frame.deviceEqMixSm > 1e-4) {
             val boxCut = sideDevBoxCut.process(sideOut)
             val glareCut = sideDevGlareCut.process(boxCut)
             sideOut += frame.deviceEqMixSm * (glareCut - sideOut)
         }
-        // Proactive 225 Hz Side mud carve during active dialogue (+ extra in all modes when Caractère Voix > 1.0)
+        // Proactive 225 Hz Side mud carve during active dialogue (gentle base so <340 Hz warmth breathes; extra when Caractère Voix > 1.0)
         if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
-            val baseCarve = if (isNextOrCustom) 0.14 * vocGate else 0.0
+            val baseCarve = if (isNextOrCustom) 0.05 * vocGate else 0.0
             val extraCarve = if (frame.vBassDelta > 0.0) {
                 (0.18 * frame.vBassDelta * vocGate).coerceAtMost(0.18)
             } else {
                 0.0
             }
-            sideOut -= (baseCarve + extraCarve).coerceAtMost(0.28) * sideLowMid
+            sideOut -= (baseCarve + extraCarve).coerceAtMost(0.24) * sideLowMid
         }
 
         // Aura Next speakers-only lateral low-mid cleanup (285 Hz) & adaptive silky >7.5 kHz cinema air
@@ -159,18 +162,20 @@ class SidePlane : DspStage {
             sidePeakEnv *= 0.98
         }
 
-        // Band-selective Dialogue Priority: duck ONLY 150 Hz–5 kHz Side (guided by 8-band Bark STFT),
-        // keeping >5 kHz spatial air untouched so the 3D stage stays airy while voices breathe cleanly.
+        // Surgical band-selective Dialogue Priority: duck ONLY 340 Hz–3.2 kHz vocal masking core on Side
+        // (guided by 8-band Bark STFT), freeing <340 Hz orchestral warmth & >3.2 kHz spatial air behind speech.
         if (isNextOrCustom) {
-            val sideMidBand = sideVoiceBandLp.process(sideOut)
-            val sideAirBand = sideOut - sideMidBand
-            val midBandDuck = (1.0 - (0.18 * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.26))
-            sideOut = sideMidBand * midBandDuck + sideAirBand
+            val sideAbove340 = sideVoiceBandHp.process(sideOut)
+            val sideWarmLow = sideOut - sideAbove340
+            val sideVocBand = sideVoiceBandLp.process(sideAbove340)
+            val sideAirHigh = sideAbove340 - sideVocBand
+            val midBandDuck = 1.0 - (0.16 * vocGate * (0.55 + 0.45 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.22)
+            sideOut = sideWarmLow + sideVocBand * midBandDuck + sideAirHigh
         }
 
         frame.sideSpatial = sideSpatial
         frame.sideOut = sideOut
-        // Keep mild reflection/room priority scalar for Spatial FDN/Rear/Dome
-        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - 0.18 * vocGate) else 1.0
+        // Balanced cinema reflection/room priority scalar (avoids stacked ambience collapse behind speech)
+        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - 0.09 * vocGate) else 1.0
     }
 }

@@ -70,12 +70,14 @@ class Limiter : DspStage {
     // Per-band LR4 gain-sharing smoothers
     private var shareLowSm = 1.0
     private var shareMidSm = 1.0
+    val lastShareMid: Double get() = shareMidSm
     private var shareHighSm = 1.0
+    val lastShareHigh: Double get() = shareHighSm
     private var lowTrimSm = 1.0
     private var crestGuardSm = 1.0
     private var bbShareSm = 1.0
 
-    // DC blocker (exact 5.3 Hz cutoff across all sample rates: exp(-2*PI*5.3/fs)) & 3 ms predictive lookahead 4x True-Peak limiter
+    // DC blocker (exact 5.3 Hz cutoff across all sample rates: exp(-2*PI*5.3/fs)) & 2.0 ms predictive lookahead 4x True-Peak limiter (-1.0 dBTP)
     var dcPole: Double = exp(-2.0 * PI * 5.3 / 48000.0)
         private set
     private var dcPrevInL = 0.0; private var dcPrevOutL = 0.0
@@ -83,25 +85,30 @@ class Limiter : DspStage {
     private var finLimGain = 1.0
     private var finLimHoldGain = 1.0
 
-    // Lookahead ring buffer (3.0 ms at fs -> smooth C1 predictive ramp before peak arrives)
-    var lookaheadSamples: Int = 144
+    // Lookahead ring buffer (2.0 ms at fs -> smooth C1 predictive ramp before peak arrives, exact -1.0 dBTP ceiling)
+    var lookaheadSamples: Int = 96
         private set
-    private var laMask = 255
+    private var laMask = 127
     private var laWrite = 0
-    private var laBufL = DoubleArray(256)
-    private var laBufR = DoubleArray(256)
-    private var laRefL = DoubleArray(256)
-    private var laRefR = DoubleArray(256)
-    private var laTgtBuf = DoubleArray(256) { 1.0 }
-    private var laPrev1L = 0.0; private var laPrev2L = 0.0
-    private var laPrev1R = 0.0; private var laPrev2R = 0.0
-    private var laAtkAlpha = 0.03
-    // O(1) amortized monotonic deque tracking minimum True-Peak gain across the 3 ms lookahead window
-    private var dqSample = LongArray(256)
-    private var dqGain = DoubleArray(256)
+    private var laBufL = DoubleArray(128)
+    private var laBufR = DoubleArray(128)
+    private var laRefL = DoubleArray(128)
+    private var laRefR = DoubleArray(128)
+    private var laTgtBuf = DoubleArray(128) { 1.0 }
+    private var laAtkAlpha = 0.045
+    // True 4x oversampling polyphase FIR (8-tap Hann-windowed sinc evaluating phases 0.25, 0.50, 0.75)
+    private val tpC25 = DoubleArray(8)
+    private val tpC50 = DoubleArray(8)
+    private val tpC75 = DoubleArray(8)
+    private val laHistL = DoubleArray(8)
+    private val laHistR = DoubleArray(8)
+    private var laHistW = 0
+    // O(1) amortized monotonic deque tracking minimum 4x True-Peak gain across the 2.0 ms lookahead window
+    private var dqSample = LongArray(128)
+    private var dqGain = DoubleArray(128)
     private var dqHead = 0
     private var dqTail = 0
-    private var dqMask = 255
+    private var dqMask = 127
     private var laSampleCounter = 0L
 
     // BS.1770 integrated energies & A/B gain state
@@ -112,7 +119,7 @@ class Limiter : DspStage {
     var abGainLin = 1.0
         private set
 
-    // Objective telemetry trackers (Input/Output Crest, 4x parabolic True-Peak, L/R Correlation, Width)
+    // Objective telemetry trackers (Input/Output Crest, true 4x polyphase True-Peak, L/R Correlation, Width)
     private var inPkFast = 0.0
     private var inPwrSlow = 1e-9
     private var dirPwrSlow = 1e-9
@@ -120,13 +127,59 @@ class Limiter : DspStage {
     private var outPkFast = 0.0
     private var outPwrSlow = 1e-9
     private var tpMax = 0.0
-    private var tpPrev1L = 0.0; private var tpPrev2L = 0.0
-    private var tpPrev1R = 0.0; private var tpPrev2R = 0.0
+    private val tpHistL = DoubleArray(8)
+    private val tpHistR = DoubleArray(8)
+    private var tpHistW = 0
     private var corrLR = 0.0; private var corrLL = 1e-12; private var corrRR = 1e-12
     private var corrMid = 1e-12; private var corrSide = 0.0
 
+    companion object {
+        // Exact -1.000 dBTP linear ceiling (10^(-1/20))
+        private const val TRUE_PEAK_CEIL = 0.8912509381337456
+    }
+
+    private fun buildTruePeak4xPolyphaseKernels() {
+        fun fillPhase(u: Double, dst: DoubleArray) {
+            var sum = 0.0
+            for (j in 0 until 8) {
+                // Taps j=0..7 map to x[n-7]..x[n]; center interval is between j=3 (x[n-4]) and j=4 (x[n-3])
+                val d = (3.0 + u) - j.toDouble()
+                val sinc = if (abs(d) < 1e-12) 1.0 else kotlin.math.sin(PI * d) / (PI * d)
+                val win = 0.5 + 0.5 * kotlin.math.cos(PI * d / 4.0)
+                val coeff = sinc * win
+                dst[j] = coeff
+                sum += coeff
+            }
+            val inv = 1.0 / sum
+            for (j in 0 until 8) dst[j] *= inv
+        }
+        fillPhase(0.25, tpC25)
+        fillPhase(0.50, tpC50)
+        fillPhase(0.75, tpC75)
+    }
+
+    /** Evaluates true 4x oversampled peak across integer sample x[n-3] and inter-sample phases 0.25, 0.50, 0.75. */
+    private fun evalTruePeak4x(hist: DoubleArray, latestIdx: Int): Double {
+        var p25 = 0.0
+        var p50 = 0.0
+        var p75 = 0.0
+        // j=0 is oldest sample (latestIdx - 7), j=7 is newest sample (latestIdx)
+        for (j in 0 until 8) {
+            val s = hist[(latestIdx - 7 + j) and 7]
+            p25 += tpC25[j] * s
+            p50 += tpC50[j] * s
+            p75 += tpC75[j] * s
+        }
+        val midSample = hist[(latestIdx - 3) and 7]
+        val prevMidSample = hist[(latestIdx - 4) and 7]
+        val intPk = max(abs(midSample), abs(prevMidSample))
+        val interPk = max(abs(p50), max(abs(p25), abs(p75)))
+        return max(intPk, interPk)
+    }
+
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
+        buildTruePeak4xPolyphaseKernels()
         dirLr4.configure(sampleRateHz)
         addLr4.configure(sampleRateHz)
         hrtfPinnaNotch.setPeaking(sampleRateHz, 7600.0, 2.60, -2.0)
@@ -147,7 +200,7 @@ class Limiter : DspStage {
         shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
         shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
         crestRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
-        finLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
+        finLimRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.038))
         kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
@@ -155,11 +208,11 @@ class Limiter : DspStage {
         maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
         dcPole = exp(-2.0 * PI * 5.3 / sampleRateHz)
 
-        // Configure 3.0 ms predictive lookahead ring buffer (144 samples @ 48 kHz)
-        val laLen = (sampleRateHz * 0.003).toInt().coerceIn(8, 512)
+        // Configure 2.0 ms predictive lookahead ring buffer (96 samples @ 48 kHz)
+        val laLen = (sampleRateHz * 0.002).toInt().coerceIn(8, 512)
         lookaheadSamples = laLen
-        var cap = 256
-        while (cap < laLen + 8) cap = cap shl 1
+        var cap = 128
+        while (cap < laLen + 16) cap = cap shl 1
         if (laBufL.size != cap) {
             laBufL = DoubleArray(cap)
             laBufR = DoubleArray(cap)
@@ -171,8 +224,8 @@ class Limiter : DspStage {
         }
         laMask = cap - 1
         dqMask = cap - 1
-        // Smooth predictive ramp reaches ~98.5% of target gain across the 3.0 ms lookahead window
-        laAtkAlpha = 1.0 - exp(-4.2 / laLen.toDouble())
+        // Smooth predictive ramp reaches ~99% of target gain across the 2.0 ms lookahead window
+        laAtkAlpha = 1.0 - exp(-4.5 / (laLen - 4).coerceAtLeast(4).toDouble())
 
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
@@ -198,14 +251,14 @@ class Limiter : DspStage {
         laBufL.fill(0.0); laBufR.fill(0.0); laRefL.fill(0.0); laRefR.fill(0.0)
         laTgtBuf.fill(1.0)
         laWrite = 0
-        laPrev1L = 0.0; laPrev2L = 0.0; laPrev1R = 0.0; laPrev2R = 0.0
+        laHistL.fill(0.0); laHistR.fill(0.0); laHistW = 0
         dqHead = 0; dqTail = 0; laSampleCounter = 0L
         refKPowerByMode.fill(1e-6)
         procKPowerByMode.fill(1e-6)
         abGainDbSmooth = 0.0; abGainLin = 1.0
         inPkFast = 0.0; inPwrSlow = 1e-9; dirPwrSlow = 1e-9; ambPwrSlow = 1e-12
         outPkFast = 0.0; outPwrSlow = 1e-9
-        tpMax = 0.0; tpPrev1L = 0.0; tpPrev2L = 0.0; tpPrev1R = 0.0; tpPrev2R = 0.0
+        tpMax = 0.0; tpHistL.fill(0.0); tpHistR.fill(0.0); tpHistW = 0
         corrLR = 0.0; corrLL = 1e-12; corrRR = 1e-12; corrMid = 1e-12; corrSide = 0.0
     }
 
@@ -275,15 +328,12 @@ class Limiter : DspStage {
 
         if (frame.isNextOrCustom) {
             // 3-band LR4 sidechain headroom detector (<200 Hz, 200 Hz–4 kHz, >4 kHz):
-            // Measures exact per-band ceiling margins without introducing crossover phase shift
-            // between `dir` and the additive stems (prevents 85 Hz / 4 kHz phase cancellation).
+            // Reduces added stems FIRST before touching direct signal so original transient attack stays intact.
             dirLr4.process(dirL, dirR)
             addLr4.process(addL, addR)
 
-            // Scale per-band headroom ceiling inversely with original source crest factor:
-            // engages smoothly on genuine high-crest dynamic climaxes (> 11 dB) so normal
-            // musical/3D scenes stay 100% full while 100%-immersion climaxes keep < 0.5 dB crest drop.
-            val baseCeil = 0.88 / frame.abGainLinSm.coerceAtLeast(0.5)
+            // Scale per-band headroom ceiling inversely with original source crest factor and align to -1.0 dBTP:
+            val baseCeil = (TRUE_PEAK_CEIL * 0.985) / frame.abGainLinSm.coerceAtLeast(0.5)
             val dynMargin = smoothStep(11.0, 16.5, frame.inCrestDbLive)
             val ceilLow = baseCeil * (0.82 - 0.16 * dynMargin)
             val ceilMid = baseCeil * (0.90 - 0.12 * dynMargin)
@@ -297,19 +347,13 @@ class Limiter : DspStage {
             shareMidSm += (if (tgtMid < shareMidSm) shareAtk else shareRel) * (tgtMid - shareMidSm)
             shareHighSm += (if (tgtHigh < shareHighSm) shareAtk else shareRel) * (tgtHigh - shareHighSm)
 
-            // Apply per-band headroom directly to phase-coherent low (<165 Hz), mid (195 Hz–4 kHz), and high (>3.5 kHz) stems.
-            // Absorb any remaining broadband peak excess in the low stem FIRST (ahead of the 0.89 final limiter, with a
-            // sub-cycle-stable release) so sub overload never triggers broadband pumping on mid vocals or high air.
+            // Absorb remaining broadband peak excess in added low stem FIRST, then added mid/high, before final True-Peak limiter
             val bbCeil = baseCeil * (1.0 - 0.06 * dynMargin)
             val nonLowL = dirL + shareMidSm * addMidL + shareHighSm * addHighL
             val nonLowR = dirR + shareMidSm * addMidR + shareHighSm * addHighR
             val lowTgt = computeGainShare(nonLowL, nonLowR, shareLowSm * addLowL, shareLowSm * addLowR, bbCeil * 0.94)
             lowTrimSm += (if (lowTgt < lowTrimSm) shareAtk else shareRel * 0.25) * (lowTgt - lowTrimSm)
 
-            // Closed-form feed-forward climax crest guard: on genuine high-crest climaxes (> 13.8 dB), caps the
-            // continuous additive mid/high ambiance power so it never raises total RMS floor by > 0.15 dB
-            // (preserving climax crest drop < 0.5 dB at 100% immersion), while leaving normal music/dialogue
-            // scenes (< 13.8 dB crest) at 100% full spatial expansion and preserving peak-safe low-end impacts.
             val ambCandL = shareMidSm * addMidL + shareHighSm * addHighL
             val ambCandR = shareMidSm * addMidR + shareHighSm * addHighR
             val dirPwrInst = 0.5 * (dirL * dirL + dirR * dirR)
@@ -449,17 +493,25 @@ class Limiter : DspStage {
             laBufR[laWrite] = dcR
             laRefL[laWrite] = frame.refAlignedL
             laRefR[laWrite] = frame.refAlignedR
+            laTgtBuf[laWrite] = 1.0
 
-            // 4x parabolic inter-sample True-Peak detection on incoming lookahead sample
-            val midTpL = 0.5 * (laPrev1L + dcL) + 0.125 * (2.0 * laPrev1L - laPrev2L - dcL)
-            val midTpR = 0.5 * (laPrev1R + dcR) + 0.125 * (2.0 * laPrev1R - laPrev2R - dcR)
-            val inTp = max(max(abs(dcL), abs(dcR)), max(abs(midTpL), abs(midTpR)))
-            val tpTgt = if (inTp > 0.89) 0.89 / inTp else 1.0
+            // True 4x oversampled 8-tap polyphase FIR True-Peak detection (0.25, 0.50, 0.75 + integer samples)
+            laHistL[laHistW] = dcL
+            laHistR[laHistW] = dcR
+            val inTpL = evalTruePeak4x(laHistL, laHistW)
+            val inTpR = evalTruePeak4x(laHistR, laHistW)
+            laHistW = (laHistW + 1) and 7
+            val inTp = max(max(inTpL, inTpR), max(abs(dcL), abs(dcR)))
+            val tpTgt = if (inTp > TRUE_PEAK_CEIL) TRUE_PEAK_CEIL / inTp else 1.0
+
+            // Stamp target gain onto both bracketing samples of the 8-tap FIR center (n-3 and n-4) AND current sample
+            val idx3 = (laWrite - 3) and laMask
+            val idx4 = (laWrite - 4) and laMask
+            if (tpTgt < laTgtBuf[idx3]) laTgtBuf[idx3] = tpTgt
+            if (tpTgt < laTgtBuf[idx4]) laTgtBuf[idx4] = tpTgt
             laTgtBuf[laWrite] = tpTgt
-            laPrev2L = laPrev1L; laPrev1L = dcL
-            laPrev2R = laPrev1R; laPrev1R = dcR
 
-            // Push (laSampleCounter, tpTgt) into O(1) monotonic min-deque covering the 3 ms lookahead window
+            // Push (laSampleCounter, tpTgt) into O(1) monotonic min-deque covering the 2.0 ms lookahead window
             while (dqHead != dqTail) {
                 val back = (dqTail - 1) and dqMask
                 if (dqGain[back] >= tpTgt) dqTail = back else break
@@ -473,7 +525,7 @@ class Limiter : DspStage {
             }
             val winMinGain = if (dqHead != dqTail) dqGain[dqHead] else 1.0
 
-            // Smooth predictive ramp ahead of the peak + 35 ms musical release
+            // Smooth predictive ramp ahead of the peak + 38 ms musical release
             if (winMinGain < finLimHoldGain) {
                 finLimHoldGain = winMinGain
             } else {
@@ -531,7 +583,7 @@ class Limiter : DspStage {
         }
     }
 
-    /** Tracks final output crest, 4x parabolic True-Peak, L/R correlation, and stereo width. */
+    /** Tracks final output crest, true 4x polyphase True-Peak, L/R correlation, and stereo width. */
     fun trackFinalOutput(finL: Float, finR: Float) {
         val finLd = finL.toDouble()
         val finRd = finR.toDouble()
@@ -540,12 +592,13 @@ class Limiter : DspStage {
         outPkFast = if (outAbs > outPkFast) outAbs else outPkFast + pkDecayAlpha * (outAbs - outPkFast)
         outPwrSlow += slowAlpha * (outPwr - outPwrSlow)
 
-        val midTpL = 0.5 * (tpPrev1L + finLd) + 0.125 * (2.0 * tpPrev1L - tpPrev2L - finLd)
-        val midTpR = 0.5 * (tpPrev1R + finRd) + 0.125 * (2.0 * tpPrev1R - tpPrev2R - finRd)
-        val tpInst = max(outAbs, max(abs(midTpL), abs(midTpR)))
+        tpHistL[tpHistW] = finLd
+        tpHistR[tpHistW] = finRd
+        val tpL = evalTruePeak4x(tpHistL, tpHistW)
+        val tpR = evalTruePeak4x(tpHistR, tpHistW)
+        tpHistW = (tpHistW + 1) and 7
+        val tpInst = max(outAbs, max(tpL, tpR))
         if (tpInst > tpMax) tpMax = tpInst
-        tpPrev2L = tpPrev1L; tpPrev1L = finLd
-        tpPrev2R = tpPrev1R; tpPrev1R = finRd
 
         corrLR += finLd * finRd
         corrLL += finLd * finLd
@@ -596,8 +649,8 @@ class Limiter : DspStage {
     private fun softLimit(x: Double): Float {
         if (!x.isFinite()) return 0f
         val ax = abs(x)
-        if (ax <= 0.90) return x.toFloat()
-        val knee = 0.90 + 0.09 * tanh((ax - 0.90) / 0.09)
+        if (ax <= 0.895) return x.toFloat()
+        val knee = 0.895 + 0.095 * tanh((ax - 0.895) / 0.095)
         return (if (x >= 0.0) knee else -knee).toFloat()
     }
 }

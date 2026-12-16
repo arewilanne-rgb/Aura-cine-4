@@ -594,8 +594,9 @@ class StftDialogueAnalyzer {
             val spForm = smoothStep(0.18, 0.62, spK) * wv
             val gc = 1.0 + 0.24 * effPlaneSep * spForm * dlgEff
             val gMidNoiseRecess = 1.0 - planeRecess * (1.0 - spK) * af
-            val gSideRem = (1.0 - 0.45 * bDk) * ((1.0 - af) + af * ambKeep)
-            val gMidRem = (1.0 - 0.34 * bDk * (1.0 - 0.60 * spForm)) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
+            // Surgical vocal-core Side unmasking (weighted by stftWVoc so <340 Hz warmth & >3.2 kHz air stay free behind dialogue)
+            val gSideRem = (1.0 - 0.42 * bDk * wv) * ((1.0 - af) + af * ambKeep)
+            val gMidRem = (1.0 - 0.32 * bDk * (0.25 + 0.75 * wv) * (1.0 - 0.60 * spForm)) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
 
             val mRemR = 0.5 * (rlr + rrr) * gMidRem
             val mRemI = 0.5 * (rli + rri) * gMidRem

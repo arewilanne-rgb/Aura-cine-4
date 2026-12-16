@@ -295,8 +295,8 @@ class AuraScene extends AudioWorkletProcessor {
       var q = Math.sqrt((A - B) * (A - B) / 4 + X * X + Y * Y) / ((A + B) / 2 + 1e-30);
       q = (q - this.qBias) / (1 - this.qBias);
       q = q < 0 ? 0 : (q > 1 ? 1 : q);
-      // Priorité aux dialogues : quand quelqu'un parle, le diffus et l'ambiance baissent (jusqu'à -3 dB)
-      var duck = this.tablet ? 1 : 1 - 0.3 * this.act;
+      // Priorité aux dialogues chirurgicale : ne réduit le diffus que dans la bande vocale (speechBand), libérant chaleur et air
+      var duck = this.tablet ? 1 : 1 - 0.22 * this.act * this.speechBand[k];
       var sl = Math.sqrt(Cl), sr = Math.sqrt(Cr), p = (sr - sl) / (sl + sr), gq = Math.sqrt(q), gd = Math.sqrt(1 - q) * duck;
       // poussée vers l'extérieur : un son à moitié sur le côté part plus loin (le centre ne bouge pas)
       if (this.gamma !== 1) p = (p < 0 ? -1 : 1) * Math.pow(p < 0 ? -p : p, this.gamma);
@@ -2622,10 +2622,11 @@ class StereoMotion {
     const sameTrack = motion?.id && motion.id === this.visualTrack && motion.shot === this.visualTrackShot;
     const matchesStereo = stereoFraction >= .14 && power >= .00015 &&
       (pan * motion?.x >= .008 || this.valid && this.delay * motion?.x > .000018);
-    if (enabled && motion?.coasting && sameTrack && age < .10 && matchesStereo &&
+    if (enabled && motion?.coasting && sameTrack && age < .21 && matchesStereo &&
         (this.ref || Math.sign(motion.x)*this.upperPan() > -.10 && this.speechSafe(pan, motion.x)) &&
         !this.target && !this.sideTarget) {
-      this.visualTarget = this.lastVisualTarget * .80;
+      const coastDecay = Math.max(.38, 1 - Math.max(0, age) * 2.8);
+      this.visualTarget = this.lastVisualTarget * coastDecay;
       if (this.visualTarget) {
         this.direction = Math.sign(this.visualTarget);
         this.cue = "visual";
@@ -2930,10 +2931,10 @@ class StereoMotion {
     }
     const heard = this.contactAttack;
     if (!this.ref && enabled && free && !this.impactHold && heard && !heard.used && heard.sidePeak && !this.caution() &&
-        this.panTime - heard.time <= .03 && this.beatRun < 2 && motion && !motion.coasting && !motion.ambiguous &&
+        this.panTime - heard.time <= .048 && this.beatRun < 2 && motion && !motion.coasting && !motion.ambiguous &&
         !motion.recalled && age >= -.03 && age <= .20 && Math.abs(motion.x) >= .20 &&
         ((motion.activity || 0) >= .25 || Math.abs(motion.v) >= .02) &&
-        Math.abs(heard.pan) >= .085 && this.soundSupports(heard.pan, motion.x) &&
+        Math.abs(heard.pan) >= .085 && heard.pan * motion.x > 0 && this.soundSupports(heard.pan, motion.x) &&
         (!this.lastImpact || heard.sample - this.lastImpact.onsetSample >= .13*this.rate)) {
       if (this.claimedNear(heard.sample, this.latestPairImpact)) this.doubleAvoided++;
       else {
@@ -3109,7 +3110,7 @@ class StereoMotion {
     const freshFrame = motion && !motion.ambiguous && age >= -.035 && age < (motion.freshFor || .30);
     const freshLocal = !rejectedRhythm && freshFrame;
     const quickLocal = freshLocal && !!motion?.quick;
-    const coastLocal = freshLocal && motion?.coasting && age < .10;
+    const coastLocal = freshLocal && motion?.coasting && age < .21;
     const depthCue = freshLocal ? motion?.depth || 0 : 0;
     // Un indice de cadrage vient d'une zone observée qui a persisté.
     // Les coupes, zooms, titres et zones prédites restent à la valeur de repos.
