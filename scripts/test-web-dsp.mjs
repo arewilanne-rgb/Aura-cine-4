@@ -1846,6 +1846,101 @@ test("34. Stereo traversal refinements (slow pan cameraLike + brief occlusion co
   );
 });
 
+// ---------------------------------------------------------------------------
+// Test 35: Startup 2x catch-up guard + musical tablet bass under dialogue + lateral SFX separation
+// ---------------------------------------------------------------------------
+test("35. Startup 2x catch-up guard, continuous musical bass under dialogue, and lateral SFX articulation", () => {
+  const graphSrc = moduleSources[3];
+  const shieldSrc = moduleSources[4];
+
+  // A) Startup 2x catch-up prevention: defer createMediaElementSource until AudioContext is running & worklets ready
+  assert.ok(
+    shieldSrc.includes("var pendingAttach =") &&
+      shieldSrc.includes("waitWorkletsThenOpen") &&
+      shieldSrc.includes('ac.state === "running"'),
+    "Expected suspended-AudioContext attach deferral in 05-hud-and-shield.js"
+  );
+  assert.ok(
+    graphSrc.includes("normalOut.gain.setValueAtTime(0, tAttach)") &&
+      graphSrc.includes("normalOut.gain.linearRampToValueAtTime(1, tAttach + 0.018)"),
+    "Expected click-free 18 ms live-attach fade-in in 04-audio-graph.js"
+  );
+
+  // B) Continuous musical bass (82 Hz) stays warm & full behind active centered dialogue on Tab S8 Ultra speakers
+  const n = FS * 2;
+  const start = FS;
+  const bassOnlyL = new Float32Array(n);
+  const bassOnlyR = new Float32Array(n);
+  const bassDlgL = new Float32Array(n);
+  const bassDlgR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const bass82 = 0.24 * Math.sin(2 * Math.PI * 82 * t);
+    const syll = 0.30 + 0.70 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.3 * t)), 2);
+    const voice =
+      0.24 *
+      syll *
+      (0.48 * Math.sin(2 * Math.PI * 200 * t) +
+        0.42 * Math.sin(2 * Math.PI * 620 * t) +
+        0.34 * Math.sin(2 * Math.PI * 1480 * t) +
+        0.20 * Math.sin(2 * Math.PI * 2400 * t));
+    bassOnlyL[i] = bassOnlyR[i] = bass82;
+    bassDlgL[i] = bassDlgR[i] = bass82 + voice;
+  }
+  const resBassOnly = runWorklet({ inL: bassOnlyL, inR: bassOnlyR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, subBody: 0.36 });
+  const resBassDlg = runWorklet({ inL: bassDlgL, inR: bassDlgR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, subBody: 0.36 });
+
+  const midBinDb = (lArr, rArr, fHz) => {
+    let c = 0, s = 0;
+    for (let i = start; i < n; i++) {
+      const m = 0.5 * (lArr[i] + rArr[i]);
+      const a = (2 * Math.PI * fHz * i) / FS;
+      c += m * Math.cos(a);
+      s += m * Math.sin(a);
+    }
+    return 20 * Math.log10((2 * Math.hypot(c, s)) / (n - start) + 1e-12);
+  };
+  const dry82Db = midBinDb(bassOnlyL, bassOnlyR, 82);
+  const only82Db = midBinDb(resBassOnly.outL, resBassOnly.outR, 82);
+  const dlg82Db = midBinDb(resBassDlg.outL, resBassDlg.outR, 82);
+  assert.ok(
+    only82Db > dry82Db + 0.6 && dlg82Db > dry82Db + 0.2 && (only82Db - dlg82Db) < 2.2,
+    `Expected full musical 82 Hz tablet bass to remain solid under dialogue (dry=${dry82Db.toFixed(2)}, solo=${only82Db.toFixed(2)}, withDlg=${dlg82Db.toFixed(2)} dB)`
+  );
+
+  // C) Lateral percussive SFX (1.8 kHz panned plucks) stays articulated during active centered speech
+  const sfxDlgL = new Float32Array(n);
+  const sfxDlgR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const syll = 0.32 + 0.68 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.0 * t)), 2);
+    const voice =
+      0.24 *
+      syll *
+      (0.50 * Math.sin(2 * Math.PI * 210 * t) +
+        0.40 * Math.sin(2 * Math.PI * 640 * t) +
+        0.32 * Math.sin(2 * Math.PI * 1500 * t));
+    const phase = (i % Math.round(FS * 0.25)) / FS;
+    const pluckEnv = Math.exp(-phase / 0.012);
+    const pluck = 0.14 * pluckEnv * Math.sin(2 * Math.PI * 1850 * t);
+    sfxDlgL[i] = voice + pluck;
+    sfxDlgR[i] = voice - pluck;
+  }
+  const resSfxDlg = runWorklet({ inL: sfxDlgL, inR: sfxDlgR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true });
+  let drySideRms = 0, wetSideRms = 0;
+  for (let i = start; i < n; i++) {
+    const ds = 0.5 * (sfxDlgL[i] - sfxDlgR[i]);
+    const ws = 0.5 * (resSfxDlg.outL[i] - resSfxDlg.outR[i]);
+    drySideRms += ds * ds;
+    wetSideRms += ws * ws;
+  }
+  const sideRatioDb = 10 * Math.log10((wetSideRms + 1e-12) / (drySideRms + 1e-12));
+  assert.ok(
+    sideRatioDb > -2.5 && isFinite(sideRatioDb),
+    `Expected lateral percussive SFX to stay articulated during active dialogue (sideRatio=${sideRatioDb.toFixed(2)} dB)`
+  );
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

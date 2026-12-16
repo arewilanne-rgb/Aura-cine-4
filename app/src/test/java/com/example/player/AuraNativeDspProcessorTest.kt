@@ -2856,6 +2856,100 @@ class AuraNativeDspProcessorTest {
             maxSample <= 0.91f && proc.lastTruePeakDb <= -0.90f,
         )
     }
+
+    @Test
+    fun musicalBassAndLateralSfxRemainFullAndSeparatedDuringDialogue() {
+        val sampleRate = 48_000
+        val frames = sampleRate * 2
+        val start = sampleRate
+
+        val bassSolo = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val b = (0.24 * sin(2.0 * PI * 82.0 * t)).toFloat()
+                this[i * 2] = b; this[i * 2 + 1] = b
+            }
+        }
+        val bassWithDlg = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val b = 0.24 * sin(2.0 * PI * 82.0 * t)
+                val sBase = 0.5 * (1.0 + sin(2.0 * PI * 4.3 * t))
+                val syll = 0.30 + 0.70 * sBase * sBase
+                val v = 0.24 * syll * (
+                    0.48 * sin(2.0 * PI * 200.0 * t) +
+                        0.42 * sin(2.0 * PI * 620.0 * t) +
+                        0.34 * sin(2.0 * PI * 1480.0 * t) +
+                        0.20 * sin(2.0 * PI * 2400.0 * t)
+                    )
+                val mix = (b + v).toFloat()
+                this[i * 2] = mix; this[i * 2 + 1] = mix
+            }
+        }
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.75f,
+            voice = 0.55f,
+            bass = 0.55f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = true,
+            isExternalOutput = false,
+        )
+        val outSolo = runProcessorFloat(cfg, bassSolo)
+        val outDlg = runProcessorFloat(cfg, bassWithDlg)
+
+        fun midDftDb(buf: FloatArray, freqHz: Double): Double {
+            var c = 0.0; var s = 0.0
+            for (i in start until frames) {
+                val m = 0.5 * (buf[i * 2] + buf[i * 2 + 1])
+                val a = 2.0 * PI * freqHz * i / sampleRate
+                c += m * cos(a); s += m * sin(a)
+            }
+            return 20.0 * log10(2.0 * sqrt(c * c + s * s) / (frames - start) + 1e-12)
+        }
+        val dry82 = midDftDb(bassSolo, 82.0)
+        val solo82 = midDftDb(outSolo, 82.0)
+        val dlg82 = midDftDb(outDlg, 82.0)
+        assertTrue(
+            "Musical 82 Hz bass on Tab S8 Ultra speakers must stay reinforced even under dialogue (dry=$dry82, solo=$solo82, withDlg=$dlg82 dB)",
+            solo82 > dry82 + 0.5 && dlg82 > dry82 + 0.1 && (solo82 - dlg82) < 2.2,
+        )
+
+        // Lateral >340 Hz percussive SFX bursts remain articulated & well-separated during active centered dialogue
+        val sfxWithDlg = FloatArray(frames * 2).apply {
+            val period = (sampleRate * 0.25).toInt()
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val sBase = 0.5 * (1.0 + sin(2.0 * PI * 4.0 * t))
+                val syll = 0.32 + 0.68 * sBase * sBase
+                val v = 0.24 * syll * (
+                    0.50 * sin(2.0 * PI * 210.0 * t) +
+                        0.40 * sin(2.0 * PI * 640.0 * t) +
+                        0.32 * sin(2.0 * PI * 1500.0 * t)
+                    )
+                val phase = (i % period).toDouble() / sampleRate
+                val pluck = 0.14 * kotlin.math.exp(-phase / 0.012) * sin(2.0 * PI * 1850.0 * t)
+                this[i * 2] = (v + pluck).toFloat()
+                this[i * 2 + 1] = (v - pluck).toFloat()
+            }
+        }
+        val outSfx = runProcessorFloat(cfg, sfxWithDlg)
+        var drySideE = 0.0
+        var wetSideE = 0.0
+        var maxPeak = 0f
+        for (i in start until frames) {
+            val ds = 0.5 * (sfxWithDlg[i * 2] - sfxWithDlg[i * 2 + 1])
+            val ws = 0.5 * (outSfx[i * 2] - outSfx[i * 2 + 1])
+            drySideE += ds * ds
+            wetSideE += ws * ws
+            maxPeak = maxOf(maxPeak, abs(outSfx[i * 2]), abs(outSfx[i * 2 + 1]))
+        }
+        val sideDb = 10.0 * log10((wetSideE + 1e-12) / (drySideE + 1e-12))
+        assertTrue(
+            "Lateral percussive SFX must stay articulated during dialogue without clipping (sideDb=$sideDb, maxPeak=$maxPeak)",
+            sideDb > -2.5 && maxPeak <= 0.91f,
+        )
+    }
 }
 
 

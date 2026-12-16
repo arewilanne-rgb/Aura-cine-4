@@ -2779,6 +2779,11 @@ pico.instantiate_detection_memory = function(size)
     var envelopeControl = el.tagName === "VIDEO" ? gain(ac, 1) : null, motionBus = el.tagName === "VIDEO" ? gain(ac, 1) : null, aheadFrames = el.tagName === "VIDEO" ? Math.min(4096, Math.round(.006 * ac.sampleRate)) : 0, aheadLat = aheadFrames / ac.sampleRate; if (motionBus) { motionBus.channelCount = 6; motionBus.channelCountMode = "explicit"; motionBus.channelInterpretation = "discrete"; }
     var solo = false, normalConnected = true, soloRamp = null;
     var envelopeUnavailable = false;
+    if (ac.state === "running" && !el.paused && el.currentTime > 0.05) {
+      var tAttach = ac.currentTime;
+      normalOut.gain.setValueAtTime(0, tAttach);
+      normalOut.gain.linearRampToValueAtTime(1, tAttach + 0.018);
+    }
     normalOut.connect(ac.destination);
     if (el.tagName === "VIDEO") {
       chainDiagnostics.set(el, {

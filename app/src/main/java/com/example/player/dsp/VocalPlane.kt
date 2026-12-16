@@ -124,9 +124,9 @@ class VocalPlane : DspStage {
         val voiceChestSpanDb = chestSpanDb(voiceNorm, isV66)
         val baseChestGainDb = ((if (isNextOrCustom) 0.35 else 1.0) * voiceChestSpanDb + look.chestExtraDb)
             .coerceIn(-2.0, 6.4)
-        val tgtV66ClarityDb = if (isNextOrCustom) (1.35 + 1.45 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.2) else 0.0
-        val tgtPresenceDb = ((1.8 + 3.4 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + look.presExtraDb)
-            .coerceIn(-2.0, 8.2)
+        val tgtV66ClarityDb = if (isNextOrCustom) (1.45 + 1.50 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.0) else 0.0
+        val tgtPresenceDb = ((1.8 + 3.2 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + look.presExtraDb)
+            .coerceIn(-2.0, 7.8)
         val tgtBreathDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + look.breathExtraDb)
             .coerceIn(-2.5, 6.4)
         val tgtHarshCutDb = look.harshCutDb

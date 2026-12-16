@@ -30,6 +30,14 @@ class SidePlane : DspStage {
     private var silkPeakAtk = 0.0012
     private var silkPeakRel = 0.0001
     private var sidePeakEnv = 0.0
+    // Dialogue-safe lateral micro-transient articulation (>340 Hz Side details: guitar plucks, footsteps, water pouring)
+    private var sideTrFastAtk = 0.032
+    private var sideTrFastRel = 0.0016
+    private var sideTrSlowA = 0.00046
+    private var sideTrDec = 0.9991
+    private var sideTrFast = 0.0
+    private var sideTrSlow = 0.0
+    private var sideTrAtt = 0.0
     private var configuredProfile: DeviceProfileSpec? = null
     var curSideClarityDb = Double.NaN
         private set
@@ -42,6 +50,10 @@ class SidePlane : DspStage {
         this.sampleRateHz = sampleRateHz
         silkPeakAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
         silkPeakRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
+        sideTrFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0006))
+        sideTrFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.013))
+        sideTrSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.045))
+        sideTrDec = exp(-1.0 / (sampleRateHz * 0.024))
         sideSubHp.setHighPass(sampleRateHz, 195.0, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, 280.0, 0.75)
         sideMudBand.setBandPass(sampleRateHz, 225.0, 0.90)
@@ -68,6 +80,9 @@ class SidePlane : DspStage {
         sideLowMidCleanBand.resetState()
         sideSilkAirShelf.resetState()
         sidePeakEnv = 0.0
+        sideTrFast = 0.0
+        sideTrSlow = 0.0
+        sideTrAtt = 0.0
         curSideClarityDb = Double.NaN
         curDomeAirDb = Double.NaN
         hasPendingSlew = false
@@ -163,14 +178,27 @@ class SidePlane : DspStage {
         }
 
         // Surgical band-selective Dialogue Priority: duck ONLY 340 Hz–3.2 kHz vocal masking core on Side
-        // (guided by 8-band Bark STFT), freeing <340 Hz orchestral warmth & >3.2 kHz spatial air behind speech.
+        // (guided by 8-band Bark STFT), freeing <340 Hz orchestral warmth & >3.2 kHz spatial air behind speech,
+        // plus dialogue-safe lateral micro-transient definition so SFX & instruments pop cleanly around voices.
         if (isNextOrCustom) {
             val sideAbove340 = sideVoiceBandHp.process(sideOut)
             val sideWarmLow = sideOut - sideAbove340
             val sideVocBand = sideVoiceBandLp.process(sideAbove340)
             val sideAirHigh = sideAbove340 - sideVocBand
+            val aSideHi = abs(sideAbove340)
+            sideTrFast += (if (aSideHi > sideTrFast) sideTrFastAtk else sideTrFastRel) * (aSideHi - sideTrFast)
+            sideTrSlow += sideTrSlowA * (aSideHi - sideTrSlow)
+            val trRatio = ((sideTrFast / (sideTrSlow + 0.004) - 1.50) / 1.65).coerceIn(0.0, 1.0)
+            val trFloor = ((sideTrFast - 0.006) / 0.016).coerceIn(0.0, 1.0)
+            val trInst = trRatio * trFloor * frame.riserVeto * (1.0 - 0.20 * vocGate)
+            sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
+            val sideMicroLift = 1.0 + 0.22 * sideTrAtt * (1.0 / (1.0 + 1.2 * sideTrFast))
             val midBandDuck = 1.0 - (0.16 * vocGate * (0.55 + 0.45 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.22)
-            sideOut = sideWarmLow + sideVocBand * midBandDuck + sideAirHigh
+            sideOut = sideWarmLow + (sideVocBand * midBandDuck + sideAirHigh) * sideMicroLift
+        } else {
+            sideTrFast *= 0.98
+            sideTrSlow *= 0.98
+            sideTrAtt *= 0.98
         }
 
         frame.sideSpatial = sideSpatial

@@ -232,12 +232,30 @@ fun AuraNativeOfflinePlayerScreen(
                     .setAudioProcessors(arrayOf(dspProcessor))
                     .build()
                 return object : ForwardingAudioSink(baseSink) {
+                    private var maxReportedPosUs: Long = 0L
+
+                    override fun flush() {
+                        maxReportedPosUs = 0L
+                        super.flush()
+                    }
+
+                    override fun reset() {
+                        maxReportedPosUs = 0L
+                        super.reset()
+                    }
+
                     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
                         val rawPosUs = super.getCurrentPositionUs(sourceEnded)
                         if (rawPosUs == AudioSink.CURRENT_POSITION_NOT_SET || rawPosUs <= 0L) {
                             return rawPosUs
                         }
-                        return (rawPosUs - dspProcessor.activeLatencyUs).coerceAtLeast(0L)
+                        val latUs = dspProcessor.activeLatencyUs
+                        val ramp = (rawPosUs.toDouble() / 250_000.0).coerceIn(0.0, 1.0)
+                        val compUs = (rawPosUs - (latUs * ramp).toLong()).coerceAtLeast(0L)
+                        if (compUs > maxReportedPosUs) {
+                            maxReportedPosUs = compUs
+                        }
+                        return maxReportedPosUs
                     }
                 }
             }

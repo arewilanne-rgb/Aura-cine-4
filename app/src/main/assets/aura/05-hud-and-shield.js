@@ -983,13 +983,55 @@
       });
   }
 
+  var pendingAttach = typeof WeakSet === "function" ? new WeakSet() : null;
   function attach(el) {
     var ac;
     try { ac = context(); } catch (e) { fault("contexte audio", e); }
     if (!ac) { report("noaudio"); return; }
-    if (ac.state === "suspended") ac.resume().catch(function () {});
     if (settings.blocked || (el.isConnected === false && el.paused)) { seen.delete(el); return; }
-    try { openGraph(el); } catch (e) { fault("source audio", e); report("error"); }
+    if (pendingAttach && pendingAttach.has(el)) {
+      if (ac.state === "suspended") ac.resume().catch(function () {});
+      return;
+    }
+    var runOpen = function () {
+      if (pendingAttach) pendingAttach.delete(el);
+      if (settings.blocked || (el.isConnected === false && el.paused)) { seen.delete(el); return; }
+      try { openGraph(el); } catch (e) { fault("source audio", e); report("error"); }
+    };
+    var waitWorkletsThenOpen = function () {
+      if (workletsLoaded || !workletReady) {
+        runOpen();
+        return;
+      }
+      var settled = false;
+      var finish = function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(wt);
+        runOpen();
+      };
+      var wt = setTimeout(finish, 350);
+      Promise.resolve(workletReady).then(finish, finish);
+    };
+    // Évite le rattrapage ×2 WebView : ne jamais capturer createMediaElementSource tant que l'AudioContext est suspendu.
+    if (ac.state === "running") {
+      waitWorkletsThenOpen();
+      return;
+    }
+    if (pendingAttach) pendingAttach.add(el);
+    var resumed = false;
+    var onRunning = function () {
+      if (resumed) return;
+      if (ac.state !== "running") return;
+      resumed = true;
+      try { ac.removeEventListener("statechange", onRunning); } catch (e) {}
+      waitWorkletsThenOpen();
+    };
+    try { ac.addEventListener("statechange", onRunning); } catch (e) {}
+    ac.resume().then(onRunning, function () {
+      // Si l'autoplay empêche resume() avant un geste, on laisse la vidéo jouer librement sans tampon bloqué
+      // et on raccrochera automatiquement au premier geste via statechange -> running.
+    });
   }
 
   function sourceKind(el) {

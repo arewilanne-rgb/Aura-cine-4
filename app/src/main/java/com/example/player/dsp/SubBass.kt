@@ -270,13 +270,13 @@ class SubBass : DspStage {
         } else {
             0.0
         }
-        // Automatic harmonic self-reduction when natural 90–170 Hz bass is already rich
+        // Automatic harmonic self-reduction (gentler on tablet speakers so continuous musical bass retains warm fullness)
         val naturalRichness = if (isNextOrCustom) {
             smoothStep(0.36, 1.05, midBassEnv / (subFundEnv + 0.004)) * smoothStep(0.014, 0.062, midBassEnv)
         } else {
             0.0
         }
-        val harmSelfBackoff = 1.0 - 0.62 * naturalRichness
+        val harmSelfBackoff = 1.0 - 0.40 * naturalRichness
         lastHarmBackoff = harmSelfBackoff
 
         val lk = frame.look
@@ -285,7 +285,7 @@ class SubBass : DspStage {
             subArticSlow += subSlowA * (absSubM - subArticSlow)
             val subSurge = ((subArticFast / (subArticSlow + 0.0025) - 1.08) / 0.44).coerceIn(0.0, 1.0) *
                 ((subArticFast - 0.004) / 0.012).coerceIn(0.0, 1.0) *
-                riserVeto * (1.0 - 0.86 * vocGate)
+                riserVeto * (1.0 - 0.30 * vocGate)
             subArticEnv = if (subSurge > subArticEnv) subSurge else subArticEnv * subArticDec
 
             // Broadband 32–105 Hz Hilbert analytic signal -> flat, pitch-faithful 2*f0 across every bass note
@@ -310,26 +310,27 @@ class SubBass : DspStage {
             val h3 = gtn * tx * (tx * tx - 3.0 * ty * ty) / (rtSq + 1e-12)
 
             // Double bass favors pure pitch-locked 2nd harmonic; rumble/explosion retain subtle 3rd weight
-            val h2W = 0.76 + 0.14 * doubleBassW + 0.10 * explosionW
+            val h2W = 0.80 + 0.14 * doubleBassW + 0.10 * explosionW
             val h3W = 0.34 * (1.0 - 0.55 * doubleBassW)
             // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 158 Hz keeps vocal body 100% pure
-            val phaseLock = 0.14 * gn * hx
+            val phaseLock = 0.16 * gn * hx
             val bandHarm = quadHarmBp.process(h2W * h2 + h3W * h3 + phaseLock)
             val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
-            val subScale = (frame.subBoostSm / 0.24).coerceIn(0.28, lk.quadCap)
+            val subScale = (frame.subBoostSm / 0.24).coerceIn(0.32, lk.quadCap)
             val devScale = if (!frame.isExternalEffective) lk.quadDevSpk else lk.quadDevHp
-            val subDyn = (0.56 + 0.74 * subArticEnv + 0.42 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.20 * explosionW)
-                .coerceIn(0.45, 1.68)
-            rawHarm * subScale * devScale * harmSelfBackoff * riserVeto * (1.0 - 0.88 * vocGate) * subDyn
+            val subDyn = (0.74 + 0.60 * subArticEnv + 0.36 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.18 * explosionW)
+                .coerceIn(0.60, 1.65)
+            rawHarm * subScale * devScale * harmSelfBackoff * riserVeto * (1.0 - 0.22 * vocGate) * subDyn
         } else {
             0.0
         }
 
-        val subSustDuck = if (isNextOrCustom) (1.0 - 0.46 * vocGate * (1.0 - 0.60 * subArticEnv)) else 1.0
-        // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving explosion body
-        val spkSubTrim = if (spkNext) ((0.72 + 0.42 * subArticEnv) * (1.0 - 0.22 * rumbleW)) else 1.0
+        // Preserve <150 Hz musical bass foundation behind dialogues (never hollows out ballads/soundtracks under speech)
+        val subSustDuck = if (isNextOrCustom) (1.0 - 0.16 * vocGate * (1.0 - 0.65 * subArticEnv)) else 1.0
+        // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving full musical body & transient crest
+        val spkSubTrim = if (spkNext) ((0.88 + 0.24 * subArticEnv) * (1.0 - 0.28 * rumbleW)) else 1.0
         val impactTransientExtra = if (isNextOrCustom) {
-            (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.82 * vocGate)
+            (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.76 * vocGate)
         } else {
             0.0
         }
