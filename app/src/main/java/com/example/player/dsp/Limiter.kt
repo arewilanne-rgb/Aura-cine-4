@@ -188,7 +188,7 @@ class Limiter : DspStage {
         fatigueFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         fatigueSlowAtk = 1.0 - exp(-1.0 / (sampleRateHz * 1.600))
         fatigueSlowRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.800))
-        excLpA = 1.0 - exp(-2.0 * PI * 60.0 / sampleRateHz)
+        excLpA = 1.0 - exp(-2.0 * PI * 44.0 / sampleRateHz)
         excAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
         excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
 

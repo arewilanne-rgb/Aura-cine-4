@@ -93,8 +93,8 @@ class SubBass : DspStage {
         quadHarmLpf2.setLowPass(sampleRateHz, 158.0, 0.7071)
         // > 2 kHz spectral rise verifier confirming wide-band impact front (rejects low-only swells)
         impactHfHpf.setHighPass(sampleRateHz, 2000.0, 0.7071)
-        // < 55 Hz infrasonic excursion monitor for small tablet speakers
-        subInfraLp.setLowPass(sampleRateHz, 55.0, 0.7071)
+        // < 48 Hz infrasonic excursion monitor for small tablet speakers
+        subInfraLp.setLowPass(sampleRateHz, 48.0, 0.7071)
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -261,7 +261,7 @@ class SubBass : DspStage {
         }
         val infraRatio = excursionEnv / (subFundEnv + 0.003)
         val rumbleW = if (isNextOrCustom) {
-            smoothStep(0.54, 0.86, infraRatio) * (1.0 - 0.85 * explosionW) * (1.0 - 0.75 * subArticEnv)
+            smoothStep(0.62, 0.92, infraRatio) * (1.0 - 0.85 * explosionW) * (1.0 - 0.75 * subArticEnv)
         } else {
             0.0
         }
