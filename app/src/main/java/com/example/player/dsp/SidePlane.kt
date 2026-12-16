@@ -61,7 +61,7 @@ class SidePlane : DspStage {
         sideVoiceBandHp.setHighPass(sampleRateHz, 340.0, 0.7071)
         sideVoiceBandLp.setLowPass(sampleRateHz, 3200.0, 0.7071)
         sideLowMidCleanBand.setBandPass(sampleRateHz, 285.0, 1.00)
-        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 1.4)
+        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 1.05)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -108,7 +108,7 @@ class SidePlane : DspStage {
         val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
         val tgtClarityDb = ((0.5 + 1.6 * immersion) * effAmb + look.sideClarityExtraDb).coerceIn(-3.0, 4.8)
         val tgtDomeAirDb = if (heightSound && space != AuraSpaceMode.STEREO) {
-            ((1.0 + 1.6 * immersion) * (if (isNextOrCustom) 1.12 else 0.75) + look.domeAirExtraDb).coerceIn(-2.5, 5.4)
+            ((1.0 + 1.6 * immersion) * (if (isNextOrCustom) 1.12 else 0.75) + look.domeAirExtraDb).coerceIn(-2.5, 4.2)
         } else {
             0.0
         }
@@ -171,7 +171,7 @@ class SidePlane : DspStage {
             sidePeakEnv += (if (absS > sidePeakEnv) silkPeakAtk else silkPeakRel) * (absS - sidePeakEnv)
             val silkAirShaped = sideSilkAirShelf.process(sideOut)
             val peakEase = smoothStep(0.16, 0.45, sidePeakEnv)
-            val silkMix = 0.85 * (1.0 - 0.82 * peakEase)
+            val silkMix = 0.72 * (1.0 - 0.82 * peakEase)
             sideOut += silkMix * (silkAirShaped - sideOut)
         } else {
             sidePeakEnv *= 0.98

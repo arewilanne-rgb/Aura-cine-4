@@ -113,13 +113,21 @@ class AuraScene extends AudioWorkletProcessor {
   }
   prepareEarTable() {
     if (auraEarTable) { this.tab = auraEarTable; return; }
-    // table : angles de -90° à +90° par degré -> gains complexes [oreille gauche re, im, droite re, im]
+    // table : angles de -90° à +90° par degré (calcul symétrique 0..90° pour division par 2 du temps d'init audio thread)
     var K = this.N / 2 + 1, table = new Float32Array(181 * K * 4), o = [0, 0, 0, 0];
-    for (var d = 0; d < 181; d++) for (var k = 0; k < K; k++) {
-      this.ear((d - 90) * Math.PI / 180, k, o);
-      var t = (d * K + k) * 4;
-      table[t] = o[0] * Math.cos(o[2]); table[t + 1] = o[0] * Math.sin(o[2]);
-      table[t + 2] = o[1] * Math.cos(o[3]); table[t + 3] = o[1] * Math.sin(o[3]);
+    for (var d = 90; d < 181; d++) {
+      var dMir = 180 - d;
+      for (var k = 0; k < K; k++) {
+        this.ear((d - 90) * Math.PI / 180, k, o);
+        var lRe = o[0] * Math.cos(o[2]), lIm = o[0] * Math.sin(o[2]);
+        var rRe = o[1] * Math.cos(o[3]), rIm = o[1] * Math.sin(o[3]);
+        var t = (d * K + k) * 4;
+        table[t] = lRe; table[t + 1] = lIm; table[t + 2] = rRe; table[t + 3] = rIm;
+        if (dMir !== d) {
+          var tm = (dMir * K + k) * 4;
+          table[tm] = rRe; table[tm + 1] = rIm; table[tm + 2] = lRe; table[tm + 3] = lIm;
+        }
+      }
     }
     this.tab = auraEarTable = table;
   }

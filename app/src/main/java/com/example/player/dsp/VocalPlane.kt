@@ -23,6 +23,7 @@ class VocalPlane : DspStage {
     private val midEmoHarshGuard = MonoBiquad()
     private val midSpeechBand = MonoBiquad()
     private val midVocalRefHp = MonoBiquad()
+    private val sideVocalRefHp = MonoBiquad()
     // Aura Next speakers-only realistic voice texture: level-invariant even-order grain (0 dB compression),
     // surgical 6.7 kHz de-esser, and 9.2 kHz intimate breath air
     private val midGrainBp = MonoBiquad()
@@ -71,6 +72,7 @@ class VocalPlane : DspStage {
         sibRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.040))
         midSpeechBand.setBandPass(sampleRateHz, 780.0, 0.90)
         midVocalRefHp.setHighPass(sampleRateHz, 220.0, 0.7071)
+        sideVocalRefHp.setHighPass(sampleRateHz, 220.0, 0.7071)
         midGrainBp.setBandPass(sampleRateHz, 280.0, 0.70)
         midGrainDcHp.setHighPass(sampleRateHz, 120.0, 0.7071)
         midSibBand.setBandPass(sampleRateHz, 6700.0, 2.10)
@@ -88,6 +90,7 @@ class VocalPlane : DspStage {
         midEmoHarshGuard.resetState()
         midSpeechBand.resetState()
         midVocalRefHp.resetState()
+        sideVocalRefHp.resetState()
         midGrainBp.resetState()
         midGrainDcHp.resetState()
         midSibBand.resetState()
@@ -127,8 +130,8 @@ class VocalPlane : DspStage {
         val tgtV66ClarityDb = if (isNextOrCustom) (1.45 + 1.50 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.0) else 0.0
         val tgtPresenceDb = ((1.8 + 3.2 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + look.presExtraDb)
             .coerceIn(-2.0, 7.8)
-        val tgtBreathDb = ((0.8 + 1.8 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + look.breathExtraDb)
-            .coerceIn(-2.5, 6.4)
+        val tgtBreathDb = ((0.5 + 1.2 * voiceNorm) * effSigh * (if (isV66) 0.70 else 1.0) + look.breathExtraDb)
+            .coerceIn(-2.5, 4.4)
         val tgtHarshCutDb = look.harshCutDb
 
         val v66ClarityDb = if (curV66ClarityDb.isNaN()) tgtV66ClarityDb else curV66ClarityDb + (tgtV66ClarityDb - curV66ClarityDb).coerceIn(-0.5, 0.5)
@@ -173,9 +176,9 @@ class VocalPlane : DspStage {
 
     override fun process(frame: DspFrame) {
         val mid = frame.mid
-        val absSide = abs(frame.side)
+        val absSide = abs(sideVocalRefHp.process(frame.side))
 
-        // Sub-immune vocal detection: compare 780 Hz speech band against >220 Hz Mid (never sub-bass!)
+        // Sub-immune vocal detection: compare >220 Hz Mid vs >220 Hz Side (never sub-bass!)
         val midVocalBand = midVocalRefHp.process(mid)
         val absMidVoc = abs(midVocalBand)
         val instCenterPurity = if (absMidVoc + absSide > 1e-5) {
@@ -191,8 +194,8 @@ class VocalPlane : DspStage {
         speechEnv += envAlpha * (abs(speechSig) - speechEnv)
 
         val speechProb = (((speechEnv / (midEnvSlow + 1e-4)) - 0.16) * 2.5).coerceIn(0.0, 1.0)
-        val speechFloor = ((speechEnv - 0.002) / 0.008).coerceIn(0.0, 1.0)
-        val centerGate = ((centerPurityEnv - 0.42) / 0.38).coerceIn(0.0, 1.0)
+        val speechFloor = ((speechEnv - 0.0011) / 0.0045).coerceIn(0.0, 1.0)
+        val centerGate = ((centerPurityEnv - 0.28) / 0.42).coerceIn(0.0, 1.0)
         val rawTimeVocGate = (speechProb * centerGate * speechFloor).coerceIn(0.0, 1.0)
 
         // In Next/Custom, validate voice against STFT harmonicity & inter-channel coherence
@@ -201,7 +204,7 @@ class VocalPlane : DspStage {
             val harmWeight = 0.25 + 0.75 * smoothStep(0.14, 0.42, frame.stftHarmonicity)
             val cohWeight = 0.30 + 0.70 * smoothStep(0.32, 0.68, frame.stftCoherence)
             val validatedTimeGate = rawTimeVocGate * harmWeight * cohWeight
-            max(validatedTimeGate, 0.80 * frame.stftVocGate * centerGate).coerceIn(0.0, 1.0)
+            max(validatedTimeGate, 0.85 * frame.stftVocGate * max(0.35, centerGate)).coerceIn(0.0, 1.0)
         } else {
             rawTimeVocGate
         }
@@ -250,7 +253,7 @@ class VocalPlane : DspStage {
             sibDuckSm += (if (sibTgt > sibDuckSm) sibAtk else sibRel) * (sibTgt - sibDuckSm)
 
             val breathSig = midIntimateBreathBand.process(midOut)
-            val intimateBreath = 0.18 * vocGate * (1.0 - 0.75 * sibGate) * breathSig
+            val intimateBreath = 0.11 * vocGate * (1.0 - 0.75 * sibGate) * breathSig
 
             midOut = midOut + (0.036 * vocGate * grainFloor * evenGrain) - (sibDuckSm * sibSig) + intimateBreath
         } else {

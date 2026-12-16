@@ -276,7 +276,7 @@ class SubBass : DspStage {
         } else {
             0.0
         }
-        val harmSelfBackoff = 1.0 - 0.40 * naturalRichness
+        val harmSelfBackoff = 1.0 - 0.35 * naturalRichness
         lastHarmBackoff = harmSelfBackoff
 
         val lk = frame.look
@@ -318,7 +318,7 @@ class SubBass : DspStage {
             val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
             val subScale = (frame.subBoostSm / 0.24).coerceIn(0.32, lk.quadCap)
             val devScale = if (!frame.isExternalEffective) lk.quadDevSpk else lk.quadDevHp
-            val subDyn = (0.74 + 0.60 * subArticEnv + 0.36 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.18 * explosionW)
+            val subDyn = (0.72 + 0.64 * subArticEnv + 0.38 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.18 * explosionW)
                 .coerceIn(0.60, 1.65)
             rawHarm * subScale * devScale * harmSelfBackoff * riserVeto * (1.0 - 0.22 * vocGate) * subDyn
         } else {
@@ -328,7 +328,7 @@ class SubBass : DspStage {
         // Preserve <150 Hz musical bass foundation behind dialogues (never hollows out ballads/soundtracks under speech)
         val subSustDuck = if (isNextOrCustom) (1.0 - 0.16 * vocGate * (1.0 - 0.65 * subArticEnv)) else 1.0
         // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving full musical body & transient crest
-        val spkSubTrim = if (spkNext) ((0.88 + 0.24 * subArticEnv) * (1.0 - 0.28 * rumbleW)) else 1.0
+        val spkSubTrim = if (spkNext) ((0.89 + 0.25 * subArticEnv) * (1.0 - 0.25 * rumbleW)) else 1.0
         val impactTransientExtra = if (isNextOrCustom) {
             (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.76 * vocGate)
         } else {

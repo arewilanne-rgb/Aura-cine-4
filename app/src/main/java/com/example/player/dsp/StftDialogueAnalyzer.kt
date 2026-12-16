@@ -514,7 +514,7 @@ class StftDialogueAnalyzer {
 
             // Combine salience, inter-channel coherence, harmonicity, sub-dominance guard & syllabic modulation
             val snrVoc = 4.342944819 * ln(eVoc / (eVocFl + 1e-20))
-            val mPurityRaw = min(1.0, eMidU / (eMidU + 0.55 * eDiffU + 1e-18))
+            val mPurityRaw = min(1.0, eMidU / (eMidU + 0.42 * eDiffU + 1e-18))
             stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
             val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
             val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
@@ -524,8 +524,8 @@ class StftDialogueAnalyzer {
                 smoothStep(0.012, 0.028, rmsVoc),
             )
             val effSnrGate = smoothStep(2.0 - 0.75 * stftSyllabicMod, 9.0 - 2.0 * stftSyllabicMod, snrVoc)
-            val vocTgt = (smoothStep(0.0025, 0.0090, rmsVoc) *
-                smoothStep(0.35, 0.68, stftCenterPurity) *
+            val vocTgt = (smoothStep(0.0010, 0.0052, rmsVoc) *
+                smoothStep(0.26, 0.58, stftCenterPurity) *
                 effSnrGate *
                 coherenceGuard *
                 effHarmGuard *

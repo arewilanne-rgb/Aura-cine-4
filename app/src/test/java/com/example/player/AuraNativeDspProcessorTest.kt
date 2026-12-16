@@ -2950,6 +2950,191 @@ class AuraNativeDspProcessorTest {
             sideDb > -2.5 && maxPeak <= 0.91f,
         )
     }
+
+    @Test
+    fun softDialogueInWideSubBedStaysForwardWithoutFalseTriggeringMusic() {
+        val frames = sampleRate * 2
+        val start = sampleRate
+
+        val softMix = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val sBase = 0.5 * (1.0 + sin(2.0 * PI * 3.8 * t))
+                val syll = 0.25 + 0.75 * sBase * sBase
+                val voc = 0.042 * syll * (
+                    0.45 * sin(2.0 * PI * 210.0 * t) +
+                        0.65 * sin(2.0 * PI * 520.0 * t) +
+                        0.55 * sin(2.0 * PI * 1450.0 * t) +
+                        0.35 * sin(2.0 * PI * 2650.0 * t)
+                    )
+                val side = 0.16 * sin(2.0 * PI * 360.0 * t) +
+                    0.12 * sin(2.0 * PI * 1100.0 * t) +
+                    0.09 * sin(2.0 * PI * 2200.0 * t)
+                val sub = 0.28 * sin(2.0 * PI * 72.0 * t)
+                this[i * 2] = (voc + sub + side).toFloat()
+                this[i * 2 + 1] = (voc + sub - side).toFloat()
+            }
+        }
+        val antiPhaseMusic = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val s = 0.26 * sin(2.0 * PI * 240.0 * t) + 0.18 * sin(2.0 * PI * 880.0 * t)
+                this[i * 2] = s.toFloat()
+                this[i * 2 + 1] = (-s).toFloat()
+            }
+        }
+
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            look = com.example.data.AuraSoundLook.EMOTION,
+            immersion = 0.75f,
+            voice = 0.60f,
+            bass = 0.55f,
+            tabS8UltraCalEnabled = true,
+            isExternalOutput = false,
+        )
+
+        val procDlg = AuraNativeDspProcessor().apply {
+            setSimulatedCpuLoadRatioForTest(0.0)
+            updateConfig(cfg)
+            configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            flush()
+        }
+        val outSoft = FloatArray(softMix.size)
+        var pos = 0
+        var outIdx = 0
+        while (pos < softMix.size) {
+            val cnt = minOf(1024, softMix.size - pos)
+            val ib = ByteBuffer.allocate(cnt * 4).order(ByteOrder.nativeOrder())
+            for (k in 0 until cnt) ib.putFloat(softMix[pos + k])
+            ib.flip()
+            procDlg.queueInput(ib)
+            val ob = procDlg.output
+            while (ob.remaining() >= 4 && outIdx < outSoft.size) outSoft[outIdx++] = ob.float
+            pos += cnt
+        }
+
+        fun midRms(buf: FloatArray): Double {
+            var e = 0.0
+            for (i in start until frames) {
+                val m = 0.5 * (buf[i * 2] + buf[i * 2 + 1])
+                // Simple >400 Hz diff approx via sample-to-sample focus isn't needed; subtract sub via DFT
+                e += m * m
+            }
+            return e
+        }
+        fun midDftAmp(buf: FloatArray, freqHz: Double): Double {
+            var c = 0.0; var s = 0.0
+            for (i in start until frames) {
+                val m = 0.5 * (buf[i * 2] + buf[i * 2 + 1])
+                val a = 2.0 * PI * freqHz * i / sampleRate
+                c += m * cos(a); s += m * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (frames - start)
+        }
+        val vocGainDb = 20.0 * log10(
+            (midDftAmp(outSoft, 1450.0) + midDftAmp(outSoft, 2650.0) + 1e-12) /
+                (midDftAmp(softMix, 1450.0) + midDftAmp(softMix, 2650.0) + 1e-12),
+        )
+        assertTrue(
+            "Soft speech in wide+sub bed must remain detected & projected forward (lastVocGate=${procDlg.lastVocGate}, vocGainDb=$vocGainDb)",
+            procDlg.lastVocGate > 0.25 && vocGainDb > -0.5,
+        )
+
+        val procWide = AuraNativeDspProcessor().apply {
+            setSimulatedCpuLoadRatioForTest(0.0)
+            updateConfig(cfg)
+            configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            flush()
+        }
+        pos = 0
+        while (pos < antiPhaseMusic.size) {
+            val cnt = minOf(1024, antiPhaseMusic.size - pos)
+            val ib = ByteBuffer.allocate(cnt * 4).order(ByteOrder.nativeOrder())
+            for (k in 0 until cnt) ib.putFloat(antiPhaseMusic[pos + k])
+            ib.flip()
+            procWide.queueInput(ib)
+            val ob = procWide.output
+            while (ob.remaining() >= 4) ob.float
+            pos += cnt
+        }
+        assertTrue(
+            "Pure anti-phase wide stereo music must NOT trigger vocal gating (lastVocGate=${procWide.lastVocGate})",
+            procWide.lastVocGate < 0.05 && midRms(antiPhaseMusic) < 1e-6,
+        )
+    }
+
+    @Test
+    fun hotCustomEmotionMixStaysLowDistortionUnder1dBtp() {
+        val frames = sampleRate * 2
+        val start = sampleRate
+        val hotStereo = FloatArray(frames * 2).apply {
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sampleRate
+                val m = 0.46 * sin(2.0 * PI * 440.0 * t) + 0.12 * sin(2.0 * PI * 70.0 * t)
+                val s = 0.34 * sin(2.0 * PI * 630.0 * t)
+                this[i * 2] = (m + s).toFloat()
+                this[i * 2 + 1] = (m - s).toFloat()
+            }
+        }
+
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.CUSTOM,
+            look = com.example.data.AuraSoundLook.EMOTION,
+            calVoiceBody = 1.40f,
+            calSubImpact = 1.40f,
+            calPlaneSep = 1.40f,
+            immersion = 0.85f,
+            voice = 0.70f,
+            bass = 0.65f,
+            tabS8UltraCalEnabled = true,
+            isExternalOutput = false,
+        )
+
+        val proc = AuraNativeDspProcessor().apply {
+            setSimulatedCpuLoadRatioForTest(0.0)
+            updateConfig(cfg)
+            configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            flush()
+        }
+        val out = FloatArray(hotStereo.size)
+        var pos = 0
+        var outIdx = 0
+        var maxSample = 0f
+        while (pos < hotStereo.size) {
+            val cnt = minOf(1024, hotStereo.size - pos)
+            val ib = ByteBuffer.allocate(cnt * 4).order(ByteOrder.nativeOrder())
+            for (k in 0 until cnt) ib.putFloat(hotStereo[pos + k])
+            ib.flip()
+            proc.queueInput(ib)
+            val ob = proc.output
+            while (ob.remaining() >= 4 && outIdx < out.size) {
+                val v = ob.float
+                if (abs(v) > maxSample) maxSample = abs(v)
+                out[outIdx++] = v
+            }
+            pos += cnt
+        }
+
+        fun leftDftAmp(freqHz: Double): Double {
+            var c = 0.0; var s = 0.0
+            for (i in start until frames) {
+                val x = out[i * 2].toDouble()
+                val a = 2.0 * PI * freqHz * i / sampleRate
+                c += x * cos(a); s += x * sin(a)
+            }
+            return 2.0 * sqrt(c * c + s * s) / (frames - start)
+        }
+        val f1 = leftDftAmp(440.0)
+        val f2 = leftDftAmp(880.0)
+        val f3 = leftDftAmp(1320.0)
+        val thdPct = 100.0 * sqrt(f2 * f2 + f3 * f3) / (f1 + 1e-12)
+        assertTrue(
+            "Hot Custom Emotion mix must remain clean without XTC/ceiling saturation (thd=$thdPct%, max=$maxSample, tpDb=${proc.lastTruePeakDb})",
+            thdPct < 2.0 && maxSample <= 0.91f && proc.lastTruePeakDb <= -0.90f,
+        )
+    }
 }
+
 
 

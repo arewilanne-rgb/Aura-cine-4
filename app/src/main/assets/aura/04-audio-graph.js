@@ -11,7 +11,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "balanced" }); }
+    try { ctx = new AC({ latencyHint: "playback" }); }
     catch (e) { ctx = new AC(); }
     if (ctx && typeof ctx.addEventListener === "function") {
       ctx.addEventListener("statechange", function () {
@@ -2964,17 +2964,18 @@ pico.instantiate_detection_memory = function(size)
           }
           return;
         }
-        // Fondu doux 18 ms entre le passage direct et la chaîne Aura Ciné : zéro clic ni micro-coupure.
-        var s0 = ac.currentTime + (next.latency || 0) + 0.004;
-        var e0 = s0 + 0.018;
-        next.output.gain.cancelScheduledValues(ac.currentTime);
-        next.output.gain.setValueAtTime(0, ac.currentTime);
-        next.output.gain.setValueAtTime(0, s0);
+        // Fondu sans double-écho entre le passage direct et la chaîne Aura Ciné : le direct s'éteint avant l'émergence retardée de la chaîne.
+        var tNow = ac.currentTime;
+        var s0 = tNow + Math.max(0.010, next.latency || 0);
+        var e0 = s0 + 0.016;
+        next.output.gain.cancelScheduledValues(tNow);
+        next.output.gain.setValueAtTime(0, tNow);
+        next.output.gain.setValueAtTime(0, Math.max(tNow, s0 - 0.004));
         next.output.gain.linearRampToValueAtTime(1, e0);
         if (passConnected) {
-          passThrough.gain.cancelScheduledValues(ac.currentTime);
-          passThrough.gain.setValueAtTime(1, s0);
-          passThrough.gain.linearRampToValueAtTime(0, e0);
+          passThrough.gain.cancelScheduledValues(tNow);
+          passThrough.gain.setValueAtTime(1, tNow);
+          passThrough.gain.linearRampToValueAtTime(0, s0);
           var finishPass = function () {
             if (!passConnected || closed) return;
             if (ac.currentTime < e0 - 0.002) {

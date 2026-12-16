@@ -13,7 +13,7 @@
     return false;
   }
   function activeVideoEntry(entries) {
-    var chosen = null, best = 0;
+    var chosen = null, best = 0, nowRect = Date.now(), iw = window.innerWidth || 0, ih = window.innerHeight || 0;
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i], video = entry.video;
       if (video.paused || video.ended || video.muted || video.mediaKeys || video.isConnected === false ||
@@ -22,10 +22,16 @@
       if (fullscreen && !containsWithinRoot(fullscreen, video)) continue;
       var w, h;
       if (fullscreen === video) {
-        w = window.innerWidth; h = window.innerHeight;
+        w = iw; h = ih;
       } else {
-        var size = getVideoVisibleSize(video);
-        w = size.w; h = size.h;
+        var rc = entry._rectCache;
+        if (rc && (nowRect - rc.at) < 3000 && rc.vw === video.videoWidth && rc.iw === iw && rc.ih === ih) {
+          w = rc.w; h = rc.h;
+        } else {
+          var size = getVideoVisibleSize(video);
+          w = size.w; h = size.h;
+          entry._rectCache = { w: w, h: h, vw: video.videoWidth, iw: iw, ih: ih, at: nowRect };
+        }
       }
       var area = w * h;
       if (w >= 160 && h >= 90 && area > best) { best = area; chosen = entry; }
@@ -253,7 +259,7 @@
     var surL = gain(ac, 1), surR = gain(ac, 1), surM = ac.createChannelMerger(2), surAlign = ac.createDelay(.1); route(ac, split6, 4, -0.6164, surL); route(ac, split6, 5, -0.3464, surL); route(ac, split6, 4, 0.3464, surR); route(ac, split6, 5, 0.6164, surR); surL.connect(surM, 0, 0); surR.connect(surM, 0, 1); surAlign.delayTime.value = sceneLatency; surM.connect(surAlign); surAlign.connect(surLtGain);
     var filmInput = gain(ac, 1); stereo.connect(filmInput); var look = lookStage(ac); if (immersionNode) { filmInput.connect(immersionNode, 0, 0); immersionNode.connect(look.input); look.output.connect(speech.input); speech.output.connect(wide.input); } else { filmInput.connect(speech.input); speech.output.connect(look.input); look.output.connect(wide.input); } if (el.tagName === "VIDEO") installTrackingControl(el, binding, ac, stereo, filmInput);
     var rumble = filt(ac, "highpass", 52), bass = filt(ac, "peaking", 160); rumble.Q.value = -3.0103; bass.Q.value = 0.85; bass.gain.value = 0; wide.output.connect(rumble); surLtGain.connect(rumble); rumble.connect(bass);
-    var lastEQ = "", lastSettings = "", output = bass;
+    var lastEQ = "", lastSettings = "", output = bass, cachedTonePdb = 0, cachedTonePeakDb = 0, lastTrimGain = -1;
     var eq = EQ_BANDS.map(function (band) {
       var filter = filt(ac, band.type, band.f);
       if (band.q) filter.Q.value = band.q;
@@ -265,8 +271,7 @@
     var dry = gain(ac, on ? 0 : 1), processed = gain(ac, on ? 1 : 0);
     var ceiling = ac.createWaveShaper(); ceiling.curve = ceilingCurve; ceiling.oversample = "4x";
     var centre = recentre(ac);
-    // 20.0 : lorsque TraverseeImmersionWorklet est actif, son limiteur interne zéro-latence + ceiling 4x suffisent
-    // (évite les 6 ms de latence et le lissage des crêtes percussives du DynamicsCompressorNode).
+    // 20.0 : lorsque TraverseeImmersionWorklet est actif, son limiteur interne 4x + coupe-crête -1 dBTP évitent toute saturation post-EQ.
     var peakTrim = gain(ac, 1), peakLim = null;
     binding.peakInput = centre.output;
     peakTrim.gain.value = 0.9958;
@@ -305,10 +310,11 @@
         var on = s.on && !s.blocked, imm = Math.max(0, Math.min(1, s.immersion || 0));
         var envDbNow = dolbyEnvelopeDb(s, on);
         var speechAmtNow = (immersionNode ? (calState.mode === "v66" ? 0.12 : 0) : 0.48) * Math.max(0, Math.min(1, s.voice || 0));
-        // Différentiel perçu des étages post-worklet (speech msStage dosé en v66 + enveloppe Dolby 280 Hz)
-        var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28) * 100) / 100;
         var s8uCalOn = s.s8uCal !== false;
         var isLandNow = s.landscape !== false;
+        var rawBassGain = 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0);
+        var postBassScale = (immersionNode && !s.external && rawBassGain > 0) ? 0.82 : 1.0;
+        var appliedBassDb = rawBassGain * postBassScale;
         var spkHalfVal = isFinite(+s.spkHalf) && +s.spkHalf > 0.05 ? Math.max(0.10, Math.min(0.22, +s.spkHalf)) : 0;
         var impAtkMs = isFinite(+s.impactAttackMs) ? Math.max(3.0, Math.min(10.0, +s.impactAttackMs)) : 6.0;
         var impBodyMs = isFinite(+s.impactBodyMs) ? Math.max(40.0, Math.min(120.0, +s.impactBodyMs)) : 75.0;
@@ -316,6 +322,27 @@
         var roomEqOnVal = !!s.roomEqOn;
         var roomEqArr = Array.isArray(s.roomEq) && s.roomEq.length === 5 ? s.roomEq.map(function (v) { return isFinite(+v) ? Math.round(+v * 10) / 10 : 0; }) : [0, 0, 0, 0, 0];
         var respModeVal = isFinite(+s.respiration) ? Math.max(0, Math.min(2, Math.round(+s.respiration))) : 1;
+        var toneKey = JSON.stringify([s.external, s.loud, Math.round((+s.vol || 0) * 2), Math.round((+s.voice || 0) * 10), s.hear]);
+        if (lastEQ !== toneKey) {
+          lastEQ = toneKey;
+          try {
+            var tone = designTone(s, ac.sampleRate);
+            if (!tone.g.every(isFinite)) throw new Error("courbe non calculable");
+            cachedTonePdb = isFinite(tone.pdb) ? tone.pdb : 0;
+            cachedTonePeakDb = (tone.resp && tone.resp.length) ? Math.max(0, Math.max.apply(null, tone.resp)) : Math.max(0, cachedTonePdb);
+            eq.forEach(function (filter, i) { glide(ac, filter.gain, tone.g[i], 0.3); });
+            bridge.report("eq", "Stéréo légère · " + tone.txt);
+          } catch (error) { fault("timbre", error); }
+        }
+        var postMarginDb = (immersionNode && on && !strictRefOn)
+          ? Math.max(0, Math.min(9.5, Math.max(0, cachedTonePeakDb) * 0.78 + Math.max(0, appliedBassDb) * 0.78 + (imm > 0 ? 0.55 : 0)))
+          : 0;
+        var tgtTrimGain = Math.min(0.9958, Math.pow(10, -postMarginDb / 20));
+        if (Math.abs(tgtTrimGain - lastTrimGain) > 0.002) {
+          lastTrimGain = tgtTrimGain;
+          glide(ac, peakTrim.gain, tgtTrimGain, 0.25);
+        }
+        var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28 + Math.max(0, appliedBassDb) * 0.22 - Math.min(3.5, postMarginDb)) * 100) / 100;
         var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + roomEqArr.join(",") + "|" + respModeVal;
         var key = JSON.stringify([lookName, dolbyEnv, dolbyFit, dolbySteer, tuneEnvOverride, userTune.env, s.rearCue, s.on, s.blocked, s.landscape, s.external, s.voice, s.immersion, s.bass, s.punch, s.room, s.loud, s.vol, s.hear, s.space, monitor.surround,
           pose && Math.round(200 * (+pose.x || 0)), pose && Math.round(20 * pose.d), calSig]);
@@ -328,16 +355,19 @@
         glide(ac, processed.gain, wetActive ? 1 : 0);
         glide(ac, dry.gain, wetActive ? 0 : 1);
         speech.set(speechAmtNow);
-        wide.set(s.landscape && !s.external ? imm : 0, s.external ? Math.pow(10, 4 * imm / 20) : 1);
+        // Évite le double plateau aigu +4 dB sur les côtés par-dessus l'élargissement HF déjà intégré au worklet.
+        wide.set(s.landscape && !s.external ? imm * (immersionNode ? 0.25 : 1) : 0, s.external ? Math.pow(10, 4 * imm / 20) : 1);
         wide.envelop(envDbNow);
         wide.rearCue(null);   // 19.8 : la couleur « derrière » est posée dans le worklet, hors des impacts
-        glide(ac, rumble.frequency, s.external ? 12 : 62);
-        glide(ac, bass.frequency, s.external ? 76 : 98); bass.Q.value = s.external ? 0.85 : 0.95;
-        var rawBassGain = 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0);
-        // Évite le cumul non-gaté par-dessus le moteur grave protégé du worklet sur haut-parleurs (tous modes).
-        var postBassScale = (immersionNode && !s.external && rawBassGain > 0) ? ((s8uCalOn && (calState.mode === "next" || calState.mode === "custom")) ? 0.45 : 0.55) : 1.0;
-        glide(ac, bass.gain, rawBassGain * postBassScale);
-        look.set(on ? currentLook() : LOOKS.none);
+        glide(ac, rumble.frequency, s.external ? 12 : (immersionNode ? 42 : 62));
+        glide(ac, bass.frequency, s.external ? 76 : 104); bass.Q.value = s.external ? 0.85 : 0.85;
+        glide(ac, bass.gain, appliedBassDb);
+        var lkNow = on ? currentLook() : LOOKS.none;
+        if (immersionNode && on && (calState.mode === "next" || calState.mode === "custom")) {
+          look.set({ warm: lkNow.warm * 0.28, harsh: lkNow.harsh * 0.14, pres: lkNow.pres * 0.42, air: lkNow.air * 0.30 });
+        } else {
+          look.set(lkNow);
+        }
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
@@ -349,31 +379,21 @@
           var roomScale = 0.2 + 1.6 * Math.max(0, Math.min(1, s.room === undefined ? 0.5 : +s.room));
           var lk = lookName === "concert" ? { id: 5, imm: 1.18, bloom: 0.78, refl: 0.19, voice: 0.90, sub: 1.02 } : lookName === "voice" ? { id: 4, imm: 0.58, bloom: 0.20, refl: 0.02, voice: 1.38, sub: 0.52 } : lookName === "emotion" ? { id: 3, imm: 1.40, bloom: 0.96, refl: 0.26, voice: 1.32, sub: 1.24 } : lookName === "action" ? { id: 2, imm: 1.16, bloom: 0.72, refl: 0.07, voice: 1.18, sub: 1.20 } : lookName === "fantasy" ? { id: 1, imm: 1.24, bloom: 0.84, refl: 0.24, voice: 1.18, sub: 1.12 } : { id: 0, imm: 1.08, bloom: 0.70, refl: 0.14, voice: 1.12, sub: 1.08 };
           var lp = immersionNode._lp || (immersionNode._lp = [-1,-1,-1,-1,-1,-1,-1,-1,-1]);
-          var v0 = Math.max(0, Math.min(1.5, immVal * lk.imm)), v1 = Math.max(0, Math.min(1.44, voiceVal * lk.voice)), v2 = Math.max(0, Math.min(1, on ? lk.bloom * punchScale * Math.min(1, immVal * 1.4) : 0)), v3 = Math.max(0, Math.min(1, on ? lk.refl * roomScale * immVal : 0)), v4 = Math.max(0, Math.min(0.5, on ? (spk ? 0.24 : 0.20) * lk.sub * Math.max(0, Math.min(1, s.bass || 0)) : 0)), v8 = on ? lk.id : 0;
+          var v0 = Math.max(0, Math.min(1.5, immVal * lk.imm)), v1 = Math.max(0, Math.min(1.44, voiceVal * lk.voice)), v2 = Math.max(0, Math.min(1, on ? lk.bloom * punchScale * Math.min(1, immVal * 1.4) : 0)), v3 = Math.max(0, Math.min(1, on ? lk.refl * roomScale * immVal : 0)), v4 = Math.max(0, Math.min(0.5, on ? (spk ? 0.28 : 0.22) * lk.sub * Math.max(0, Math.min(1, s.bass || 0)) : 0)), v8 = on ? lk.id : 0;
           var pImm = immersionNode.parameters.get("immersion"), pVoice = immersionNode.parameters.get("voice"), pBloom = immersionNode.parameters.get("bloom"), pRefl = immersionNode.parameters.get("reflections"), pSub = immersionNode.parameters.get("subBody"), pSpk = immersionNode.parameters.get("speakerMode"), pD20 = immersionNode.parameters.get("dolby20"), pVol = immersionNode.parameters.get("volNorm"), pLk = immersionNode.parameters.get("lookMode");
           if (pImm && Math.abs(v0 - lp[0]) > 1e-4) { lp[0] = v0; glide(ac, pImm, v0, 0.05); } if (pVoice && Math.abs(v1 - lp[1]) > 1e-4) { lp[1] = v1; glide(ac, pVoice, v1, 0.05); } if (pBloom && Math.abs(v2 - lp[2]) > 1e-4) { lp[2] = v2; glide(ac, pBloom, v2, 0.05); } if (pRefl && Math.abs(v3 - lp[3]) > 1e-4) { lp[3] = v3; glide(ac, pRefl, v3, 0.05); } if (pSub && Math.abs(v4 - lp[4]) > 1e-4) { lp[4] = v4; glide(ac, pSub, v4, 0.05); } if (pSpk && spk !== lp[5]) { lp[5] = spk; pSpk.setValueAtTime(spk, ac.currentTime); } if (pD20 && d20 !== lp[6]) { lp[6] = d20; pD20.setValueAtTime(d20, ac.currentTime); } if (pVol && Math.abs(volN - lp[7]) > 1e-4) { lp[7] = volN; glide(ac, pVol, volN, 0.10); } if (pLk && v8 !== lp[8]) { lp[8] = v8; pLk.setValueAtTime(v8, ac.currentTime); }
         }
-        var toneKey = JSON.stringify([s.external, s.loud, Math.round((+s.vol || 0) * 2), Math.round((+s.voice || 0) * 10), s.hear]);
-        if (lastEQ === toneKey) return;
-        lastEQ = toneKey;
-        try {
-          var tone = designTone(s, ac.sampleRate);
-          if (!tone.g.every(isFinite)) throw new Error("courbe non calculable");
-          eq.forEach(function (filter, i) { glide(ac, filter.gain, tone.g[i], 0.3); });
-          glide(ac, peakTrim.gain, 0.9958, 0.3);
-          bridge.report("eq", "Stéréo légère · " + tone.txt);
-        } catch (error) { fault("timbre", error); }
       }
     };
     chain.apply();
     return chain;
   }
 
-  // Limitation instantanée des rares crêtes du chemin léger, sans anticipation.
+  // Limitation douce stricte à -1,0 dBTP (0,89125) des crêtes post-EQ, sans anticipation.
   var ceilingCurve = new Float32Array(4097);
   for (var ci = 0; ci < ceilingCurve.length; ci++) {
     var x = ci / 2048 - 1, magnitude = Math.abs(x);
-    ceilingCurve[ci] = Math.sign(x) * (magnitude < 0.90 ? magnitude : 0.90 + 0.09 * Math.tanh((magnitude - 0.90) / 0.09));
+    ceilingCurve[ci] = Math.sign(x) * (magnitude < 0.880 ? magnitude : 0.880 + 0.01125 * Math.tanh((magnitude - 0.880) / 0.01125));
   }
 
   function build(el, useWorklet, binding) {
@@ -1381,18 +1401,21 @@
           }
         }
       }
-      // 3) Balaye aussi les <dialog>, [popover] et conteneurs position:fixed/z-index élevé imbriqués (jusqu'à 40 éléments max)
-      var candidates = document.querySelectorAll("dialog,[popover],iframe[style*='fixed'],div[style*='2147483'],div[style*='99999'],div[style*='position: fixed'],div[style*='position:fixed']");
-      var limitC = Math.min(candidates.length, 48);
-      for (var k = 0; k < limitC; k++) {
-        var el = candidates[k];
-        if (isVignetteOrAdPopup(el, hasVideo, null)) {
-          neutralizeAdNode(el, "popup");
+      // 3) Balaye aussi les <dialog>, [popover] et conteneurs position:fixed/z-index élevé imbriqués (évite les scans lourds en lecture active)
+      if (!activePlaybackFlag || !document.fullscreenElement) {
+        var candidates = document.querySelectorAll(activePlaybackFlag ? "dialog,[popover],iframe[style*='fixed']" : "dialog,[popover],iframe[style*='fixed'],div[style*='2147483'],div[style*='99999'],div[style*='position: fixed'],div[style*='position:fixed']");
+        var limitC = Math.min(candidates.length, 48);
+        for (var k = 0; k < limitC; k++) {
+          var el = candidates[k];
+          if (isVignetteOrAdPopup(el, hasVideo, null)) {
+            neutralizeAdNode(el, "popup");
+          }
         }
       }
     } catch (e) {}
   }
 
+  var activePlaybackFlag = false;
   var popupSweepQueued = false;
   function schedulePopupSweep() {
     if (popupSweepQueued || settings.adBlock === false) return;
@@ -1400,7 +1423,7 @@
     setTimeout(function () {
       popupSweepQueued = false;
       sweepPopupModals();
-    }, 500);
+    }, activePlaybackFlag ? 1200 : 500);
   }
   var isLocalOfflinePageEarly = (location.hostname || "") === "aura.local";
   if (!isLocalOfflinePageEarly) {
@@ -1409,10 +1432,21 @@
         var adMo = new MutationObserver(function (mutations) {
           if (settings.adBlock === false || document.hidden) return;
           for (var i = 0; i < mutations.length; i++) {
-            if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
-              schedulePopupSweep();
-              break;
+            var mut = mutations[i];
+            if (!mut.addedNodes || mut.addedNodes.length === 0) continue;
+            if (activePlaybackFlag) {
+              var tgt = mut.target;
+              if (tgt && tgt !== document.body && tgt !== document.documentElement && tgt !== document.fullscreenElement) {
+                var suspicious = false;
+                for (var n = 0; n < mut.addedNodes.length; n++) {
+                  var an = mut.addedNodes[n];
+                  if (an && an.nodeType === 1 && (an.tagName === "IFRAME" || an.tagName === "DIALOG")) { suspicious = true; break; }
+                }
+                if (!suspicious) continue;
+              }
             }
+            schedulePopupSweep();
+            break;
           }
         });
         adMo.observe(document.documentElement || document, { childList: true, subtree: true });
@@ -1504,14 +1538,17 @@
 
   var lastAdSkipAt = 0;
   var lastPeriodicPopupSweepAt = 0;
+  var lastAdScanAt = 0;
   function sweepVideoAds(anyPlaying) {
     if (settings.adBlock === false) return;
     var nowPop = Date.now();
-    var popupCadenceMs = anyPlaying ? 4000 : 1500;
+    var popupCadenceMs = anyPlaying ? 12000 : 1500;
     if (nowPop - lastPeriodicPopupSweepAt >= popupCadenceMs) {
       lastPeriodicPopupSweepAt = nowPop;
       sweepPopupModals();
     }
+    if (anyPlaying && (nowPop - lastAdScanAt) < 2000) return;
+    lastAdScanAt = nowPop;
     try {
       var skipSel = ".ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,button[class*='skip-ad' i],[class*='ad-skip' i] button,.videoAdUiSkipButton";
       var skipBtns = document.querySelectorAll(skipSel);
@@ -1528,6 +1565,7 @@
       }
       var adPlayers = document.querySelectorAll(".ad-showing,.ad-interrupting");
       var inAd = adPlayers.length > 0;
+      if (inAd) lastAdScanAt = 0;
       var vids = collectMediaElements("video");
       for (var v = 0; v < vids.length; v++) {
         var vid = vids[v];
@@ -1648,6 +1686,7 @@
     var auds = collectMediaElements("audio");
     for (var pv = 0; pv < vids.length; pv++) { if (!vids[pv].paused && !vids[pv].ended) { anyPlaying = true; break; } }
     if (!anyPlaying) { for (var pa = 0; pa < auds.length; pa++) { if (!auds[pa].paused && !auds[pa].ended) { anyPlaying = true; break; } } }
+    activePlaybackFlag = anyPlaying;
     if (document.hidden && !anyPlaying && !settings.test) {
       if (ctx && ctx.state === "running") ctx.suspend().catch(function () {});
       return;

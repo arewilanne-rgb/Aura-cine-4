@@ -127,7 +127,7 @@ class Spatial : DspStage {
         rearShadowLpASpk = 1.0 - exp(-2.0 * PI * 2450.0 / fs)
         domeHpA = 1.0 - exp(-2.0 * PI * 3100.0 / fs)
         domeHpASpk = 1.0 - exp(-2.0 * PI * 3800.0 / fs)
-        erAirLpA = 1.0 - exp(-2.0 * PI * 5600.0 / fs)
+        erAirLpA = 1.0 - exp(-2.0 * PI * 4500.0 / fs)
 
         sideXtcHp.setHighPass(fs, 200.0, 0.7071)
         sideDiffHp.setHighPass(fs, 1200.0, 0.7071)
@@ -400,14 +400,14 @@ class Spatial : DspStage {
             val d01 = fdnLp0 - fdnLp1
             val s23 = fdnLp2 + fdnLp3
             val d23 = fdnLp2 - fdnLp3
-            val fb = (frame.look.fdnFb * (1.16 + 0.16 * musicDepthOpen)).coerceAtMost(0.245) * dlgPriorityMul * fdnFade
+            val fb = (frame.look.fdnFb * (1.18 + 0.16 * musicDepthOpen)).coerceAtMost(0.245) * dlgPriorityMul * fdnFade
             fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
             fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
             fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
             fdnBuf3[fdnW] = (-sideOut + (d01 - d23) * fb).toFloat()
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2)
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3)
-            val fdnWgt = (0.38 + 0.08 * musicDepthOpen) * fdnFade
+            val fdnWgt = (0.39 + 0.08 * musicDepthOpen) * fdnFade
             val earlyWgt = 1.0 - fdnWgt
             val depthMul = 1.0 + 0.10 * musicDepthOpen
             rL = (earlyWgt * earlyRefL + fdnWgt * fdnOutL) * effRoomMix * dlgPriorityMul * depthMul
@@ -455,8 +455,8 @@ class Spatial : DspStage {
             xtcLoLpR += frame.xtcLoLpA * (dLoR - xtcLoLpR)
 
             val gLo = (effXtcMix * 1.02).coerceAtMost(0.60) * vocScale
-            val satLoL = 0.44 * tanh((gLo * frame.xtcIldLoL * xtcLoLpL) / 0.44)
-            val satLoR = 0.44 * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / 0.44)
+            val satLoL = 0.78 * tanh((gLo * frame.xtcIldLoL * xtcLoLpL) / 0.78)
+            val satLoR = 0.78 * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / 0.78)
             xtcLoBufL[xtcW] = (sideLo + satLoL).toFloat()
             xtcLoBufR[xtcW] = (-sideLo + satLoR).toFloat()
             // Steep 2-pole low-mid dip recovery (warm off-screen body < 850 Hz with minimal 1.4 kHz overlap)
@@ -489,8 +489,8 @@ class Spatial : DspStage {
 
             val hiFade = frame.xtcHiCpuFade
             val gHi = (effXtcMix * 0.58).coerceAtMost(0.35) * vocScale * hiFade
-            val satHiL = 0.44 * tanh((gHi * frame.xtcIldHiL * regHiL) / 0.44)
-            val satHiR = 0.44 * tanh((gHi * frame.xtcIldHiR * regHiR) / 0.44)
+            val satHiL = 0.78 * tanh((gHi * frame.xtcIldHiL * regHiL) / 0.78)
+            val satHiR = 0.78 * tanh((gHi * frame.xtcIldHiR * regHiR) / 0.78)
             xtcBufL[xtcW] = (sideHi + satHiL).toFloat()
             xtcBufR[xtcW] = (-sideHi + satHiR).toFloat()
             // Zero-phase-centered 2.0-5.5 kHz presence projection (fills f_comb dip, zero 1.4 kHz buildup or sibilance)
@@ -506,8 +506,8 @@ class Spatial : DspStage {
 
             val rawXtcL = bandLoL + bandHiL
             val rawXtcR = bandLoR + bandHiR
-            xtcAddL = 0.46 * tanh(rawXtcL / 0.46)
-            xtcAddR = 0.46 * tanh(rawXtcR / 0.46)
+            xtcAddL = 0.85 * tanh(rawXtcL / 0.85)
+            xtcAddR = 0.85 * tanh(rawXtcR / 0.85)
         } else {
             xtcLoBufL[xtcW] = 0f
             xtcLoBufR[xtcW] = 0f

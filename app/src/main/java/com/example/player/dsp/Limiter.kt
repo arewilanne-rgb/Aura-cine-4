@@ -187,7 +187,7 @@ class Limiter : DspStage {
         addLr4.configure(sampleRateHz)
         hrtfPinnaNotch.setPeaking(sampleRateHz, 7600.0, 2.60, -2.0)
         fatigueBand.setBandPass(sampleRateHz, 3100.0, 1.05)
-        calmAirBand.setHighShelf(sampleRateHz, 10000.0, 0.85, 1.20)
+        calmAirBand.setHighShelf(sampleRateHz, 10000.0, 0.85, 0.90)
         fatigueFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.025))
         fatigueFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         fatigueSlowAtk = 1.0 - exp(-1.0 / (sampleRateHz * 1.600))
@@ -368,7 +368,7 @@ class Limiter : DspStage {
 
             val climaxMargin = smoothStep(16.8, 18.8, frame.inCrestDbLive)
             val crestReserve = if (climaxMargin > 0.01 && ambPwrSlow > 1e-12) {
-                val maxAmbGain = sqrt((0.014 * dirPwrSlow) / (ambPwrSlow + 1e-18)).coerceIn(0.05, 1.0)
+                val maxAmbGain = sqrt((0.0116 * dirPwrSlow) / (ambPwrSlow + 1e-18)).coerceIn(0.05, 1.0)
                 1.0 - climaxMargin * (1.0 - maxAmbGain)
             } else {
                 1.0
@@ -443,7 +443,7 @@ class Limiter : DspStage {
             val fAbs = max(abs(fMid), 0.72 * max(abs(fL), abs(fR)))
             fatigueFastEnv += (if (fAbs > fatigueFastEnv) fatigueFastAtk else fatigueFastRel) * (fAbs - fatigueFastEnv)
             fatigueSlowEnv += (if (fAbs > fatigueSlowEnv) fatigueSlowAtk else fatigueSlowRel) * (fAbs - fatigueSlowEnv)
-            val fatigueDriver = max(fatigueFastEnv * 0.75, fatigueSlowEnv * 1.15)
+            val fatigueDriver = max(fatigueFastEnv * 0.56, fatigueSlowEnv * 1.28)
             val shieldTgt = 0.35 * smoothStep(0.165, 0.32, fatigueDriver)
             fatigueShieldSm += (if (shieldTgt > fatigueShieldSm) fatigueFastAtk else fatigueFastRel) * (shieldTgt - fatigueShieldSm)
             if (fatigueShieldSm > 1e-4) {
@@ -451,7 +451,7 @@ class Limiter : DspStage {
                 outR -= fatigueShieldSm * fR
             }
             // Silky >8.8 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
-            val airTgt = 0.85 * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm))
+            val airTgt = 0.72 * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm))
             calmAirMixSm += fatigueFastRel * (airTgt - calmAirMixSm)
             val airL = calmAirBand.processL(outL)
             val airR = calmAirBand.processR(outR)
@@ -489,7 +489,7 @@ class Limiter : DspStage {
         } else {
             0.0
         }
-        val vAutoComp = if (frame.isNextOrCustom) 0.38 * frame.vocGateSmooth else 0.0
+        val vAutoComp = if (frame.isNextOrCustom) 0.28 * frame.vocGateSmooth else 0.0
         val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp)
         val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
@@ -586,7 +586,7 @@ class Limiter : DspStage {
             if (!frame.abMatchLocked) {
                 if (frame.isBaselineLook) {
                     val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
-                        .coerceIn(-3.5, 4.5)
+                        .coerceIn(-2.0, 2.2)
                     val diff = targetDb - abGainDbSmooth
                     if (abs(diff) > 0.25) {
                         abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
