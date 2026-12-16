@@ -465,13 +465,7 @@
     // maîtrisé (réponse ramenée à une énergie de 1, pas de normalisation automatique)
     var farIn = gain(ac, 0), farHp = filt(ac, "highpass", 200), far = ac.createConvolver(), farOut = gain(ac, 1);
     far.normalize = false;
-    (function () {
-      var b = hallIR(ac), e = 0;
-      for (var ch = 0; ch < b.numberOfChannels; ch++) { var d = b.getChannelData(ch); for (var i = 0; i < d.length; i++) e += d[i] * d[i]; }
-      var k = 1 / Math.sqrt(e / b.numberOfChannels);
-      for (var ch2 = 0; ch2 < b.numberOfChannels; ch2++) { var d2 = b.getChannelData(ch2); for (var j = 0; j < d2.length; j++) d2[j] *= k; }
-      far.buffer = b;
-    })();
+    far.buffer = hallIRNormalized(ac);
     farIn.connect(farHp); farHp.connect(far); far.connect(farOut);
     var hallSend = gain(ac, 0), hallHp = filt(ac, "highpass", 200), hallOut = gain(ac, 1);
     hallSend.connect(hallHp); hallHp.connect(hall); hall.connect(hallOut);
@@ -853,8 +847,8 @@
         // Son bloqué par le site : la source ne donne que des zéros DÈS le début. Un silence du film
         // (générique, écran noir) après du vrai son n'est pas une alerte : il faut alors 20 s de rien.
         if (active) { heard = true; silentChecks = 0; }
-        else if (++silentChecks === (heard ? 40 : 6)) {
-          if (!heard && current.indexOf("http") === 0 && (!triedShare || triedShare.get(el) !== current)) {
+        else if (++silentChecks === (heard ? 40 : 12)) {
+          if (!heard && safe(el) === "cors" && current.indexOf("http") === 0 && (!triedShare || triedShare.get(el) !== current)) {
             report("asking");
             tryShare(el, function (ok) {
               if (!ok) {
@@ -1010,7 +1004,7 @@
         clearTimeout(wt);
         runOpen();
       };
-      var wt = setTimeout(finish, 350);
+      var wt = setTimeout(finish, 1000);
       Promise.resolve(workletReady).then(finish, finish);
     };
     // Évite le rattrapage ×2 WebView : ne jamais capturer createMediaElementSource tant que l'AudioContext est suspendu.
@@ -1082,7 +1076,7 @@
     idleSuspendTicks = 0;
     if (e.type === "loadedmetadata" || e.type === "loadeddata" || e.type === "canplay") {
       warmAudioEngine(false);
-      if (!t.paused) consider(t);
+      if (!t.paused || (ctx && ctx.state === "running" && workletsLoaded && safe(t) === "ok")) consider(t);
       return;
     }
     warmAudioEngine(true);
@@ -1713,16 +1707,18 @@
       try { chains[j].watch(); } catch (e) { fault("surveillance", e); }
       try { chains[j].test(j === 0 && !settings.blocked && !!settings.test, settings.testMode); } catch (e) { fault("son d'essai", e); }
     }
-    // Veille matérielle AudioContext après ~10 s de pause complète (jamais pendant un chargement/buffering/seek)
+    // Veille matérielle AudioContext uniquement en arrière-plan ou après ~60 s sans aucune chaîne attachée
+    // (évite le rattrapage ×2 / décrochage à la reprise d'une pause sur WebView Chromium).
     var anyBusy = false;
     if (!anyPlaying) {
       for (var bv = 0; bv < vids.length; bv++) {
         if (vids[bv].seeking || (!vids[bv].ended && vids[bv].networkState === 2 && vids[bv].readyState < 3)) { anyBusy = true; break; }
       }
     }
-    if (!anyPlaying && !anyBusy && !settings.test) {
+    if (!anyPlaying && !anyBusy && !settings.test && (document.hidden || chains.length === 0)) {
       idleSuspendTicks++;
-      if (idleSuspendTicks >= 20 && ctx && ctx.state === "running") {
+      var suspendLimit = document.hidden ? 6 : 120;
+      if (idleSuspendTicks >= suspendLimit && ctx && ctx.state === "running") {
         ctx.suspend().catch(function () {});
       }
     } else {

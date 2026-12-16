@@ -11,7 +11,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "playback" }); }
+    try { ctx = new AC({ latencyHint: "balanced" }); }
     catch (e) { ctx = new AC(); }
     if (ctx && typeof ctx.addEventListener === "function") {
       ctx.addEventListener("statechange", function () {
@@ -352,7 +352,10 @@
     out.forEach(function (o) { o.g /= e; });
     return out;
   }
+  var irBufCache = {};
   function roomIR(ac) {
+    var key = "room:" + ac.sampleRate;
+    if (irBufCache[key]) return irBufCache[key];
     var taps = roomTaps().map(function (o) {
       return { src: o.src, th: o.th, t: o.t, g: o.g, color: function (f) {
         var hf = 1 / (1 + Math.pow(4000 / Math.max(f, 1), 2));             // aigus absorbés à chaque rebond
@@ -362,7 +365,7 @@
         return Math.pow(10, db / 20);
       } };
     });
-    return renderIR(ac, 2, taps, 4096);
+    return (irBufCache[key] = renderIR(ac, 2, taps, 4096));
   }
 
   // ---- Couches 3D : mêmes indices que le module « scène » (tête sphérique, couleurs arrière / hauteur)
@@ -430,17 +433,23 @@
   }
   // Salle : sa queue de réverbération part derrière toi (±140°) et au-dessus (±25°, indice « hauteur »)
   function hallRearIR(ac) {
+    var key = "hallRear:" + ac.sampleRate + ":" + cueSel.rear;
+    if (irBufCache[key]) return irBufCache[key];
     var r = 40 * Math.PI / 180;
-    return renderIR(ac, 2, [{ src: 0, th: -r, t: 0, g: 1, color: rearColor }, { src: 1, th: r, t: 0, g: 1, color: rearColor }], 1024);
+    return (irBufCache[key] = renderIR(ac, 2, [{ src: 0, th: -r, t: 0, g: 1, color: rearColor }, { src: 1, th: r, t: 0, g: 1, color: rearColor }], 1024));
   }
   function hallHeightIR(ac) {
+    var key = "hallHeight:" + ac.sampleRate + ":" + cueSel.up;
+    if (irBufCache[key]) return irBufCache[key];
     var h = 25 * Math.PI / 180;
-    return renderIR(ac, 2, [{ src: 0, th: -h, t: 0.007, g: 1, color: heightColor }, { src: 1, th: h, t: 0.007, g: 1, color: heightColor }], 1024);
+    return (irBufCache[key] = renderIR(ac, 2, [{ src: 0, th: -h, t: 0.007, g: 1, color: heightColor }, { src: 1, th: h, t: 0.007, g: 1, color: heightColor }], 1024));
   }
   // Films en 5.1 : arrière gauche et arrière droit à ±110° (angle latéral ±70°), couleur « derrière »
   function surroundIR(ac) {
+    var key = "surround:" + ac.sampleRate + ":" + cueSel.rear;
+    if (irBufCache[key]) return irBufCache[key];
     var r = 70 * Math.PI / 180;
-    return renderIR(ac, 2, [{ src: 0, th: -r, t: 0, g: 1, color: rearColor }, { src: 1, th: r, t: 0, g: 1, color: rearColor }], 1024);
+    return (irBufCache[key] = renderIR(ac, 2, [{ src: 0, th: -r, t: 0, g: 1, color: rearColor }, { src: 1, th: r, t: 0, g: 1, color: rearColor }], 1024));
   }
 
   /**
@@ -497,6 +506,8 @@
    * Gauche et droite sont différentes : la salle enveloppe au lieu de sonner « au milieu ».
    */
   function hallIR(ac) {
+    var key = "hall:" + ac.sampleRate;
+    if (irBufCache[key]) return irBufCache[key];
     var sr = ac.sampleRate, len = Math.floor(sr * 1.6), buf = ac.createBuffer(2, len, sr);
     var pre = Math.floor(0.018 * sr), rt = 1.1;
     for (var c = 0; c < 2; c++) {
@@ -514,7 +525,23 @@
         if (j < len) d[j] += (k % 2 ? -1 : 1) * 0.5 * Math.exp(-k * 0.35);
       });
     }
-    return buf;
+    return (irBufCache[key] = buf);
+  }
+  function hallIRNormalized(ac) {
+    var key = "hallNorm:" + ac.sampleRate;
+    if (irBufCache[key]) return irBufCache[key];
+    var src = hallIR(ac), nCh = src.numberOfChannels, len = src.length;
+    var dst = ac.createBuffer(nCh, len, src.sampleRate), e = 0;
+    for (var ch = 0; ch < nCh; ch++) {
+      var sd = src.getChannelData(ch);
+      for (var i = 0; i < len; i++) e += sd[i] * sd[i];
+    }
+    var k = e > 0 ? (1 / Math.sqrt(e / nCh)) : 1;
+    for (var ch2 = 0; ch2 < nCh; ch2++) {
+      var sd2 = src.getChannelData(ch2), dd2 = dst.getChannelData(ch2);
+      for (var j = 0; j < len; j++) dd2[j] = sd2[j] * k;
+    }
+    return (irBufCache[key] = dst);
   }
 
   // ================================================================ timbre : son plein à bas volume, écoute personnelle

@@ -98,10 +98,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -112,7 +114,9 @@ import com.example.data.AuraUiState
 import com.example.data.LocalVideoItem
 import com.example.player.dsp.TelemetryCsvLogger
 import com.example.player.dsp.TelemetrySnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -200,6 +204,12 @@ fun AuraNativeOfflinePlayerScreen(
         )
     }
 
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) {
+            AuraNativeDspProcessor.warmUpJitOnce()
+        }
+    }
+
     // Push live settings, head pose & audio device state to native DSP processor
     LaunchedEffect(
         uiState.settings,
@@ -226,21 +236,33 @@ fun AuraNativeOfflinePlayerScreen(
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(500_000)
+                    .setMaxPcmBufferDurationUs(1_000_000)
+                    .setPcmBufferMultiplicationFactor(4)
+                    .build()
                 val baseSink = DefaultAudioSink.Builder(ctx)
                     .setEnableFloatOutput(true)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(dspProcessor))
                     .build()
                 return object : ForwardingAudioSink(baseSink) {
                     private var maxReportedPosUs: Long = 0L
+                    private var lastRawPosUs: Long = -1L
+                    private var appliedLatUs: Long = 0L
 
                     override fun flush() {
                         maxReportedPosUs = 0L
+                        lastRawPosUs = -1L
+                        appliedLatUs = 0L
                         super.flush()
                     }
 
                     override fun reset() {
                         maxReportedPosUs = 0L
+                        lastRawPosUs = -1L
+                        appliedLatUs = 0L
                         super.reset()
                     }
 
@@ -249,9 +271,18 @@ fun AuraNativeOfflinePlayerScreen(
                         if (rawPosUs == AudioSink.CURRENT_POSITION_NOT_SET || rawPosUs <= 0L) {
                             return rawPosUs
                         }
-                        val latUs = dspProcessor.activeLatencyUs
-                        val ramp = (rawPosUs.toDouble() / 250_000.0).coerceIn(0.0, 1.0)
-                        val compUs = (rawPosUs - (latUs * ramp).toLong()).coerceAtLeast(0L)
+                        val targetLatUs = dspProcessor.activeLatencyUs.coerceAtLeast(0L)
+                        if (lastRawPosUs < 0L || rawPosUs < lastRawPosUs) {
+                            appliedLatUs = targetLatUs.coerceAtMost(rawPosUs)
+                        } else {
+                            val deltaRawUs = rawPosUs - lastRawPosUs
+                            // Slew reported latency smoothly (<= 5% clock adjustment) so A/V never stalls or jumps
+                            val maxStep = (deltaRawUs / 20L).coerceAtLeast(1L)
+                            val diff = targetLatUs - appliedLatUs
+                            appliedLatUs += diff.coerceIn(-maxStep, maxStep)
+                        }
+                        lastRawPosUs = rawPosUs
+                        val compUs = (rawPosUs - appliedLatUs).coerceAtLeast(0L)
                         if (compUs > maxReportedPosUs) {
                             maxReportedPosUs = compUs
                         }
@@ -268,7 +299,12 @@ fun AuraNativeOfflinePlayerScreen(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 2_500)
+            .build()
+
         ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build()

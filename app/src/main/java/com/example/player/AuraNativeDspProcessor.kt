@@ -21,6 +21,7 @@ import com.example.player.dsp.TelemetrySnapshot
 import com.example.player.dsp.VocalPlane
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -1001,5 +1002,32 @@ class AuraNativeDspProcessor(
         val clamped = x.coerceIn(-1f, 1f)
         val scaled = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767)
         return scaled.toShort()
+    }
+
+    companion object {
+        private val jitWarmedUp = AtomicBoolean(false)
+
+        /**
+         * One-shot off-audio-thread JIT warm-up for STFT, Spatial, SubBass and Limiter hot loops so
+         * cold ART compilation never stalls the first seconds of ExoPlayer AudioTrack playback.
+         */
+        fun warmUpJitOnce() {
+            if (!jitWarmedUp.compareAndSet(false, true)) return
+            runCatching {
+                val proc = AuraNativeDspProcessor()
+                proc.updateConfig(DspConfig())
+                proc.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+                proc.flush()
+                val frames = 1024
+                val buf = ByteBuffer.allocateDirect(frames * 2 * 4).order(ByteOrder.nativeOrder())
+                for (i in 0 until frames * 2) {
+                    buf.putFloat(0f)
+                }
+                buf.flip()
+                proc.queueInput(buf)
+                proc.getOutput()
+                proc.reset()
+            }
+        }
     }
 }

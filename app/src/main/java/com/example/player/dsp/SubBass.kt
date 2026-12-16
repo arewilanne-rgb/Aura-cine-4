@@ -79,7 +79,7 @@ class SubBass : DspStage {
         this.sampleRateHz = sampleRateHz
         // 2nd-order 105 Hz LPF for harmonic synthesis + 1st-order 110 Hz phase-coherent LPF for constructive direct sub addition
         subLowPass.setLowPass(sampleRateHz, 105.0, 0.7071067811865476)
-        subPhaseLpA = 1.0 - exp(-2.0 * PI * 110.0 / sampleRateHz)
+        subPhaseLpA = 1.0 - exp(-2.0 * PI * 98.0 / sampleRateHz)
         subBandHpf.setHighPass(sampleRateHz, 32.0, 0.7071)
         // Only sub-fundamentals < 54 Hz feed 3rd harmonic so 3*f0 stays strictly <= 162 Hz (never 222 Hz chest!)
         subThirdLpf.setLowPass(sampleRateHz, 54.0, 0.7071)
@@ -87,10 +87,10 @@ class SubBass : DspStage {
         naturalMidBassBp.setBandPass(sampleRateHz, 128.0, 1.15)
         hilbertSplitter.configure(sampleRateHz)
         hilbertThird.configure(sampleRateHz)
-        quadHarmBp.setBandPass(sampleRateHz, 110.0, 0.92)
-        // 4th-order LR/Butterworth 158 Hz brickwall filter guarantees zero bleed into > 180 Hz vocal body
-        quadHarmLpf1.setLowPass(sampleRateHz, 158.0, 0.7071)
-        quadHarmLpf2.setLowPass(sampleRateHz, 158.0, 0.7071)
+        quadHarmBp.setBandPass(sampleRateHz, 96.0, 1.05)
+        // 4th-order LR/Butterworth 142 Hz brickwall filter focuses physical bass in 75–135 Hz with zero vocal chest bleed
+        quadHarmLpf1.setLowPass(sampleRateHz, 142.0, 0.7071)
+        quadHarmLpf2.setLowPass(sampleRateHz, 142.0, 0.7071)
         // > 2 kHz spectral rise verifier confirming wide-band impact front (rejects low-only swells)
         impactHfHpf.setHighPass(sampleRateHz, 2000.0, 0.7071)
         // < 48 Hz infrasonic excursion monitor for small tablet speakers
@@ -312,8 +312,8 @@ class SubBass : DspStage {
             // Double bass favors pure pitch-locked 2nd harmonic; rumble/explosion retain subtle 3rd weight
             val h2W = 0.80 + 0.14 * doubleBassW + 0.10 * explosionW
             val h3W = 0.34 * (1.0 - 0.55 * doubleBassW)
-            // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 158 Hz keeps vocal body 100% pure
-            val phaseLock = 0.16 * gn * hx
+            // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 142 Hz keeps vocal body 100% pure
+            val phaseLock = 0.22 * gn * hx
             val bandHarm = quadHarmBp.process(h2W * h2 + h3W * h3 + phaseLock)
             val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
             val subScale = (frame.subBoostSm / 0.24).coerceIn(0.32, lk.quadCap)
@@ -349,7 +349,7 @@ class SubBass : DspStage {
 
         // Dedicated Sub-Bus Anti-IMD Limiter (catches massive sub peaks before they can intermodulate voices)
         if (isNextOrCustom) {
-            val subCeil = 0.56 + 0.22 * subArticEnv
+            val subCeil = 0.60 + 0.20 * subArticEnv
             val subPk = max(abs(subTotalL), abs(subTotalR))
             val subTgt = if (subPk > subCeil) subCeil / subPk else 1.0
             if (subTgt < subLimGain) subLimGain = subTgt else subLimGain += subLimRel * (subTgt - subLimGain)

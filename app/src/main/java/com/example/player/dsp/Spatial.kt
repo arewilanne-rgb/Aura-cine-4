@@ -284,17 +284,17 @@ class Spatial : DspStage {
         frame.sceneRespLive = sceneResp
         val respWidthMul = when (respMode) {
             2 -> (1.0 + 0.36 * sceneResp).coerceIn(0.70, 1.40)
-            1 -> (1.0 + 0.18 * sceneResp).coerceIn(0.84, 1.20)
+            1 -> (1.0 + 0.20 * sceneResp).coerceIn(0.83, 1.22)
             else -> 1.0
         }
         val respAmbMul = when (respMode) {
             2 -> (1.0 + 0.44 * sceneResp).coerceIn(0.64, 1.48)
-            1 -> (1.0 + 0.22 * sceneResp).coerceIn(0.80, 1.24)
+            1 -> (1.0 + 0.28 * sceneResp).coerceIn(0.76, 1.30)
             else -> 1.0
         }
         val respXtcMul = when (respMode) {
             2 -> (1.0 + 0.26 * sceneResp).coerceIn(0.76, 1.28)
-            1 -> (1.0 + 0.14 * sceneResp).coerceIn(0.86, 1.15)
+            1 -> (1.0 + 0.17 * sceneResp).coerceIn(0.84, 1.18)
             else -> 1.0
         }
 

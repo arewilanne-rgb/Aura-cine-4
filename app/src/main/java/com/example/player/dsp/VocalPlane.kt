@@ -122,7 +122,7 @@ class VocalPlane : DspStage {
         val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
 
         val voiceChestSpanDb = chestSpanDb(voiceNorm, isV66)
-        val baseChestGainDb = ((if (isNextOrCustom) 0.35 else 1.0) * voiceChestSpanDb + look.chestExtraDb)
+        val baseChestGainDb = ((if (isNextOrCustom) 0.26 else 1.0) * voiceChestSpanDb + look.chestExtraDb)
             .coerceIn(-2.0, 6.4)
         val tgtV66ClarityDb = if (isNextOrCustom) (1.45 + 1.50 * voiceNorm + look.v66ClarityExtraDb).coerceIn(-1.5, 5.0) else 0.0
         val tgtPresenceDb = ((1.8 + 3.2 * voiceNorm) * (if (isNextOrCustom) 1.16 else 0.90) + look.presExtraDb)
@@ -279,7 +279,7 @@ class VocalPlane : DspStage {
     /** Control-rate (/64) dynamic gating for 175 Hz chest, 330 Hz warmth & 2050 Hz gentle presence across all modes. */
     fun updateControlRate(frame: DspFrame) {
         val chestVoicePortion = if (frame.isNextOrCustom) {
-            frame.voiceChestSpanDb * (0.35 + 0.65 * frame.vocGateSmooth)
+            frame.voiceChestSpanDb * (0.26 + 0.74 * frame.vocGateSmooth)
         } else {
             frame.voiceChestSpanDb
         }

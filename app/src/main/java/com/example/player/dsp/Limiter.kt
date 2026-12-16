@@ -39,12 +39,15 @@ class Limiter : DspStage {
     // Headphone 7.6 kHz pinna elevation notch
     private val hrtfPinnaNotch = StereoBiquad()
 
-    // Aura Next speakers-only dynamic ear-fatigue presence shield (2.8–4.8 kHz; 0 dB on calm/normal dialogue)
+    // Aura Next speakers-only dynamic ear-fatigue presence shield (2.2–4.3 kHz frontal glare; 0 dB on calm/normal dialogue)
     private val fatigueBand = StereoBiquad()
+    // Aura Next speakers-only silky 8.8 kHz air shelf (linear on calm scenes, smoothly eases off during harsh glare)
+    private val calmAirBand = StereoBiquad()
     private var fatigueFastAtk = 0.00083; private var fatigueFastRel = 0.00015
     private var fatigueSlowAtk = 0.000013; private var fatigueSlowRel = 0.000026
     private var fatigueFastEnv = 0.0; private var fatigueSlowEnv = 0.0
     private var fatigueShieldSm = 0.0
+    private var calmAirMixSm = 0.0
     // Aura Next speakers-only phase-coherent 1-pole <60 Hz cone excursion guard (0 dB on normal audio, monotonic trim on heavy rumble)
     private var excLpA = 0.00782
     private var excLpL = 0.0; private var excLpR = 0.0
@@ -183,7 +186,8 @@ class Limiter : DspStage {
         dirLr4.configure(sampleRateHz)
         addLr4.configure(sampleRateHz)
         hrtfPinnaNotch.setPeaking(sampleRateHz, 7600.0, 2.60, -2.0)
-        fatigueBand.setBandPass(sampleRateHz, 3500.0, 1.15)
+        fatigueBand.setBandPass(sampleRateHz, 3100.0, 1.05)
+        calmAirBand.setHighShelf(sampleRateHz, 10000.0, 0.85, 1.20)
         fatigueFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.025))
         fatigueFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         fatigueSlowAtk = 1.0 - exp(-1.0 / (sampleRateHz * 1.600))
@@ -241,7 +245,8 @@ class Limiter : DspStage {
         for (i in 0 until 5) roomEqBiquads[i].resetState()
         hrtfPinnaNotch.resetState()
         fatigueBand.resetState()
-        fatigueFastEnv = 0.0; fatigueSlowEnv = 0.0; fatigueShieldSm = 0.0
+        calmAirBand.resetState()
+        fatigueFastEnv = 0.0; fatigueSlowEnv = 0.0; fatigueShieldSm = 0.0; calmAirMixSm = 0.0
         excLpL = 0.0; excLpR = 0.0; excEnv = 0.0
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
@@ -352,7 +357,7 @@ class Limiter : DspStage {
             val nonLowL = dirL + shareMidSm * addMidL + shareHighSm * addHighL
             val nonLowR = dirR + shareMidSm * addMidR + shareHighSm * addHighR
             val lowTgt = computeGainShare(nonLowL, nonLowR, shareLowSm * addLowL, shareLowSm * addLowR, bbCeil * 0.94)
-            lowTrimSm += (if (lowTgt < lowTrimSm) shareAtk else shareRel * 0.25) * (lowTgt - lowTrimSm)
+            lowTrimSm += (if (lowTgt < lowTrimSm) shareAtk else shareRel * 0.68) * (lowTgt - lowTrimSm)
 
             val ambCandL = shareMidSm * addMidL + shareHighSm * addHighL
             val ambCandR = shareMidSm * addMidR + shareHighSm * addHighR
@@ -433,15 +438,26 @@ class Limiter : DspStage {
 
             val fL = fatigueBand.processL(outL)
             val fR = fatigueBand.processR(outR)
-            val fAbs = max(abs(fL), abs(fR))
+            val fMid = 0.5 * (fL + fR)
+            // Weight toward frontal glare (Mid) so pure off-screen 3D Side cues stay un-dulled
+            val fAbs = max(abs(fMid), 0.72 * max(abs(fL), abs(fR)))
             fatigueFastEnv += (if (fAbs > fatigueFastEnv) fatigueFastAtk else fatigueFastRel) * (fAbs - fatigueFastEnv)
             fatigueSlowEnv += (if (fAbs > fatigueSlowEnv) fatigueSlowAtk else fatigueSlowRel) * (fAbs - fatigueSlowEnv)
             val fatigueDriver = max(fatigueFastEnv * 0.75, fatigueSlowEnv * 1.15)
-            val shieldTgt = 0.28 * smoothStep(0.20, 0.38, fatigueDriver)
+            val shieldTgt = 0.35 * smoothStep(0.165, 0.32, fatigueDriver)
             fatigueShieldSm += (if (shieldTgt > fatigueShieldSm) fatigueFastAtk else fatigueFastRel) * (shieldTgt - fatigueShieldSm)
             if (fatigueShieldSm > 1e-4) {
                 outL -= fatigueShieldSm * fL
                 outR -= fatigueShieldSm * fR
+            }
+            // Silky >8.8 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
+            val airTgt = 0.85 * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm))
+            calmAirMixSm += fatigueFastRel * (airTgt - calmAirMixSm)
+            val airL = calmAirBand.processL(outL)
+            val airR = calmAirBand.processR(outR)
+            if (calmAirMixSm > 1e-4) {
+                outL += calmAirMixSm * (airL - outL)
+                outR += calmAirMixSm * (airR - outR)
             }
         } else {
             excLpL *= 0.98
@@ -450,6 +466,13 @@ class Limiter : DspStage {
             fatigueFastEnv *= 0.98
             fatigueSlowEnv *= 0.98
             fatigueShieldSm *= 0.98
+            calmAirMixSm *= 0.98
+            if (calmAirMixSm > 1e-4) {
+                val airL = calmAirBand.processL(outL)
+                val airR = calmAirBand.processR(outR)
+                outL += calmAirMixSm * (airL - outL)
+                outR += calmAirMixSm * (airR - outR)
+            }
         }
 
         // BS.1770-4 K-Weighted energy integration (time-aligned Reference B vs Processed)
