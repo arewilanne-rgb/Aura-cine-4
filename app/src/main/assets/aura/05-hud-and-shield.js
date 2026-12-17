@@ -257,7 +257,7 @@
       var sr = (isFinite(+sampleRate) && +sampleRate > 0) ? +sampleRate : 48000;
       var baseImm = hasImmersion ? (sr > 96000 ? 2048 : sr > 50000 ? 1024 : 512) : 0;
       var isNextMode = hasImmersion && (mode === "next" || mode === "custom");
-      var laFrames = isNextMode ? Math.max(48, Math.min(128, Math.round(0.002 * sr))) : 0;
+      var laFrames = isNextMode ? Math.max(8, Math.round(0.002 * sr)) : 0;
       var envFrames = hasProtector ? Math.max(1, Math.round(0.004 * sr)) : 0;
       return baseImm + laFrames + envFrames;
     }
@@ -1722,6 +1722,7 @@
     upTicks: 0,
     cooldownTicks: 0,
     lastTickAt: 0,
+    prevCtxTime: -1,
     prevDropped: 0,
     prevTotal: 0,
     prevVid: null,
@@ -1735,6 +1736,7 @@
       cpuGov.downTicks = 0;
       cpuGov.upTicks = 0;
       cpuGov.prevVid = null;
+      cpuGov.prevCtxTime = -1;
       return;
     }
     var jankMs = Math.max(0, elapsed - 500);
@@ -1765,10 +1767,23 @@
         }
       } catch (e) {}
     }
-    var outLat = (ctx && isFinite(ctx.outputLatency)) ? ctx.outputLatency : 0;
-    var heavy = dropRatio >= 0.08 || jankMs >= 260;
-    var mild = dropRatio >= 0.03 || jankMs >= 130 || outLat > 0.14;
-    var calm = dropRatio <= 0.008 && jankMs <= 55 && outLat <= 0.095;
+    // Dissocier la latence de sortie fixe (Bluetooth 150-250 ms) d'une surcharge réelle :
+    // seul un vrai glissement d'horloge audio (underrun), des pertes d'images ou un jank persistant réduisent le palier.
+    var audioSlipMs = 0;
+    if (ctx && ctx.state === "running" && isFinite(ctx.currentTime)) {
+      if (cpuGov.prevCtxTime >= 0 && elapsed >= 250 && elapsed <= 2500) {
+        var dAudioMs = (ctx.currentTime - cpuGov.prevCtxTime) * 1000;
+        if (dAudioMs >= 0 && dAudioMs < elapsed + 200) {
+          audioSlipMs = Math.max(0, elapsed - dAudioMs);
+        }
+      }
+      cpuGov.prevCtxTime = ctx.currentTime;
+    } else {
+      cpuGov.prevCtxTime = -1;
+    }
+    var heavy = dropRatio >= 0.08 || jankMs >= 260 || audioSlipMs >= 140;
+    var mild = dropRatio >= 0.03 || jankMs >= 130 || audioSlipMs >= 70;
+    var calm = dropRatio <= 0.008 && jankMs <= 55 && audioSlipMs <= 25;
     if (cpuGov.cooldownTicks > 0) {
       cpuGov.cooldownTicks--;
       return;

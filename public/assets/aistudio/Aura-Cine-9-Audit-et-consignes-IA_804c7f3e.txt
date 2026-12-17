@@ -1,0 +1,254 @@
+AURA CINÉ NEXT — AUDIT DE L’ARCHIVE (9) ET CONSIGNES POUR LA PROCHAINE VERSION
+17 décembre 2026  |  Galaxy Tab S8 Ultra, quatre haut-parleurs en paysage
+
+Projet reçu — Aura-cine-4-main (9).zip
+Fichier mesuré — app/src/main/assets/aura/03-worklet-immersion.js
+SHA-256 — d0f9495be555d3b257bfad57dc19537ab763bb063e9b2fe67e3dafdc7b403d1a
+
+MISSION POUR L’IA QUI REPREND LE PROJET
+
+Pars de cette archive. Conserve la nouvelle ouverture de la scène, le réglage
+des voix, la respiration musicale et le suivi des coupes. La priorité est de
+réduire le grave ajouté aux accalmies sans affaiblir les impacts. Travaille
+sur le profil Next des haut-parleurs. Garde v66 et Actuel comme références.
+Isole chaque essai et conserve seulement les changements validés. Évite de
+modifier globalement le volume, la largeur ou le réglage utilisateur de basse.
+
+1. MESURES REPRODUITES SUR LES VRAIS EXTRAITS
+
+A  01_combat_cour.mp4
+B  03_dialogue_interieur.mp4
+C  05_piege_generique_musique.mp4
+
+En LU, dynamique LRA                       A        B        C
+Source                                   15,0      9,2     11,2
+v66                                      14,8      9,3     11,6
+Next (8)                                 10,6      8,5     12,3
+Next (9)                                 10,2      9,5     12,1
+
+Variation Side/Mid en dB vs source         A        B        C
+v66                                     +0,82    -1,85    +1,95
+Next (8)                                -1,85    -5,38    -1,19
+Next (9)                                +0,29    -3,01    +0,32
+
+Les côtés regagnent 2,37 dB par rapport au centre sur B. La musique retrouve
+un peu plus que la largeur de la source sur C. Side/Mid est un indicateur
+d’équilibre, à compléter par une écoute du centre et un contrôle en mono.
+
+Sortie isolée de Next (9)                  A        B        C
+Niveau intégré, LUFS                    -17,6    -22,4    -24,3
+Crête vraie avec A/B, dBTP               -1,2     -5,9     -4,1
+Crête vraie sans A/B, dBTP               -1,1     -1,7     -1,2
+
+Les trois rendus v66 des deux archives sont identiques octet pour octet.
+Le processeur Kotlin hors ligne et le moteur de mouvement n’ont pas changé.
+Les deux fichiers du moteur Web modifiés sont 03-worklet-immersion.js et
+05-hud-and-shield.js. Vérifie le chemin réellement actif avant tout portage.
+
+2. PRINCIPAL ÉCART À RÉSOUDRE — LE GRAVE DU COMBAT
+
+À niveau intégré égalisé, les 15 % de fenêtres calmes du combat sont environ
+4,1 dB plus hauts avec Next (9) qu’avec v66. Les 15 % de fenêtres fortes
+diffèrent d’environ -0,3 dB. Les fenêtres sont choisies sur la source,
+puis réutilisées aux mêmes instants. Examiner en priorité 23–33 s et 42–45 s.
+
+Dans _processSubBassBus, neutraliser temporairement subAdd seul a fait passer
+la LRA de 10,2 à 15,1 LU. Le rapport Side/Mid est alors monté à +4,91 dB
+par rapport à la source. Écarter cette solution qui change trop l’équilibre.
+Ce test désigne le renfort de grave et ses interactions avec la chaîne comme
+première piste. Il ne prouve pas qu’un seul composant explique tout.
+
+3. ESSAI DE DOSAGE PROGRESSIF — HORS DU PROJET
+
+Un essai en mémoire a conservé le grave direct et dosé seulement subAdd
+après sa saturation douce et avant les calculs de partage de gain.
+La puissance observée vient de lowL0 et lowR0, en entrée de ce bus.
+Voici le calcul testé à 48 kHz, avec P initialisée à zéro.
+
+  P += 0.0001 * (0.5 * (lowL0*lowL0 + lowR0*lowR0) - P)
+  renfort = 0.24 + 0.76 * ss(0.001, 0.013, P)
+  subAddEssai = subAddActuel * renfort
+
+ss désigne la fonction de transition douce déjà présente dans le moteur.
+Pour reproduire la constante temporelle aux autres fréquences, tester
+alpha = 1 - exp(-1 / (0.2083 * sampleRate)). Le calculer hors boucle.
+Initialiser et réinitialiser P avec les autres états du DSP. Ne pas appliquer
+cette formule aux autres profils ou au casque sans comparaison indépendante.
+
+Résultats de l’essai appliqué en continu, à écarter comme réglage général
+
+                                         A        B        C
+Dynamique LRA, LU                       15,2     10,4     11,0
+Variation Side/Mid vs source, dB       +1,81    -1,91    +4,47
+Écart intégré vs v66, LU              +0,326   +0,275   -0,149
+
+Cet essai révèle un compromis important. Le contraste revient sur A, mais
+le rapport latéral/central sur C augmente de 4,15 dB par rapport à Next (9).
+À l’écoute, vérifier particulièrement le poids des notes centrales et des
+cordes graves. Ne pas adopter une correction sur la seule foi de la LRA.
+
+ESSAI À PRIVILÉGIER — CONDITIONNER LE RENFORT À L’HISTORIQUE DU SIGNAL
+
+Un deuxième essai en mémoire limite l’intervention aux accalmies qui suivent
+un passage puissant. Il conserve le renfort quand l’énergie grave redevient
+importante. Il remplace la formule du premier essai. Ne pas cumuler les deux.
+
+Reproduction de l’expérience à 48 kHz, pour le profil Next sur haut-parleurs
+  • Après lecture et validation des échantillons d’entrée l et r
+    preP += 0.0001 * (0.5 * (l*l + r*r) - preP)
+    peakHist = max(preP, peakHist * 0.99999861)
+  • Dans le bus grave, avant subAdd
+    P += 0.0001 * (0.5 * (lowL0*lowL0 + lowR0*lowR0) - P)
+    reduction = 0.70 * ss(0.010, 0.032, peakHist) * (1 - ss(0.001, 0.013, P))
+    subAddEssai = (1 - reduction) * subAddActuel
+
+Initialiser P, preP et peakHist à zéro. Le coefficient de mémoire équivaut
+à environ 15 secondes. Le rendre indépendant de la fréquence avec
+exp(-1 / (15 * sampleRate)). Comparer la reprise après silence, le saut
+dans la vidéo, le changement de piste et le passage casque/haut-parleurs.
+Préserver l’attaque de la première frappe après une accalmie.
+
+Résultats du deuxième essai               A        B        C
+Dynamique LRA, LU                       13,9      9,5     12,1
+Variation Side/Mid vs source, dB       +0,84    -3,01    +0,32
+Écart intégré vs v66, LU              -0,136   +0,019   +0,142
+Crête réelle, dBTP                      -1,2     -5,9     -4,1
+
+Sur A, les passages faibles se rapprochent de v66. L’écart moyen de +4,1 dB
+tombe à +1,2 dB après égalisation du niveau global. Sur B, les échantillons
+changent légèrement mais la différence de niveau intégré par rapport à
+Next (9) ne dépasse pas 0,002 LU. Sur C, le rendu reste identique bit à bit.
+
+LIMITE IMPORTANTE — Ce réglage dépend du niveau de la bande-son.
+
+En divisant par deux l’amplitude du fichier A avant traitement (-6,02 dB),
+Next (9) donne 13,0 LU et la variante 12,9 LU. Le bénéfice disparaît.
+C’est un changement du niveau d’entrée. Le volume de la tablette reste
+hors de cette expérience. Garder la variante comme prototype, à affiner.
+
+Prochaine expérience recommandée
+  1. Comparer les seuils fixes à une mesure du contraste relatif entre
+     énergie actuelle et historique de la scène, avec un seuil minimal
+     pour éviter de déclencher sur du bruit ou un silence.
+  2. Séparer attaque et corps du grave. Préserver le premier choc. Réduire
+     la partie tenue qui continue à remplir les intervalles calmes.
+  3. Rejouer A au niveau original, à -3, -6 et -10 dB, puis vérifier un autre
+     film et une musique avec une vraie montée orchestrale. Ne jamais
+     reconnaître un extrait par son nom, sa durée ou un instant précis.
+  4. Viser au moins 13,5 LU sur A original, conserver le gain musical de (9)
+     et vérifier en aveugle le poids des impacts sur les haut-parleurs.
+     Rejeter le changement si les basses deviennent sèches ou si les voix
+     perdent de la présence malgré de bonnes mesures.
+
+4. TROIS CORRECTIONS TECHNIQUES CIBLÉES
+
+A. Qualité automatique et Bluetooth
+Le gouverneur cpuQualityTier est maintenant connecté. Sur une simulation
+de 60 secondes à 24 images/s, sans perte d’image et avec une cadence
+régulière de 500 ms, une latence de sortie fixe de 150 ms ou de 180 ms
+fait descendre le niveau de 2 à 1 en 3 s. À 40 ms, il reste à 2.
+La condition de récupération exige au plus 95 ms. Une latence stable liée
+à la sortie peut donc maintenir la qualité réduite sans surcharge réelle.
+Ce test simule la sortie et ne constitue pas une mesure sur les écouteurs.
+
+Dans updateCpuQualityGovernor, dissocier le délai de sortie permanent des
+symptômes de surcharge. Vérifier les pertes d’images, les retards persistants
+du minuteur et si possible les interruptions audio. Préserver l’hystérésis.
+Tester une sortie à 180 ms stable, une surcharge brève, une surcharge
+prolongée et le retour à la normale. Vérifier aussi les transitions Velvet
+16/12/8 contributions et la continuité de la réverbération.
+
+B. Alignement des délais
+Dans computeLightLatencyFrames, le calcul du graphe correspond au délai
+du processeur Next à 44,1 et 48 kHz, soit 600 et 608 échantillons avant la
+protection d’enveloppe. À 96 kHz, il prévoit 1 152 échantillons, alors que
+vfN + laLen en demande 1 216. Le plafond de 128 échantillons du graphe
+explique les 64 échantillons manquants, soit 0,67 ms.
+Utiliser une même règle d’anticipation pour le moteur et le graphe. Tester
+par impulsions les chemins avant, arrière et direct en 5.1 matricé, ainsi
+que les bascules Next, Sur-Mesure, v66 et Référence. Ne pas ajouter de
+retard aux modes déjà alignés. Viser un écart résiduel d’un échantillon
+au maximum. Vérifier le taux réellement utilisé par la tablette.
+
+C. Détection vocale sur un effet sans parole
+Dans Explosion_burst du nouveau banc, le signal ne contient qu’une sinusoïde
+à 42 Hz et du bruit amorti, identiques à gauche et à droite. dlgConf atteint
+0,972. Il dépasse 0,8 pendant environ 123 ms, contre 267 ms dans (8).
+Cette valeur interne ne mesure pas directement une gêne audible. Le test
+existant contrôle la détection d’impact, mais pas ce faux positif vocal.
+Mesurer le gain réellement appliqué au centre et la réduction des côtés.
+Ajouter des cas explosion seule et explosion avec voix simultanée. Éviter
+un verrouillage global du détecteur sur tous les impacts.
+
+5. CONTRÔLES À CONSERVER
+
+• La réaction aux coupes ctrl[5] atteint toujours 83,1 % du déplacement
+  en 16 ms contre 29,9 % sans signal. Vérifier aussi les panoramiques,
+  les occultations et les changements de locuteur sur vidéo réelle.
+• Velvet conserve 68 % d’énergie précoce et 32 % tardive. Sur le test
+  interne de fin de réplique, l’amortissement passe de -3,52 à -1,99 dB.
+  Écouter la dernière syllabe et la résonance de la pièce à volume égal
+  avant de décider s’il faut intervenir.
+• Le niveau A/B de l’archive (9) est bien ajusté sur les extraits. Les
+  écarts Next moins v66 sont -0,192 LU, +0,021 LU et +0,142 LU. Conserver
+  une valeur absolue au plus égale à 0,30 LU par extrait. Mesurer aussi
+  les crêtes après les effets placés en aval. Cible de -1 dBTP maximum.
+
+6. REPRODUCTION ET VALIDATION
+
+Utiliser le processeur Web isolé à 48 kHz, en stéréo flottante, blocs de
+128 trames, avec une instance neuve par fichier et par mode. Aucun signal
+de commande vidéo pour cette première comparaison. Puis tester le graphe
+complet séparément. Paramètres du banc exprimés en notation JavaScript.
+
+  immersion=0.54, voice=0.66, bloom=0.49, reflections=0.07, subBody=0.1584
+  speakerMode=1, dolby20=1, volNorm=0.6, lookMode=0
+  dist=0.55, dolbyAssist=true, s8uCal=true, landscape=true, abMatch=true
+  cal.mode="next" puis "v66"
+  cal.voiceBody=1, cal.sighDetail=1, cal.planeSep=1, cal.ambClarity=1,
+  cal.subImpact=1
+
+Mesurer avec FFmpeg ebur128=peak=true et utiliser les métadonnées ebur128
+pour les écarts de niveau fins. Pour chaque fichier, calculer 10 log10 du
+rapport entre énergie de (L-R)/2 et énergie de (L+R)/2, puis soustraire
+le rapport obtenu sur la source. Pour les passages faibles et forts, employer
+les fenêtres de 3 s par pas de 100 ms, hors démarrage et sous réserve d’un
+niveau source supérieur à -45 LUFS. Égaliser ensuite le niveau d’écoute par
+gain fixe, sans compression supplémentaire.
+
+Lancer depuis la racine du projet
+
+  node scripts/check-immersion.cjs
+  node scripts/dsp-impact-report.mjs
+  node scripts/test-web-dsp.mjs
+  node scripts/bench-7points.mjs --assert
+
+Le dernier programme utilise des scènes synthétiques. Le combat synthétique
+donne une LRA de 18,76 LU pour Next et 19,81 LU pour v66. Sur le vrai combat,
+l’écart est beaucoup plus marqué. Ajouter les trois extraits réels au
+protocole local et au moins un quatrième extrait indépendant. Si les fichiers
+manquent, signaler la limite. Garder les références antérieures pour comparer
+les résultats avant toute mise à jour des valeurs de référence.
+
+Bilan de l’archive reçue
+
+Les 35 tests Web, les 16 contrôles de régression et les 3 contrôles
+d’immersion passent. Le banc synthétique à sept points passe aussi avec
+ses assertions activées. Pour accélérer cette dernière exécution, les
+objets globaux du processeur ont été fournis comme paramètres locaux
+dans la machine virtuelle Node. Les calculs DSP et les assertions restent
+inchangés. Ces succès concernent l’archive reçue. Les deux variantes
+expérimentales sont des essais distincts sur les extraits.
+
+Aucune modification n’a été intégrée au projet. Aucune écoute physique,
+compilation Android ou mesure de consommation sur la tablette n’a été
+effectuée pendant cet audit. Les simulations ne prédisent pas à elles
+seules la qualité perçue ni les pertes d’images en lecture réelle.
+
+Livrables attendus pour la prochaine itération
+
+Fournir un correctif isolé, les résultats avant/après sur chaque extrait,
+les compromis constatés, les essais rejetés et les contrôles restant à faire
+sur appareil. Pour les comparaisons d’écoute, fournir des rendus de même
+durée, alignés dans le temps, à niveau égal et sans écrêtage. Confirmer
+séparément que la version Android compile et que les tests natifs passent.

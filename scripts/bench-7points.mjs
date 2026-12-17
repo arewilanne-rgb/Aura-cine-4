@@ -42,17 +42,18 @@ function loadWorkletClass(fsRate = 48000) {
   const scopeIdx = rawPrefix.indexOf("// === TRAVERSEE_IMMERSION_SCOPE ===");
   const src = (scopeIdx >= 0 ? rawPrefix.slice(scopeIdx) + "\n" : "") + full.slice(clsStart, regEnd + regStr.length);
   let Cls = null;
-  const ctx = {
-    sampleRate: fsRate,
-    AudioWorkletProcessor: class {
-      constructor() {
-        this.port = { onmessage: null, postMessage: () => {} };
-      }
-    },
-    registerProcessor: (_name, c) => { Cls = c; },
-    Math, Float32Array, Float64Array, Int32Array, Uint32Array, Array, Object, Number, isFinite, isNaN, console,
-  };
-  vm.runInNewContext(src, ctx);
+  const wrapped = `(function(sampleRate, AudioWorkletProcessor, registerProcessor, Math, Float32Array, Float64Array, Int32Array, Uint32Array, Int8Array, Uint16Array, Array, Object, Number, isFinite, isNaN, console){\n${src}\n})`;
+  const fn = vm.runInNewContext(wrapped, {});
+  class BaseProc {
+    constructor() {
+      this.port = { onmessage: null, postMessage: () => {} };
+    }
+  }
+  fn(
+    fsRate, BaseProc, (_name, c) => { Cls = c; },
+    Math, Float32Array, Float64Array, Int32Array, Uint32Array, Int8Array, Uint16Array,
+    Array, Object, Number, isFinite, isNaN, console
+  );
   return Cls;
 }
 
@@ -62,17 +63,17 @@ function loadAuraSceneClass(fsRate = 48000) {
   const end = src.indexOf(regStr);
   const chunk = src.slice(0, end + regStr.length);
   let Cls = null;
-  const ctx = {
-    sampleRate: fsRate,
-    AudioWorkletProcessor: class {
-      constructor() {
-        this.port = { onmessage: null, postMessage: () => {} };
-      }
-    },
-    registerProcessor: (_name, c) => { Cls = c; },
-    Math, Float32Array, Float64Array, Int32Array, Uint32Array, Array, Object, Number, JSON, isFinite, isNaN, console,
-  };
-  vm.runInNewContext(chunk, ctx);
+  const wrapped = `(function(sampleRate, AudioWorkletProcessor, registerProcessor, Math, Float32Array, Float64Array, Int32Array, Uint32Array, Array, Object, Number, JSON, isFinite, isNaN, console){\n${chunk}\n})`;
+  const fn = vm.runInNewContext(wrapped, {});
+  class BaseProc {
+    constructor() {
+      this.port = { onmessage: null, postMessage: () => {} };
+    }
+  }
+  fn(
+    fsRate, BaseProc, (_name, c) => { Cls = c; },
+    Math, Float32Array, Float64Array, Int32Array, Uint32Array, Array, Object, Number, JSON, isFinite, isNaN, console
+  );
   return Cls;
 }
 
@@ -468,7 +469,7 @@ function measureImpulseLatency(fsRate, mode, strictRef = false, refBypass = fals
     subBody: new Float32Array([0.1584]), speakerMode: new Float32Array([1]),
     dolby20: new Float32Array([1]), volNorm: new Float32Array([0.6]), lookMode: new Float32Array([0]),
   };
-  const N = 4096, impPos = 1024;
+  const N = 8192, impPos = 2048;
   const outL = new Float32Array(N);
   const bInL = new Float32Array(128), bInR = new Float32Array(128);
   const bOutL = new Float32Array(128), bOutR = new Float32Array(128);
@@ -628,7 +629,7 @@ function runLatencyAlignmentCheck() {
   if (!fnMatch) throw new Error("computeLightLatencyFrames not found in 05-hud-and-shield.js");
   const computeLightLatencyFrames = vm.runInNewContext(`(${fnMatch[0]})`, { Math, isFinite });
   const rows = [];
-  for (const fsRate of [44100, 48000]) {
+  for (const fsRate of [44100, 48000, 96000]) {
     const lNext = measureImpulseLatency(fsRate, "next", false, false);
     const lStrict = measureImpulseLatency(fsRate, "next", true, false);
     const lV66 = measureImpulseLatency(fsRate, "v66", false, false);
@@ -739,11 +740,11 @@ function runCpuTierCheck(WorkletClass) {
   const hudSrc = fs.readFileSync(path.join(ROOT, "app/src/main/assets/aura/05-hud-and-shield.js"), "utf8");
   const govMatch = hudSrc.match(/var cpuGov = \{[\s\S]*?\n  function updateCpuQualityGovernor\([\s\S]*?\n  \}/);
   if (!govMatch) throw new Error("updateCpuQualityGovernor not found in 05-hud-and-shield.js");
-  let simNow = 1000, applyCalls = 0, simTotal = 0, simDrop = 0;
+  let simNow = 1000, simCtxTime = 1.0, applyCalls = 0, simTotal = 0, simDrop = 0;
   const govSandbox = {
     performance: { now: () => simNow },
     document: { hidden: false },
-    ctx: { outputLatency: 0.04 },
+    ctx: { outputLatency: 0.18, get currentTime() { return simCtxTime; } },
     chains: [{ apply: () => { applyCalls++; } }],
     Math, isFinite,
   };
@@ -752,25 +753,32 @@ function runCpuTierCheck(WorkletClass) {
     paused: false, ended: false, currentSrc: "https://test/v.mp4",
     getVideoPlaybackQuality: () => ({ totalVideoFrames: simTotal, droppedVideoFrames: simDrop }),
   }];
-  // Baseline tick
+  // Baseline tick + 12 calm ticks at steady 180 ms Bluetooth latency -> MUST stay at Tier 2
   govSandbox.updateCpuQualityGovernor(mockVid, true);
+  let minTierBt180 = 2;
+  for (let t = 0; t < 12; t++) {
+    simNow += 500; simCtxTime += 0.5; simTotal += 25;
+    govSandbox.updateCpuQualityGovernor(mockVid, true);
+    if (govSandbox.cpuGov.tier < minTierBt180) minTierBt180 = govSandbox.cpuGov.tier;
+  }
   // Brief 2-tick spike must NOT downscale (hysteresis)
-  for (let t = 0; t < 2; t++) { simNow += 500; simTotal += 25; simDrop += 3; govSandbox.updateCpuQualityGovernor(mockVid, true); }
+  for (let t = 0; t < 2; t++) { simNow += 500; simCtxTime += 0.5; simTotal += 25; simDrop += 3; govSandbox.updateCpuQualityGovernor(mockVid, true); }
   const tierAfterBriefSpike = govSandbox.cpuGov.tier;
   // Sustained mild drop (4%) for 8 ticks -> downscale 2 -> 1
-  for (let t = 0; t < 8; t++) { simNow += 500; simTotal += 25; simDrop += 1; govSandbox.updateCpuQualityGovernor(mockVid, true); }
+  for (let t = 0; t < 8; t++) { simNow += 500; simCtxTime += 0.5; simTotal += 25; simDrop += 1; govSandbox.updateCpuQualityGovernor(mockVid, true); }
   const tierAfterSustainedMild = govSandbox.cpuGov.tier;
   // Cooldown (8 ticks) + sustained heavy drop (12%) -> downscale 1 -> 0
-  for (let t = 0; t < 16; t++) { simNow += 500; simTotal += 25; simDrop += 3; govSandbox.updateCpuQualityGovernor(mockVid, true); }
+  for (let t = 0; t < 16; t++) { simNow += 500; simCtxTime += 0.5; simTotal += 25; simDrop += 3; govSandbox.updateCpuQualityGovernor(mockVid, true); }
   const tierAfterHeavy = govSandbox.cpuGov.tier;
-  // Recovery: cooldown (8) + calm hold (24) -> upscale 0 -> 1
-  for (let t = 0; t < 34; t++) { simNow += 500; simTotal += 25; govSandbox.updateCpuQualityGovernor(mockVid, true); }
+  // Recovery at steady 180 ms Bluetooth latency: cooldown (8) + calm hold (24) -> upscale 0 -> 1
+  for (let t = 0; t < 34; t++) { simNow += 500; simCtxTime += 0.5; simTotal += 25; govSandbox.updateCpuQualityGovernor(mockVid, true); }
   const tierAfterCalm1 = govSandbox.cpuGov.tier;
 
   return {
     nonFinite,
     maxSwitchStep: +maxSwitchStep.toFixed(4),
     midDiffTier2vs0Db: +midDiffTier2vs0Db.toFixed(3),
+    minTierBt180,
     tierAfterBriefSpike,
     tierAfterSustainedMild,
     tierAfterHeavy,
@@ -859,15 +867,16 @@ if (ASSERT) {
   // Point 3: Music Side/Mid breadth & reduced false dialogue
   check(sceneResults.C_music.smNext >= sceneResults.C_music.smV66 + 0.3, `Point 3: C_music Side/Mid should exceed v66 +0.3 dB (got ${(sceneResults.C_music.smNext - sceneResults.C_music.smV66).toFixed(2)} dB)`);
   check(sceneResults.C_music.avgDlg <= 0.22, `Point 3: C_music avgDlg false positive > 0.22 (${sceneResults.C_music.avgDlg.toFixed(3)})`);
-  // Point 4b: Latency alignment <= 1 sample @ 44.1 & 48 kHz + 0 added latency on v66
+  // Point 4b: Latency alignment <= 1 sample @ 44.1, 48 & 96 kHz + 0 added latency on v66
   for (const r of latRows) {
-    check(r.errNext <= 1 && r.errV66 === 0 && r.errRef === 0 && r.lV66 === 512, `Point 4b: Latency alignment mismatch @${r.fsRate}Hz`);
+    const expV66 = r.fsRate >= 90000 ? 1024 : 512;
+    check(r.errNext <= 1 && r.errV66 === 0 && r.errRef === 0 && r.lV66 === expV66, `Point 4b: Latency alignment mismatch @${r.fsRate}Hz`);
   }
   // Point 5: Bass taxonomy & voice+kick + separate Attack/Body decay
   const byName = Object.fromEntries(bassRows.map((r) => [r.name, r]));
   check(byName.Contrabass_55Hz_held.maxDlg <= 0.05 && byName.Contrabass_55Hz_held.maxTdA <= 0.05, "Point 5: Contrabass false trigger");
   check(byName.Kick_60Hz_hits.maxBAtt >= 0.6 && byName.Kick_60Hz_hits.maxDlg <= 0.10, "Point 5: Kick taxonomy failed");
-  check(byName.Explosion_burst.maxBAtt >= 0.6 && byName.Explosion_burst.maxTdA >= 0.20, "Point 5: Explosion impact detection failed");
+  check(byName.Explosion_burst.maxBAtt >= 0.6 && byName.Explosion_burst.maxTdA >= 0.20 && byName.Explosion_burst.maxDlg <= 0.25, "Point 5: Explosion impact detection or vocal false-positive guard failed");
   check(byName.Engine_drone_70Hz.maxDlg <= 0.05 && byName.Engine_drone_70Hz.maxTdA <= 0.05, "Point 5: Engine drone false trigger");
   check(byName.Sub_riser_slow.maxDlg <= 0.05 && byName.Sub_riser_slow.maxTdA <= 0.05, "Point 5: Sub riser false trigger");
   check(byName.Deep_voice_105Hz.maxDlg >= 0.05 && byName.Deep_voice_105Hz.maxTdA <= 0.05, "Point 5: Deep voice 105 Hz not detected cleanly");
@@ -878,9 +887,9 @@ if (ASSERT) {
   check(motionRes.monoLeakDb <= -60, `Point 6: AuraScene mono leak too high (${motionRes.monoLeakDb} dB)`);
   check(motionRes.rightBiasDb >= 3.0, `Point 6: AuraScene right pan bias too weak (${motionRes.rightBiasDb} dB)`);
   check(motionRes.speakerCount >= 1, `Point 6: Speaker change detector did not trigger (${motionRes.speakerCount})`);
-  // Point 7: Click-free cpuQualityTier & governor hysteresis
+  // Point 7: Click-free cpuQualityTier & Bluetooth-safe governor hysteresis
   check(cpuRes.nonFinite === 0 && cpuRes.maxSwitchStep < 0.25 && cpuRes.midDiffTier2vs0Db <= 0.15, `Point 7: cpuQualityTier transition artifact (${JSON.stringify(cpuRes)})`);
-  check(cpuRes.tierAfterBriefSpike === 2 && cpuRes.tierAfterSustainedMild === 1 && cpuRes.tierAfterHeavy === 0 && cpuRes.tierAfterCalm1 === 1, `Point 7: Governor hysteresis failed (${JSON.stringify(cpuRes)})`);
+  check(cpuRes.minTierBt180 === 2 && cpuRes.tierAfterBriefSpike === 2 && cpuRes.tierAfterSustainedMild === 1 && cpuRes.tierAfterHeavy === 0 && cpuRes.tierAfterCalm1 === 1, `Point 7: Governor hysteresis failed (${JSON.stringify(cpuRes)})`);
 
   if (failures.length > 0) {
     console.error("\n[7-POINT ASSERTIONS FAILED]:");

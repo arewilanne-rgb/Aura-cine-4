@@ -98,6 +98,15 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
 2. **Relief 3D & séparation Voix / Musique / Combat** — `vocAdapt` invariant au niveau (`0.86 + 0.72 * bgMaskNeed`, zéro `totDb`), détecteur formantiel Mid cohérent `fSyllOsc` + garde Anti-Riser (`14.39x`, **863%** de marge), ambiances dialogue `+3.19 dB` et largeur musicale `+1.84 dB` (Side/Mid > `v66`).
 3. **Discriminations Basses/Impacts & Gouverneur `cpuQualityTier` adaptatif** — `Kick`, `Engine_drone` et `Sub_riser` à `dlg = 0` (plus aucun faux positif vocal), transitions de palier `2 <-> 1 <-> 0` lissées sans clic (`maxStep = 0.0235`, `midDiff = 0.035 dB`) pilotées par hystérésis dans `05-hud-and-shield.js`.
 4. **Dynamique & propreté sur vrais extraits WAV (`Personnalis__1/2/3.wav`)** — `0.000%` d'écrêtage doux, pics `<= 0.8733`, faux positifs dialogues sur `Personnalis_3` équilibré ramenés à `1.3%`.
+5. **Correctifs Audit (9) (Aura Next / Sur-Mesure uniquement, `v66`/`Actuel` `0.00e+0`)** —
+   - *Contrôle grave accalmies combat invariant au niveau* (`subPreP`/`subLowP` vs pics `subPeakHist`/`subLowPeakHist` 15 s, `musCalmProt`, relâchement 4 ms sur vrai impact `tdA`/`bAtt`, attaque 1er coup 100 % préservée) : valide de `0 dB` à `-10 dB` sans gonfler Side/Mid ni refroidir la musique orchestrale.
+   - *Gouverneur CPU compatible Bluetooth + Velvet 16/12/8 fondu* : remplacement de `outputLatency > 140 ms` par la dérive réelle d'horloge audio (`audioSlipMs`) et fondu `tierVnMidMix`/`tierVnLateMix`/`tierVnScale` sans clic (`ratio 1.03`).
+   - *Alignement latence 44.1 / 48 / 96 kHz unifié* : retrait du plafond `Math.min(128, ...)` dans `computeLightLatencyFrames` et ring BS.1770 porté à 16 blocs (`err = 0` éch. @ 96 kHz).
+   - *Rejet faux positif vocal sur explosions large bande* : `noiseFlatRejNext` (`eNoiseHi/eVoc` + `vocPeakRatio` + `explDrive` + protection `pConf`) ramène `Explosion_burst` de `0.972` à `0.019` (`Explosion_only` à `0.004`) sans bloquer `Explosion + Voix` (`0.950`) ni les chuchotements/sibilantes (`B_dialogue` intact).
+6. **Affinage naturel voix parlée — Aura Next sur HP intégrés uniquement (`calMode === 3`, `!prof.isCust`, `spkMix > 0.5`, réversible via `voiceNaturalSpk`)** —
+   - *Désempilement adaptatif bas de voix (`120–250 Hz`)* : mesure centrée `eVocLo120/eVocMid500` lissée (`vocRichSm`) + garde parole/chant (`vocSpeakGuard` avec `singScore`/`tuneSing`/`syllOscNext`) → réduit l'empilement redondant (`gVocSub`, `tVocLowChest`, excès `gChest` & plancher `spSub`) uniquement sur voix parlée riche à niveau normal (`-0.75..-0.99 dB` en `120–250 Hz`), tout en préservant les voix faibles (`-0.09 dB`), fines (`-0.12 dB`) ou masquées et sans toucher aux instruments graves ni au chant (`0.0000 LU` sur Cello/Contrabass/Engine).
+   - *Restauration fine du souffle & détail haut de voix (`3.5–9 kHz`)* : rampe spectrale dédiée `wVocDetail` (pic `6 kHz`, zéro sous `3 kHz`) strictement conditionnée (`dlgAny`, `formantGateNext`, `centerLock`, `mPurity`, `vocSpeakGuard`, veto sibilance/dureté/fatigue/bruit de fond) + micro-détail `+0.85 dB` et allègement doux de `sibDepth` hors sibilance réelle → redresse `4.5–8 kHz` de `+0.98..+1.17 dB` sans durcir `3–4.5 kHz` ni remonter le souffle de pièce (`Room_Tone_Quiet = 0.0000 LU`).
+   - *Isolation & réversibilité strictes* : `v66`, `Actuel`, `Sur-Mesure`, `Ref`, Casque/BT et Natif Kotlin restent strictement inchangés (`0.00e+0`) ; `voiceNaturalSpk = false` ramène Next HP au bit près à sa version précédente (`0.00e+0`) ; `0` allocation et `0` latence ajoutée (`608` éch. @ 48 kHz).
 
 ---
 
@@ -116,13 +125,15 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
 3. Ne jamais toucher aux profils `v66` ou `current` sauf demande explicite.
 
 ### Après la modification (validation obligatoire complète)
-1. **Radar d'impact, banc 7 points, vrais extraits WAV & régression WebView** :
+1. **Radar d'impact, banc 7 points, banc Audit (9), banc Voix Naturelle, vrais extraits WAV & régression WebView** :
    ```bash
    node scripts/dsp-impact-report.mjs --strict
    node scripts/check-immersion.cjs
    node scripts/test-web-dsp.mjs
    node scripts/check-real-wavs.mjs
    node scripts/bench-7points.mjs --trace --assert
+   node scripts/bench-audit9.mjs --assert
+   node scripts/bench-voice-audit.mjs --assert
    ```
    - Vérifier **0 échec**, **0 violation d'isolation** (`V66` et `CURRENT` invariants), et inspecter la colonne `Delta vs Base` ainsi que chaque `[WARN]`.
 2. **Radar d'impact & tests unitaires Natif Android** :
