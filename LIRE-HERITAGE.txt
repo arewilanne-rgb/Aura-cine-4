@@ -1,0 +1,32 @@
+AURA CINÉ • NEXT 11 HÉRITAGE
+Version d'écoute issue de l'archive Aura-cine-4-main (10)
+
+Pour l'utiliser après compilation, sélectionner Aura Next en lecture web sur les haut-parleurs. Le nom affiché reste Aura Next. Revenir à v66 pour retrouver la référence. Le mode casque, les autres profils et le lecteur hors ligne Kotlin conservent leurs traitements. Aucun changement de compte, de données utilisateur ou de signature.
+
+Le graphe active processorOptions.heritage sur le processeur d'immersion dans 05-hud-and-shield.js. Dans 03-worklet-immersion.js, cette option n'agit qu'en mode Next avec speakerMode actif. Les clients directs sans cette option continuent à utiliser le comportement précédent. Pour revenir à Next 10 sur les haut-parleurs, retirer processorOptions:{heritage:true} du constructeur dans le graphe puis reconstruire.
+
+Ce qui change
+• Analyse spectrale, voix, réflexions Velvet et chemin grave issus de la v66. Retouches de grain, de présence et égalisation S8U Next écartées sur cette branche. Le contraste entre versions reste à vérifier sur la tablette.
+• L'énergie latérale, la profondeur et l'impact pilotent trois enveloppes lissées. La parole et la musique détectées modèrent ces ajouts. Les attaques latérales utilisent les détecteurs communs à Next 9 et Next 10.
+• L'enveloppe d'accalmie de Next 10 module le corps du grave. Une variante prudente du prototype réduit encore le renfort synthétique après une crête. Les protections de sortie et le limiteur anticipé Next restent actifs.
+• Un mixage faible conserve le détecteur relatif de Next 10. Le supplément expérimental dépend du niveau de la crête et intervient donc moins à faible niveau. La préférence pour ce réglage reste à confirmer.
+
+Contrôles
+node scripts/test-heritage.cjs
+Le test vérifie l'activation dans le graphe puis exerce le worklet sur 5 configurations à 44,1, 48 et 96 kHz. Les quatre cas hors cible sont comparés échantillon par échantillon avec l'option désactivée. Les suites historiques testent les modes sans l'option. Les sorties de ces contrôles sont jointes dans docs/verification-11.
+Pour construire avec le SDK Android et un accès aux dépendances Gradle, lancer
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+Le téléchargement local de Gradle 9.3.1 a échoué avant la compilation. Cette livraison contient les sources. Aucune validation Android ni écoute sur tablette n'est revendiquée.
+
+Mesures sur le processeur web isolé à 48 kHz, mode paysage, distance 55 cm, immersion 0,54, voix 0,66, Dolby actif, compensation A/B active, sans commande vidéo dans les extraits. Les contrôles synthétiques utilisent aussi les six canaux de commande.
+Sur huit entrées complètes, le maximum mesuré avant égalisation d'écoute est de −1,15 dBTP. Sur le dialogue intérieur et sur l'extrait musical complet, le rapport d'énergie latéral/central varie de +0,007 et +0,006 dB par rapport à la v66. Ce rapport global ne garantit pas la similitude de chaque instant.
+En isolant uniquement la relâche supplémentaire sur le combat de 14 à 30 s, la plus forte baisse sous 180 Hz sur des fenêtres de 200 ms est de 0,109 dB, contre 0,027 dB à −6 dB en entrée. Sur la musique de 21 à 33 s, aucun changement mesuré pour ce réglage isolé. Ne pas attribuer tout le contraste à ce seul réglage.
+
+Écoute hors d'Aura, avec le même volume pour chaque paire
+Le Studio contient 15 épreuves. Chaque série inclut v66 et Héritage. La troisième piste traitée varie selon la question. Original donne la source à niveau égal. Les lettres sont indépendantes du premier Studio. Commencer par 01, 04, 06, 08, 11 et 13. Égalité est une réponse utile.
+Le duel WAV est indépendant de l'ordre du Studio. Chaque extrait est présenté deux fois. Noter les préférences avant de lire la clé.
+
+Clé du duel uniquement
+Voix      00:00 v66          00:10 Héritage
+Musique   00:20 Héritage     00:33 v66
+Combat    00:46 Héritage     01:03 v66

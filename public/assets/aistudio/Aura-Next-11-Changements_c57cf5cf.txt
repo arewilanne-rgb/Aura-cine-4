@@ -1,0 +1,315 @@
+AURA CINÉ • PASSAGE DE NEXT 10 À NEXT 11 HÉRITAGE
+Consignes pour l’IA qui possède déjà le projet
+
+Utilise le projet Aura Ciné ouvert dans ton espace de travail. Ce TXT contient le correctif complet à appliquer sur Next 10, y compris le nouveau test. Aucune archive ni récupération d’un autre dépôt n’est nécessaire. Après application, teste, compile et livre l’APK Debug signé.
+
+1. Reconnaître la version avant de modifier
+
+Compare les empreintes SHA-256 des fichiers ci-dessous. Si les deux JS sont déjà en version 11, ne réapplique pas leurs changements. Vérifie le test et passe à la compilation. Si le projet contient des modifications locales, conserve-les. En cas de divergence, reporte seulement les changements manquants aux emplacements équivalents, sans écraser les autres fonctions. Si le moteur ne correspond pas à cette architecture, signale précisément la différence.
+
+app/src/main/assets/aura/03-worklet-immersion.js
+Next 10   e6f310fa797100232799154ce973acf4c3abc20053c39353aedd9bf122229400
+Next 11   a81b7c20bf9429cf3772b376ed03fe3449549bbdd262f5afd018ea65e10b694a
+
+app/src/main/assets/aura/05-hud-and-shield.js
+Next 10   5b15505e931271110481f6a404be1cc283af348654087f024184aa1173f7aa3f
+Next 11   768411b5c38c0dc49756dd5e7ddf16688c37f0f8a8515782192c959dafa557f1
+
+scripts/test-heritage.cjs
+Next 10   fichier absent
+Next 11   bab00a149db243572fb4cb14abd2f39b59ce014cd652830fd03ce2da7a749a21
+
+2. Ce que le correctif change
+
+• 05-hud-and-shield.js active processorOptions.heritage sur le nœud d’immersion. Le menu garde le nom Aura Next. Le traitement Héritage s’applique uniquement à Next sur les haut-parleurs en lecture web.
+• 03-worklet-immersion.js reprend le profil spectral, le centre vocal, les réflexions Velvet et le chemin du grave v66. Sur cette branche, il écarte les retouches de texture vocale et l’égalisation S8U spécifique à Next. Les protections de sortie et le limiteur anticipé Next restent actifs.
+• Trois enveloppes lissées pilotent le mouvement latéral, la profondeur et l’impact. Les détecteurs de musique et de dialogue modèrent ces ajouts. Les attaques gauche et droite restent liées à la détection de mouvement et d’impact.
+• Le retour au calme combine le détecteur relatif de Next et une réduction supplémentaire limitée au renfort grave synthétique. Le correctif conserve la compensation de niveau adaptée au profil.
+• scripts/test-heritage.cjs vérifie l’activation et l’isolation des profils à 44,1, 48 et 96 kHz. LIRE-HERITAGE.txt documente les réglages et les mesures de la version de référence. Les anciens journaux de tests et les audios d’écoute ne sont pas requis. Produis tes propres résultats.
+• gradlew reçoit le droit d’exécution. Aucun changement de Kotlin, de lecteur hors ligne, de configuration Gradle, de nom de package ni de clé de signature.
+
+3. Application
+
+Si tu disposes du TXT comme fichier, place-toi dans le dossier contenant gradlew et app. Adapte uniquement le chemin de TXT. Utilise ces commandes Bash sur une base Next 10 conforme.
+
+set -eu
+TXT="Aura-Next-11-Changements.txt"
+P=$(mktemp)
+sed -n '/^DEBUT_PATCH_AURA11$/,/^FIN_PATCH_AURA11$/p' "$TXT" | sed '1d;$d' > "$P"
+git apply --check "$P"
+git apply "$P"
+rm -f "$P"
+chmod +x gradlew
+
+Si tu lis ce TXT directement sans terminal, applique les blocs du diff ci-dessous dans ton éditeur. Les lignes commençant par un espace sont du contexte, celles marquées - sont à retirer et celles marquées + à insérer sans le préfixe. Les lignes +++ et --- indiquent les chemins. Les deux nouveaux fichiers sont fournis intégralement. N’insère pas les marqueurs du patch dans le code. Évite de reformater les JS. Vérifie ensuite les empreintes de sortie sur une base identique.
+
+4. Vérification et livraison
+
+Utilise le JDK 21, Node.js 20, Android SDK 36.1 et le wrapper Gradle 9.3.1 du projet. Prépare la signature Debug comme dans .github/workflows/build-apk.yml. Réutilise la clé compatible si elle est disponible. Ne remplace jamais une clé existante. Si tu génères une nouvelle clé de test, indique que la mise à jour par-dessus l’installation existante n’est pas garantie.
+
+node scripts/test-heritage.cjs
+node scripts/check-immersion.cjs
+node scripts/test-web-dsp.mjs
+node scripts/dsp-impact-report.mjs
+node scripts/bench-audit9.mjs --assert
+node scripts/bench-voice-audit.mjs --assert
+node scripts/bench-7points.mjs --assert
+./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+Confirme l’exécution de AuraNativeDspProcessorTest. Vérifie la signature avec apksigner verify --verbose --print-certs et compare les deux JS dans assets/aura/ de l’APK avec ceux de app/src/main/assets/aura/. Livre le vrai APK sous le nom Aura-Cine-Next-11-Heritage-debug.apk avec son SHA-256 et les résultats des tests. Si la compilation échoue, indique la première erreur et l’étape bloquée. Ne désactive pas les tests.
+
+DEBUT_PATCH_AURA11
+diff --git a/LIRE-HERITAGE.txt b/LIRE-HERITAGE.txt
+new file mode 100644
+index 0000000..23248b5
+--- /dev/null
++++ b/LIRE-HERITAGE.txt
+@@ -0,0 +1,32 @@
++AURA CINÉ • NEXT 11 HÉRITAGE
++Version d'écoute issue de l'archive Aura-cine-4-main (10)
++
++Pour l'utiliser après compilation, sélectionner Aura Next en lecture web sur les haut-parleurs. Le nom affiché reste Aura Next. Revenir à v66 pour retrouver la référence. Le mode casque, les autres profils et le lecteur hors ligne Kotlin conservent leurs traitements. Aucun changement de compte, de données utilisateur ou de signature.
++
++Le graphe active processorOptions.heritage sur le processeur d'immersion dans 05-hud-and-shield.js. Dans 03-worklet-immersion.js, cette option n'agit qu'en mode Next avec speakerMode actif. Les clients directs sans cette option continuent à utiliser le comportement précédent. Pour revenir à Next 10 sur les haut-parleurs, retirer processorOptions:{heritage:true} du constructeur dans le graphe puis reconstruire.
++
++Ce qui change
++• Analyse spectrale, voix, réflexions Velvet et chemin grave issus de la v66. Retouches de grain, de présence et égalisation S8U Next écartées sur cette branche. Le contraste entre versions reste à vérifier sur la tablette.
++• L'énergie latérale, la profondeur et l'impact pilotent trois enveloppes lissées. La parole et la musique détectées modèrent ces ajouts. Les attaques latérales utilisent les détecteurs communs à Next 9 et Next 10.
++• L'enveloppe d'accalmie de Next 10 module le corps du grave. Une variante prudente du prototype réduit encore le renfort synthétique après une crête. Les protections de sortie et le limiteur anticipé Next restent actifs.
++• Un mixage faible conserve le détecteur relatif de Next 10. Le supplément expérimental dépend du niveau de la crête et intervient donc moins à faible niveau. La préférence pour ce réglage reste à confirmer.
++
++Contrôles
++node scripts/test-heritage.cjs
++Le test vérifie l'activation dans le graphe puis exerce le worklet sur 5 configurations à 44,1, 48 et 96 kHz. Les quatre cas hors cible sont comparés échantillon par échantillon avec l'option désactivée. Les suites historiques testent les modes sans l'option. Les sorties de ces contrôles sont jointes dans docs/verification-11.
++Pour construire avec le SDK Android et un accès aux dépendances Gradle, lancer
++./gradlew :app:testDebugUnitTest :app:assembleDebug
++Le téléchargement local de Gradle 9.3.1 a échoué avant la compilation. Cette livraison contient les sources. Aucune validation Android ni écoute sur tablette n'est revendiquée.
++
++Mesures sur le processeur web isolé à 48 kHz, mode paysage, distance 55 cm, immersion 0,54, voix 0,66, Dolby actif, compensation A/B active, sans commande vidéo dans les extraits. Les contrôles synthétiques utilisent aussi les six canaux de commande.
++Sur huit entrées complètes, le maximum mesuré avant égalisation d'écoute est de −1,15 dBTP. Sur le dialogue intérieur et sur l'extrait musical complet, le rapport d'énergie latéral/central varie de +0,007 et +0,006 dB par rapport à la v66. Ce rapport global ne garantit pas la similitude de chaque instant.
++En isolant uniquement la relâche supplémentaire sur le combat de 14 à 30 s, la plus forte baisse sous 180 Hz sur des fenêtres de 200 ms est de 0,109 dB, contre 0,027 dB à −6 dB en entrée. Sur la musique de 21 à 33 s, aucun changement mesuré pour ce réglage isolé. Ne pas attribuer tout le contraste à ce seul réglage.
++
++Écoute hors d'Aura, avec le même volume pour chaque paire
++Le Studio contient 15 épreuves. Chaque série inclut v66 et Héritage. La troisième piste traitée varie selon la question. Original donne la source à niveau égal. Les lettres sont indépendantes du premier Studio. Commencer par 01, 04, 06, 08, 11 et 13. Égalité est une réponse utile.
++Le duel WAV est indépendant de l'ordre du Studio. Chaque extrait est présenté deux fois. Noter les préférences avant de lire la clé.
++
++Clé du duel uniquement
++Voix      00:00 v66          00:10 Héritage
++Musique   00:20 Héritage     00:33 v66
++Combat    00:46 Héritage     01:03 v66
+diff --git a/app/src/main/assets/aura/03-worklet-immersion.js b/app/src/main/assets/aura/03-worklet-immersion.js
+index f8f82fd..ab1107e 100644
+--- a/app/src/main/assets/aura/03-worklet-immersion.js
++++ b/app/src/main/assets/aura/03-worklet-immersion.js
+@@ -36,6 +36,10 @@ return this._PROFILES;
+ }
+ static get parameterDescriptors(){return[["immersion",.75,1.5],["voice",.6,1.5],["bloom",.7,1],["reflections",.14,1],["subBody",.24,.5],["speakerMode",1,1],["dolby20",0,1],["volNorm",.6,1],["lookMode",0,5]].map(([name,defaultValue,maxValue])=>({name,defaultValue,minValue:0,maxValue,automationRate:"k-rate"}));}
+-constructor(){
++constructor(options){
+ super();
++// Héritage is opt-in per graph. Direct worklet clients retain the Next 10 contract.
++this.useHeritage=!!(options&&options.processorOptions&&options.processorOptions.heritage);
++this.heritage=false;
++this.hMotion=0;this.hDepth=0;this.hImpact=0;
+ const fs=typeof sampleRate==="number"&&sampleRate>0?sampleRate:48000;
+ const pS=s=>1-Math.exp(-1/(s*fs)),pHz=f=>1-Math.exp(-2*Math.PI*f/fs);
+@@ -491,5 +495,5 @@ tailDiffuse+=side*(1-.65*spC[k])*(1-this.ss(.40,.81,bal));
+ if(wElevAir[k]>.05){
+ const sideE=.25*((xlr-xrr)*(xlr-xrr)+(xli-xri)*(xli-xri));
+-eElevA+=(pmr*af+(this.calMode>=2?.55*sideE*(1-this.ss(.40,.81,bal)):0))*wElevAir[k];
++eElevA+=(pmr*af+(!this.heritage&&this.calMode>=2?.55*sideE*(1-this.ss(.40,.81,bal)):0))*wElevAir[k];
+ }
+ if(wv>0){const vSalW=spC[k]*wv;eMidVocSal+=pmc*vSalW;eDiffVocSal+=pmr*vSalW;}
+@@ -521,5 +525,5 @@ this.cutCount++;
+ if(this.cutSettle>0)this.cutSettle--;
+ // [LOOP 3] Profil mode gelé (v66 / current / custom / next) + table de couplage L1..L7
+-const T=this.tuning,P=TraverseeImmersionWorklet.PROFILES[this.calMode&3];this.prof=P;
++const T=this.tuning,P=TraverseeImmersionWorklet.PROFILES[this.heritage?0:this.calMode&3];this.prof=P;
+ const isV66=P.isV66,isCust=P.isCust,isNext=P.isNext,nx=P.nx;
+ const swS=Math.sqrt(this.eSwS+1e-12),swL=Math.sqrt(this.eSwL+1e-10);
+@@ -819,5 +823,15 @@ const dlgDuckA=(isNext?dlgAny*bgMaskNeed:this.dlgConf)*(P.dlgDuckABase+.08*modL+
+ const calmAmbCut=actD*(isNext?.16:.10)*calmBed;
+ const gAmb=Math.max(P.gAmbMin,Math.min(2.65,1+actD*cAmb*imm*((ambCalm+ambSwell+.88*d20Free)*(1-(isNext?.38:.48)*dlgAny)-dlgDuckA)-calmAmbCut));
+-const gSideD20=1+actD*immC*(.86*d20Free+.14*emoU*this.ss(.06,.35,swPos)*(1-.72*dlgAny));
++// Keep the v66 centre. Only the residual stereo signal follows lateral cues.
++if(this.heritage){
++ const free=sigFloorGate*(1-musicHold)*(1-dlgAny)*actD;
++ const motion=free*Math.max(latCue,this.ss(.045,.38,this.panAbs));
++ const depth=free*Math.max(depthCue,this.ss(.06,.38,this.cDiffUp))*(1-this.tailDamping);
++ const impact=free*Math.max(scAct,this.bAtt,this.tdA);
++ this.hMotion+=(motion>this.hMotion?.32:.09)*(motion-this.hMotion);
++ this.hDepth+=(depth>this.hDepth?.12:.045)*(depth-this.hDepth);
++ this.hImpact+=(impact>this.hImpact?.32:.085)*(impact-this.hImpact);
++}else{this.hMotion=this.hDepth=this.hImpact=0;}
++const gSideD20=1+actD*immC*(.86*d20Free+(this.heritage?.12*this.hMotion:0)+.14*emoU*this.ss(.06,.35,swPos)*(1-.72*dlgAny));
+ const gCocon=actD*cAmb*sigFloorGate*immC*(1-.25*d20Syn)*(1-.68*calmBed)*(.09+.38*emoU+.28*wEmo+.09*wFan+.07*wCon+.12*scMus-.08*wAct-.10*wVoi)*(1-(isNext?.55:.80)*dlgAny);
+ const silkAirSpk=spkNextHop?.09*(1-.78*this.ss(-15,-5,totDb)):0;
+@@ -929,5 +943,5 @@ const sideAmbVoiceKeep=isNext?((1-.42*this.dlgConf)*(1-T.spatial.tailAmbCut*this
+ this.tVelvet=actD*cAmb*sigFloorGate*rAmt*(1-.22*calmBed)*(P.velvetBase+1.08*emoU+.36*wFan+.32*wCon+.55*d20Free-.26*wAct-.40*wVoi)*(.45+.55*imm)*(1-.22*scInt+.18*scMus+.16*musDepth)*sideAmbVoiceKeep*respAmbMul;
+ const rearWant=Math.max(d20*(1-.58*calmBed),P.rearWantBase*(emoU+.38*wEmo+wFan+wCon+.48*depthCue+.44*scMus+.36*this.cDiffUp)*(1-.36*calmBed));
+-this.tRear=actD*cAmb*sigFloorGate*rearWant*immC*(P.rearBase+.54*d20Free+.56*emoU+.24*depthCue+.20*wFan+.16*wCon+.16*wAct+.18*scMus-.22*wVoi)*(1+.18*musDepth)*sideAmbVoiceKeep*(1-speechBlockD20)*respAmbMul;
++this.tRear=actD*cAmb*sigFloorGate*rearWant*immC*(P.rearBase+(this.heritage?.20*this.hDepth:0)+.54*d20Free+.56*emoU+.24*depthCue+.20*wFan+.16*wCon+.16*wAct+.18*scMus-.22*wVoi)*(1+.18*musDepth)*sideAmbVoiceKeep*(1-speechBlockD20)*respAmbMul;
+ this.tDome=domeAmt*(P.domeBase+.18*d20+.18*scMus+.24*wEmo+.14*wFan+.12*wCon)*(1-.85*this.cSibCut)*(isNext?(1-.22*this.dlgConf):voiceDry)*respAmbMul;
+ const s8uPortraitGuard=(isNext&&this.s8uCalEnabled&&!this.isLandscape)?.56:1;
+@@ -940,5 +954,5 @@ const calmBasMul=1-.30*calmBed;
+ const bassDlgDuck=this.dlgConf*(1-T.dialogue.bassSingProtect*this.singScore);
+ this.tHarmBass=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.16*scMus)*(P.harmBassBase+.36*wEmo+.24*wAct+.16*wFan-.42*wVoi-.14*wCon)*(1+(isNext?.18:.24)*emoU)*(1-P.harmDlgDuck*bassDlgDuck);
+-this.tBassBody=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.16*scMus)*(P.bassBodyBase+.26*wEmo+.18*wAct+.12*wFan-.24*wVoi+(isNext?0:.10*vocChestLock))*(1+(isNext?.18:.24)*emoU)*(1-P.bodyDlgDuck*bassDlgDuck*(1-.5*wAct));
++this.tBassBody=actD*sigFloorGate*spk*subScale*cImpBody*lowBassGain*calmBasMul*(1+.16*scMus)*(P.bassBodyBase+(this.heritage?.14*this.hImpact:0)+.26*wEmo+.18*wAct+.12*wFan-.24*wVoi+(isNext?0:.10*vocChestLock))*(1+(isNext?.18:.24)*emoU)*(1-P.bodyDlgDuck*bassDlgDuck*(1-.5*wAct));
+ this.tBassPunch=actD*sigFloorGate*spk*subScale*cImpAtk*lowBassGain*(1+(isNext?.34:.24)*scAct)*(.86+.62*wAct+.44*wEmo+.20*wFan-.28*wVoi)*(1-P.punchDlgDuck*bassDlgDuck*(1-.45*wAct)+(isNext?0:.16*vocChestLock));
+ const vocLowChestBase=nx*(.24+.22*wEmo+.10*wVoi+.05*lowVol+.06*intimate)+(1-nx)*.18*vBassBoost;
+@@ -948,5 +962,5 @@ const hrtfXfMul=isNext?(this.hrtfProfile===1?1.32:this.hrtfProfile===2?1.48:1.15
+ this.tXfeed=actD*(1-spk)*immC*hrtfXfMul*((isNext?.16:.12)+.045*wCon+.065*emoU+.035*wFan);
+ this.tVelPole=this.fs>0?(1-Math.exp(-2*Math.PI*(3300-850*wEmo+650*wFan+300*wCon)/this.fs)):.29;
+-this.tdAdb=actD*cSub*cImpAtk*(1+(isNext?.30:.22)*scAct)*Math.max(0,P.tdAdbBase+1.9*wAct+1.0*wFan+1.65*wEmo-1.5*wCon-.8*wVoi);
++this.tdAdb=actD*cSub*cImpAtk*(1+(isNext?.30:.22)*scAct)*Math.max(0,P.tdAdbBase+(this.heritage?.5*this.hImpact:0)+1.9*wAct+1.0*wFan+1.65*wEmo-1.5*wCon-.8*wVoi);
+ this.tdSdb=actD*1.35*Math.max(0,.90+1.3*wAct+.6*wFan+.45*wEmo-.6*wCon);
+ const dolbyImpactGuard=1-.32*d20Syn*this.dolbyAssist*latCue;
+@@ -1060,5 +1074,5 @@ const bImpact=Math.max(this.bAtt,.65*this.tdA);
+ const eCBas=isNextP?eC*Math.max(this.scMusic,this.singScore,this.cSwell>0?Math.min(1,this.cSwell*2.5):0,.42):eC*Math.max(this.scMusic,this.singScore,.35);
+ let subLullKeep=1,bAttEff=this.bAtt;
+-if(spkNextP){
++if(spkNextP||this.heritage){
+ const lowPwr=.5*(lowL0*lowL0+lowR0*lowR0);
+ this.subLowP+=this.aSubP*(lowPwr-this.subLowP);
+@@ -1116,10 +1130,15 @@ const subRoom=isNextP?Math.max(T.sub.subRoomBsFloor,1-(1-T.sub.subRoomBsFloor)*t
+ const subAddSpk=spkMix>1e-4?(isNextP
+ ?(this.gHarmBass*subRoom*harmClean+this.gBassBody*((.46+.24*eCBas+.34*this.bWave)*subRoom*subLullKeep+2.45*bAttEff)*expBodyBoost*spkRumbleTrim*bassBody+this.gBassPunch*(.06*subLullKeep+4.10*bGate*bAttEff)*(1+.20*explosionW)*bassPunch)
+-:(this.gHarmBass*harmClean+this.gBassBody*(.22+.24*eCBas+.20*this.bWave+2.10*this.bAtt)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch)):0;
++:(this.gHarmBass*harmClean+this.gBassBody*((.22+.24*eCBas+.20*this.bWave+(this.heritage?.24*this.hImpact:0))*subLullKeep+2.10*bAttEff)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch)):0;
+ const subAddHp=hpMix>1e-4?(isNextP
+ ?(this.gHpSub*((.24+.32*eCBas+.28*this.bWave)*subRoom+1.35*this.bAtt)*expBodyBoost*hpSubSig+this.gBassBody*((.06+.16*eCBas)*subRoom+.72*this.bAtt)*bassBody+this.gHarmBass*.16*subRoom*harmClean)
+ :(this.gHpSub*(1+.36*eC+.35*this.bAtt)*hpSubSig+this.gBassBody*(.34+.18*eC)*bassBody+this.gHarmBass*.16*harmClean)):0;
+ const subCeil=P.subCeilBase+.34*bImpact;
+-const subAdd=this.fastTanh((spkMix*subAddSpk+hpMix*subAddHp)/subCeil)*subCeil;
++// Additional post-impact release only on the synthesized contribution.
++// Keep low-level mixes, sustained notes and new attacks on Next's normal release.
++const hRelease=this.heritage?1-.70*this.ss(.006,.024,this.subPeakHist)*
++ (1-this.ss(.018,.28,this.subLowP/(this.subPeakHist+1e-12)))*
++ (1-this.ss(.1,.36,bImpact))*(1-this.ss(.22,.62,Math.max(this.scMusic,this.singScore)))*(1-this.dlgConf):1;
++const subAdd=hRelease*this.fastTanh((spkMix*subAddSpk+hpMix*subAddHp)/subCeil)*subCeil;
+ const loArt=isNextP?(1+(.36+.80*this.wAct)*bGate*this.bAtt):(1+(.26+.82*this.wAct)*bGate*this.bAtt);
+ const loCeil=(spkMix*(spkNextP?P.loCeilSpk:.80)+hpMix*P.loCeilHp)+.34*bImpact;
+@@ -1287,5 +1306,5 @@ triode=this.gTriode*this.bq(19,(auxW*auxW-tvY*tvY)/(tvR+tvRef));
+ const gHiBase=1+(1-.92*this.dlgConf)*(gTd>1?.26*(gTd-1):0);
+ let vocalGrain=0,lmCutSide=0;
+-if(spkNextP){
++if(spkNextP&&!this.heritage){
+ const mHi=.5*(hiL+hiR),gSig=this.bq(32,mHi),absG=gSig<0?-gSig:gSig;
+ this.grainEnv+=(absG>this.grainEnv?this.aGrainAtk:this.aGrainRel)*(absG-this.grainEnv);
+@@ -1298,5 +1317,10 @@ lmCutSide=.04*(.45+.55*(this.vocStrictGate||0))*lm285;
+ }else{this.grainEnv*=.98;}
+ let dirHiL,dirHiR;
+-if(isNextP){
++if(isNextP||this.heritage){
++if(this.heritage){
++ const sideMix=Math.max(this.hMotion,this.hImpact);
++ gPercL=gPerc+sideMix*(gPercL-gPerc);
++ gPercR=gPerc+sideMix*(gPercR-gPerc);
++}
+ const mHiDir=.5*(hiL+hiR)*gHiBase*gPerc,sHiDir=.5*(hiL-hiR)*gHiBase;
+ dirHiL=mHiDir+sHiDir*gPercL+triode+vocalGrain;
+@@ -1346,7 +1370,7 @@ _processOutputAndLimiter(loL,loR,hiL,hiR,refAlignL,refAlignR,isNextP,spkNextP,su
+ const aPar=this.aPar,kw1=this.kw1,kw2=this.kw2,kwS=this.kwS;
+ let preL=(loL+hiL)*outTrim,preR=(loR+hiR)*outTrim;
+-const s8uTgt=(isNextP&&this.s8uCalEnabled&&this.spkMix>.5)?(this.isLandscape?1:.82)*this.activeDrive:0;
++const s8uTgt=(!this.heritage&&isNextP&&this.s8uCalEnabled&&this.spkMix>.5)?(this.isLandscape?1:.82)*this.activeDrive:0;
+ this.s8uMix+=aPar*(s8uTgt-this.s8uMix);
+-const nvsTgt=(this.voiceNaturalSpk&&isNextP&&!this.prof.isCust&&this.spkMix>.5)?this.activeDrive:0;
++const nvsTgt=(this.voiceNaturalSpk&&!this.heritage&&isNextP&&!this.prof.isCust&&this.spkMix>.5)?this.activeDrive:0;
+ this.nextVoiceSpkMix+=aPar*(nvsTgt-this.nextVoiceSpkMix);
+ if(this.s8uMix>1e-4){
+@@ -1491,4 +1515,5 @@ const P=parameters||{};
+ const pImm=Math.max(0,Math.min(1.5,this._gp(P,"immersion",.75))),pVoice=Math.max(0,Math.min(1.5,this._gp(P,"voice",.6))),pBloom=Math.max(0,Math.min(1,this._gp(P,"bloom",.7))),pRefl=Math.max(0,Math.min(1,this._gp(P,"reflections",.14))),pSub=Math.max(0,Math.min(.5,this._gp(P,"subBody",.24)));
+ const pSpk=this._gp(P,"speakerMode",1)>=.5?1:0,pD20=this._gp(P,"dolby20",0)>=.5?1:0,pVol=Math.max(0,Math.min(1,this._gp(P,"volNorm",.6)));
++this.heritage=this.useHeritage&&this.calMode===3&&pSpk===1;
+ const lookId=Math.max(0,Math.min(5,Math.round(this._gp(P,"lookMode",0))));
+ const tFan=lookId===1?1:0,tAct=lookId===2?1:0,tEmo=lookId===3?1:0,tVoi=lookId===4?1:0,tCon=lookId===5?1:0;
+@@ -1509,7 +1534,8 @@ const aPar=this.aPar,aCtrl=this.aCtrl,aCtrlCut=this.aCtrlCut,vfNM=this.vfNM,vfH=
+ const tdBuf=this.tdBuf,tdBufP=this.tdBufP,tdBufPL=this.tdBufPL,tdBufPR=this.tdBufPR,tdMask=this.tdMask,tdOff=this.tdOff;
+ const isNextP=prof.isNext,isV66P=prof.isV66;
++const bassProfile=this.heritage?TraverseeImmersionWorklet.PROFILES[0]:prof;
+ const kw1=this.kw1,kw2=this.kw2,kwS=this.kwS;
+ const aPkAtk=this.aPkAtk,aPkRel=this.aPkRel,aPwrSlow=this.aPwrSlow;
+-const vnTapCount=isV66P?16:(this.cpuQualityTier===0?8:(this.cpuQualityTier===1?12:16));
++const vnTapCount=(isV66P||this.heritage)?16:(this.cpuQualityTier===0?8:(this.cpuQualityTier===1?12:16));
+ const vnTierScale=vnTapCount===8?1.212678:vnTapCount===12?1.069045:1;
+ let blkInKw=0,blkOutKw=0;
+@@ -1561,11 +1587,11 @@ const hiL0=this.bq(8,this.bq(7,yL)),hiR0=this.bq(10,this.bq(9,yR));
+ const spkMix=this.spkMix,hpMix=1-spkMix,spkNextP=isNextP&&spkMix>.5;
+ // 3) STAGE B : Bus Grave (< 210 Hz)
+-this._processSubBassBus(lowL0,lowR0,gTd,spkMix,hpMix,isNextP,spkNextP,wakeTrGuard,prof,T);
+-const outTrim=1-prof.outTrimDrop*this.activeDrive;
++this._processSubBassBus(lowL0,lowR0,gTd,spkMix,hpMix,isNextP&&!this.heritage,spkNextP&&!this.heritage,wakeTrGuard,bassProfile,T);
++const outTrim=1-(this.heritage?.16:prof.outTrimDrop)*this.activeDrive;
+ const fBoost=.06*Math.max(this.bAtt,this.tdA);
+ const fCeil=isNextP?T.limiter.tpCeilNextLin:((this.d20Mix>.5?.85:.88)+fBoost);
+ const fKnee=prof.fKneeNext?.866:((this.d20Mix>.5?.82:.85)+fBoost),fHead=prof.fKneeNext?.014:.032;
+ // 4) STAGE C : Bus Voix & Scène (> 210 Hz)
+-this._processSpatialBus(auxS,auxW,hiL0,hiR0,this._loL,this._loR,gTd,gPerc,gPercL,gPercR,spkMix,hpMix,isNextP,isV66P,spkNextP,outTrim,fCeil,vnTapCount,vnTierScale,T);
++this._processSpatialBus(auxS,auxW,hiL0,hiR0,this._loL,this._loR,gTd,gPerc,gPercL,gPercR,spkMix,hpMix,isNextP&&!this.heritage,isV66P||this.heritage,spkNextP&&!this.heritage,outTrim,fCeil,vnTapCount,vnTierScale,T);
+ // 5) STAGE D : Sommation, EQ, Garde Excursion/Fatigue, Limiteur TP 4x & K-weighting
+ blkOutKw+=this._processOutputAndLimiter(this._loL,this._loR,this._hiL,this._hiR,refAlignL,refAlignR,isNextP,spkNextP,sumA,outTrim,fCeil,fKnee,fHead,T);
+@@ -1595,6 +1621,6 @@ const inMean=isNextP?this.abInKwRing[(this.abInKwW-delayBlks)&15]:inMeanRaw;
+ this.abInKwW=(this.abInKwW+1)&15;
+ const vMan=(this.calVoiceBody>1.0)?T.abMatch.vManWeight*(this.calVoiceBody-1.0)*Math.max(this.vocStrictGate||0,(isNextP?this.scDlg:this.dlgConf)*.65):0;
+-const vAuto=prof.vAutoWeight*Math.max(this.vocStrictGate||0,isNextP?0:this.dlgConf*.75);
+-const spComp=prof.spCompActive?T.abMatch.spCompWeight*Math.max(this.scMusic,this.scAction,this.emoBloom*.85)*Math.min(1,this.immS):0;
++const vAuto=(this.heritage?.20:prof.vAutoWeight)*Math.max(this.vocStrictGate||0,isNextP&&!this.heritage?0:this.dlgConf*.75);
++const spComp=prof.spCompActive&&!this.heritage?T.abMatch.spCompWeight*Math.max(this.scMusic,this.scAction,this.emoBloom*.85)*Math.min(1,this.immS):0;
+ const vBoostComp=1/(1+vMan+vAuto+spComp);
+ const outMean=(blkOutKw/n)*vBoostComp;
+diff --git a/app/src/main/assets/aura/05-hud-and-shield.js b/app/src/main/assets/aura/05-hud-and-shield.js
+index a064e97..8907835 100644
+--- a/app/src/main/assets/aura/05-hud-and-shield.js
++++ b/app/src/main/assets/aura/05-hud-and-shield.js
+@@ -237,5 +237,5 @@
+     stereo.channelInterpretation = "speakers";
+     var protector = protectEnvelope ? binding.makeProcessor("aura-envelope-headroom", { numberOfInputs:3, numberOfOutputs:1, outputChannelCount:[2], channelCount:1, channelCountMode:"explicit", channelInterpretation:"speakers" }) : null;
+-    var immersionNode = protectEnvelope ? binding.makeProcessor("traversee-immersion", { numberOfInputs:2, numberOfOutputs:1, outputChannelCount:[2], channelCount:2, channelCountMode:"max", channelInterpretation:"discrete" }) : null;
++    var immersionNode = protectEnvelope ? binding.makeProcessor("traversee-immersion", { processorOptions:{heritage:true}, numberOfInputs:2, numberOfOutputs:1, outputChannelCount:[2], channelCount:2, channelCountMode:"max", channelInterpretation:"discrete" }) : null;
+     if (immersionNode) immersionNode.port.onmessage = function (event) {
+       binding.immersionStats = event.data;
+diff --git a/gradlew b/gradlew
+old mode 100644
+new mode 100755
+diff --git a/scripts/test-heritage.cjs b/scripts/test-heritage.cjs
+new file mode 100644
+index 0000000..c07f8c3
+--- /dev/null
++++ b/scripts/test-heritage.cjs
+@@ -0,0 +1,33 @@
++const fs=require('node:fs'),assert=require('node:assert/strict'),path=require('node:path');
++const asset=name=>fs.readFileSync(path.join(__dirname,'../app/src/main/assets/aura',name),'utf8');
++assert.match(asset('05-hud-and-shield.js'),/makeProcessor\("traversee-immersion", \{ processorOptions:\{heritage:true\}/);
++const code=asset('03-worklet-immersion.js').split('registerProcessor("traversee-immersion"')[0];
++class Stub{constructor(){this.port={postMessage(){}}}}
++for(const rate of [44100,48000,96000]){
++ const DSP=Function('sampleRate','AudioWorkletProcessor',code+';return TraverseeImmersionWorklet')(rate,Stub);
++ for(const [mode,spk] of [['v66',1],['current',1],['custom',1],['next',0],['next',1]]){
++  const pair=[false,true].map(heritage=>new DSP({processorOptions:{heritage}}));
++  const active=mode==='next'&&spk===1;
++  for(const w of pair)w.port.onmessage({data:{cal:{mode,voiceBody:1,sighDetail:1,planeSep:1,ambClarity:1,subImpact:1},dist:.55,landscape:true,s8uCal:true}});
++  const block=()=>new Float32Array(128),ctrl=Array.from({length:6},block);
++  const a=block(),b=block(),outs=pair.map(()=>[block(),block()]);
++  let diff=0,peak=0,motion=0;
++  for(let j=0;j<Math.ceil(rate*.65/128);j++){
++   ctrl[3].fill(j<80?-.55:.6);ctrl[5].fill(j===80?1:0);
++   for(let i=0;i<128;i++){
++    const t=(128*j+i)/rate,x=.32*Math.sin(4400*t)+.64*Math.sin(415*t)*Math.exp(-20*(t%.18));
++    a[i]=x*(j<80?.94:.23);b[i]=x*(j<80?.25:.92);
++   }
++   pair.forEach((w,k)=>w.process([[a,b],ctrl],[outs[k]],{speakerMode:[spk],dolby20:[1]}));
++   for(let c=0;c<2;c++)for(let i=0;i<128;i++){
++    diff=Math.max(diff,Math.abs(outs[1][c][i]-outs[0][c][i]));
++    peak=Math.max(peak,Math.abs(outs[1][c][i]));
++   }
++   motion=Math.max(motion,pair[1].hMotion);
++  }
++  assert.equal(pair[1].heritage,active);assert(peak>0&&peak<=1);
++  if(active){assert(diff>1e-4&&motion>0);assert.equal(pair[1].nextVoiceSpkMix,0)}
++  else assert.equal(diff,0);
++  console.log(rate,mode,spk,{peak,diff,motion});
++ }
++}
+FIN_PATCH_AURA11

@@ -107,6 +107,10 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
    - *Désempilement adaptatif bas de voix (`120–250 Hz`)* : mesure centrée `eVocLo120/eVocMid500` lissée (`vocRichSm`) + garde parole/chant (`vocSpeakGuard` avec `singScore`/`tuneSing`/`syllOscNext`) → réduit l'empilement redondant (`gVocSub`, `tVocLowChest`, excès `gChest` & plancher `spSub`) uniquement sur voix parlée riche à niveau normal (`-0.75..-0.99 dB` en `120–250 Hz`), tout en préservant les voix faibles (`-0.09 dB`), fines (`-0.12 dB`) ou masquées et sans toucher aux instruments graves ni au chant (`0.0000 LU` sur Cello/Contrabass/Engine).
    - *Restauration fine du souffle & détail haut de voix (`3.5–9 kHz`)* : rampe spectrale dédiée `wVocDetail` (pic `6 kHz`, zéro sous `3 kHz`) strictement conditionnée (`dlgAny`, `formantGateNext`, `centerLock`, `mPurity`, `vocSpeakGuard`, veto sibilance/dureté/fatigue/bruit de fond) + micro-détail `+0.85 dB` et allègement doux de `sibDepth` hors sibilance réelle → redresse `4.5–8 kHz` de `+0.98..+1.17 dB` sans durcir `3–4.5 kHz` ni remonter le souffle de pièce (`Room_Tone_Quiet = 0.0000 LU`).
    - *Isolation & réversibilité strictes* : `v66`, `Actuel`, `Sur-Mesure`, `Ref`, Casque/BT et Natif Kotlin restent strictement inchangés (`0.00e+0`) ; `voiceNaturalSpk = false` ramène Next HP au bit près à sa version précédente (`0.00e+0`) ; `0` allocation et `0` latence ajoutée (`608` éch. @ 48 kHz).
+7. **Branche Aura Ciné Next 11 Héritage (`processorOptions:{heritage:true}` dans `05-hud-and-shield.js`, actif uniquement sur `calMode === 3` + `speakerMode === 1`)** —
+   - *Architecture hybride opt-in* : reprend le cœur spectral, le centre vocal, les réflexions Velvet 16 taps et le chemin grave de `v66` (écartant grain vocal, présence additionnelle et S8U EQ Next), tout en conservant les 3 enveloppes lissées (`hMotion`, `hDepth`, `hImpact`), les attaques latérales `gPercL`/`gPercR`, l'accalmie grave Next 10 + relâche post-impact, la garde d'excursion `< 58 Hz`, le bouclier anti-fatigue `3,05 kHz` et le limiteur anticipé 4x True-Peak (`<= -1,15 dBTP`).
+   - *Améliorations issues de l'audit* : lissage de la relâche post-crête (`hRelSm`, 4 ms réveil / 60 ms engagement, zéro clic sur marche d'escalier 1 échantillon), retrait du terme mort `scAct` (`nx = 0`) dans `hImpact`, garde formantique invariante au niveau (`herFormantGuard`, `0.001..0.008` ratio `eFormant/eVoc`) éliminant les faux positifs dialogue sur kicks/sub-risers (`avgDlg 0.492 -> 0.017`, `tdA 0.715 -> 0.996`) sans toucher aux voix réelles, remise à zéro complète en bypass/idle et initialisation propre A/B (`abModeDelta[3] = 0.0` à l'activation + `abSettleBlk` sur bascule HP ↔ Casque).
+   - *Isolation stricte* : `v66`, `Actuel`, `Sur-Mesure`, `Next Casque/BT`, clients worklet sans `heritage:true` et Natif Kotlin restent strictement bit-identiques (`0.00e+0`).
 
 ---
 
@@ -125,8 +129,9 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
 3. Ne jamais toucher aux profils `v66` ou `current` sauf demande explicite.
 
 ### Après la modification (validation obligatoire complète)
-1. **Radar d'impact, banc 7 points, banc Audit (9), banc Voix Naturelle, vrais extraits WAV & régression WebView** :
+1. **Radar d'impact, banc Héritage, banc 7 points, banc Audit (9), banc Voix Naturelle, vrais extraits WAV & régression WebView** :
    ```bash
+   node scripts/test-heritage.cjs
    node scripts/dsp-impact-report.mjs --strict
    node scripts/check-immersion.cjs
    node scripts/test-web-dsp.mjs
