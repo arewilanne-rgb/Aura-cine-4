@@ -96,15 +96,16 @@ class DspChain {
         if (!keyChanged && !sidePlane.hasPendingSlew && !vocalPlane.hasPendingSlew) return
 
         val lookSpec = LookSpec.forLook(look)
-        val effSigh = when (calMode) {
-            AuraCalMode.V66 -> 0.78
-            AuraCalMode.CURRENT, AuraCalMode.NEXT -> 1.00
-            AuraCalMode.CUSTOM -> calSighDetail.toDouble().coerceIn(0.40, 1.80)
+        val profile = DspTuning.L3_ModeIsolation.forMode(calMode)
+        val effSigh = if (calMode == AuraCalMode.CUSTOM) {
+            calSighDetail.toDouble().coerceIn(0.40, 1.80)
+        } else {
+            profile.defaultSighDetail
         }
-        val effAmb = when (calMode) {
-            AuraCalMode.V66 -> 0.86
-            AuraCalMode.CURRENT, AuraCalMode.NEXT -> 1.00
-            AuraCalMode.CUSTOM -> calAmbClarity.toDouble().coerceIn(0.50, 1.80)
+        val effAmb = if (calMode == AuraCalMode.CUSTOM) {
+            calAmbClarity.toDouble().coerceIn(0.50, 1.80)
+        } else {
+            profile.defaultAmbClarity
         }
 
         if (keyChanged || vocalPlane.hasPendingSlew) {

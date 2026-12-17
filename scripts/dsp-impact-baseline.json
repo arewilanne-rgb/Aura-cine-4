@@ -1,0 +1,37 @@
+{
+  "savedAt": "2026-12-17T09:13:33.990Z",
+  "metrics": {
+    "soft_voice_1450_db": 1.612541,
+    "soft_voice_2650_db": 1.020227,
+    "hot_custom_thd_pct": 0.038273,
+    "hot_custom_peak": 0.898601,
+    "pure_1khz_thd_pct": 0.007349,
+    "whisper_shout_ratio_db": 20.357195,
+    "bass_82hz_solo_gain_db": 2.136611,
+    "bass_82hz_dlg_gain_db": 2.06605,
+    "excursion_38hz_ratio": 0.873708,
+    "indoor_tail_delta_db": 0.284618,
+    "ab_lufs_spread_lu": 0.174791,
+    "impact_hit_tda": 0.999527,
+    "impact_vs_riser_ratio": 1.660706,
+    "v66_voice_during_hit_ratio": 0.976331,
+    "antiphase_music_dlg_leak": 0,
+    "harsh_3450hz_shield": 0.081455
+  },
+  "refFingerprints": {
+    "v66": {
+      "rmsL": 0.1425088,
+      "rmsR": 0.1425193,
+      "rmsMid": 0.1354365,
+      "rmsSide": 0.0443532,
+      "checksum": 7e-7
+    },
+    "current": {
+      "rmsL": 0.1356703,
+      "rmsR": 0.1356855,
+      "rmsMid": 0.1281236,
+      "rmsSide": 0.0446413,
+      "checksum": 2e-7
+    }
+  }
+}

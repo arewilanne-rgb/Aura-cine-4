@@ -209,9 +209,10 @@ class StftDialogueAnalyzer {
             }
         }
 
+        val l2 = DspTuning.L2_StftDialogue
         stftACoh = exp(-hopS / 0.056)
         stftAFlM = exp(-hopS / 0.018)
-        stftFlRise = 10.0.pow(2.5 * hopS / 10.0)
+        stftFlRise = 10.0.pow(l2.FLOOR_RISE_DB_PER_SEC * hopS / 10.0)
         stftASpRel = 1.0 - exp(-hopS / 0.145)
         stftABarkUp = 1.0 - exp(-hopS / 0.026)
         stftABarkDn = 1.0 - exp(-hopS / 0.220)
@@ -369,7 +370,8 @@ class StftDialogueAnalyzer {
                 val voiceFloorHold = (stftVocGate > 0.20 || prevVocGateSmooth > 0.20 ||
                     (stftHarmonicity > 0.28 && stftCoherence > 0.55)) && wC > 0.40 && wv > 0.0
                 val fl = if (voiceFloorHold) stftFlC[k] else stftFlC[k] * flRise
-                stftFlC[k] = if (fl < pmS * 0.46) fl else pmS * 0.46
+                val flCap = pmS * DspTuning.L2_StftDialogue.FLOOR_CAP_RATIO
+                stftFlC[k] = if (fl < flCap) fl else flCap
                 val pmr = 0.5 * (rlr * rlr + rli * rli + rrr * rrr + rri * rri)
 
                 val sp = ((pmS / (stftFlC[k] + 1e-20) - 1.50) / 4.4).coerceIn(0.0, 1.0)
@@ -512,18 +514,23 @@ class StftDialogueAnalyzer {
             syllModEnv += (if (instSyllRatio > syllModEnv) aSyllModAtk else aSyllModRel) * (instSyllRatio - syllModEnv)
             stftSyllabicMod = smoothStep(0.07, 0.28, syllModEnv) * smoothStep(0.0018, 0.0055, syllSlowEnv)
 
-            // Combine salience, inter-channel coherence, harmonicity, sub-dominance guard & syllabic modulation
+            // [LOOP 2] Combine salience, inter-channel coherence, harmonicity, sub-dominance guard & syllabic modulation
+            val l2 = DspTuning.L2_StftDialogue
             val snrVoc = 4.342944819 * ln(eVoc / (eVocFl + 1e-20))
             val mPurityRaw = min(1.0, eMidU / (eMidU + 0.42 * eDiffU + 1e-18))
             stftCenterPurity += 0.22 * (mPurityRaw - stftCenterPurity)
-            val coherenceGuard = smoothStep(0.32, 0.68, stftCoherence)
-            val harmonicGuard = smoothStep(0.18, 0.48, stftHarmonicity)
-            val effHarmGuard = max(harmonicGuard, 0.72 * stftSyllabicMod * coherenceGuard)
+            val coherenceGuard = smoothStep(l2.COH_GUARD_LO, l2.COH_GUARD_HI, stftCoherence)
+            val harmonicGuard = smoothStep(l2.HARM_GUARD_LO, l2.HARM_GUARD_HI, stftHarmonicity)
+            val effHarmGuard = max(harmonicGuard, l2.SYLL_HARM_FALLBACK_WEIGHT * stftSyllabicMod * coherenceGuard)
             val subDomGuard = max(
                 smoothStep(0.0012, 0.009, eVoc / (eSubLow + eVoc + 1e-20)),
                 smoothStep(0.012, 0.028, rmsVoc),
             )
-            val effSnrGate = smoothStep(2.0 - 0.75 * stftSyllabicMod, 9.0 - 2.0 * stftSyllabicMod, snrVoc)
+            val effSnrGate = smoothStep(
+                l2.SNR_GATE_BASE_LO - l2.SNR_GATE_SYLL_LO_SHIFT * stftSyllabicMod,
+                l2.SNR_GATE_BASE_HI - l2.SNR_GATE_SYLL_HI_SHIFT * stftSyllabicMod,
+                snrVoc,
+            )
             val vocTgt = (smoothStep(0.0010, 0.0052, rmsVoc) *
                 smoothStep(0.26, 0.58, stftCenterPurity) *
                 effSnrGate *
@@ -535,9 +542,8 @@ class StftDialogueAnalyzer {
             stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.10) * (vocTgt - stftVocGate)
 
             // 8-band Bark (150 Hz–5 kHz) Dialogue Priority ducking curves with Zwicker adjacent-band spreading
-            // (strictly confined to bands 0..7 so < 150 Hz bass and > 5 kHz air remain 100% untouched)
             val dlgEff = max(stftVocGate, prevVocGateSmooth)
-            val maxUnmask = (0.36 * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, 0.46)
+            val maxUnmask = (l2.BARK_MAX_UNMASK_BASE * min(1.25, voiceSetting / 0.60)).coerceIn(0.0, l2.BARK_MAX_UNMASK_CAP)
             var barkSum = 0.0
             val barkAtk = if (speakerChangeScore > 0.35) min(0.55, stftABarkUp * 2.2) else stftABarkUp
             for (b in 0 until 8) {
@@ -557,8 +563,9 @@ class StftDialogueAnalyzer {
         }
 
         // Pass 2: Spectral re-synthesis — Side ducking strictly confined to 8 Bark bands (150 Hz–5 kHz)
+        val l2 = DspTuning.L2_StftDialogue
         val dlgEff = max(stftVocGate, prevVocGateSmooth)
-        val planeRecess = (0.20 * effPlaneSep * dlgEff).coerceIn(0.0, 0.30)
+        val planeRecess = (l2.PLANE_RECESS_SCALE * effPlaneSep * dlgEff).coerceIn(0.0, l2.PLANE_RECESS_CAP)
         val ambKeep = (1.0 - 0.16 * (1.0 - effAmb)).coerceIn(0.84, 1.08)
         for (k in 1 until h) {
             val kn = n - k
@@ -592,11 +599,11 @@ class StftDialogueAnalyzer {
                 (if (b1 >= 0) barkDuck[b1] * stftBarkWHi[k] else 0.0)
 
             val spForm = smoothStep(0.18, 0.62, spK) * wv
-            val gc = 1.0 + 0.24 * effPlaneSep * spForm * dlgEff
+            val gc = 1.0 + l2.CENTER_FORMANT_BOOST * effPlaneSep * spForm * dlgEff
             val gMidNoiseRecess = 1.0 - planeRecess * (1.0 - spK) * af
             // Surgical vocal-core Side unmasking (weighted by stftWVoc so <340 Hz warmth & >3.2 kHz air stay free behind dialogue)
-            val gSideRem = (1.0 - 0.42 * bDk * wv) * ((1.0 - af) + af * ambKeep)
-            val gMidRem = (1.0 - 0.32 * bDk * (0.25 + 0.75 * wv) * (1.0 - 0.60 * spForm)) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
+            val gSideRem = (1.0 - l2.BARK_SIDE_REM_WEIGHT * bDk * wv) * ((1.0 - af) + af * ambKeep)
+            val gMidRem = (1.0 - l2.BARK_MID_REM_WEIGHT * bDk * (0.25 + 0.75 * wv) * (1.0 - 0.60 * spForm)) * ((1.0 - af) + af * ambKeep) * gMidNoiseRecess
 
             val mRemR = 0.5 * (rlr + rrr) * gMidRem
             val mRemI = 0.5 * (rli + rri) * gMidRem

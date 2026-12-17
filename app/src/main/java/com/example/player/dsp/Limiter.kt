@@ -19,8 +19,8 @@ import kotlin.math.tanh
  *   so immersion up to 100% never crushes peaks or compresses crest factor (< 0.5 dB crest drop).
  */
 class Limiter : DspStage {
-    private val dirLr4 = LinkwitzRiley4BandSplitter(200.0, 4000.0)
-    private val addLr4 = LinkwitzRiley4BandSplitter(200.0, 4000.0)
+    private val dirLr4 = LinkwitzRiley4BandSplitter(DspTuning.L7_HeadroomAndFatigue.LR4_LOW_HZ, DspTuning.L7_HeadroomAndFatigue.LR4_HIGH_HZ)
+    private val addLr4 = LinkwitzRiley4BandSplitter(DspTuning.L7_HeadroomAndFatigue.LR4_LOW_HZ, DspTuning.L7_HeadroomAndFatigue.LR4_HIGH_HZ)
 
     // DeviceProfile speaker EQ (loaded dynamically from active DeviceProfileSpec)
     private val devHpf = StereoBiquad()
@@ -137,8 +137,8 @@ class Limiter : DspStage {
     private var corrMid = 1e-12; private var corrSide = 0.0
 
     companion object {
-        // Exact -1.000 dBTP linear ceiling (10^(-1/20))
-        private const val TRUE_PEAK_CEIL = 0.8912509381337456
+        // Exact -1.000 dBTP linear ceiling (10^(-1/20)) sourced from DspTuning.L7_HeadroomAndFatigue
+        private const val TRUE_PEAK_CEIL = DspTuning.L7_HeadroomAndFatigue.TRUE_PEAK_CEIL_LIN
     }
 
     private fun buildTruePeak4xPolyphaseKernels() {
@@ -185,14 +185,16 @@ class Limiter : DspStage {
         buildTruePeak4xPolyphaseKernels()
         dirLr4.configure(sampleRateHz)
         addLr4.configure(sampleRateHz)
+        val l7 = DspTuning.L7_HeadroomAndFatigue
+        val l6 = DspTuning.L6_Bs1770Match
         hrtfPinnaNotch.setPeaking(sampleRateHz, 7600.0, 2.60, -2.0)
-        fatigueBand.setBandPass(sampleRateHz, 3100.0, 1.05)
-        calmAirBand.setHighShelf(sampleRateHz, 10000.0, 0.85, 0.90)
+        fatigueBand.setBandPass(sampleRateHz, l7.FATIGUE_BAND_HZ, l7.FATIGUE_BAND_Q)
+        calmAirBand.setHighShelf(sampleRateHz, l7.CALM_AIR_HZ, l7.CALM_AIR_Q, l7.CALM_AIR_DB)
         fatigueFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.025))
         fatigueFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         fatigueSlowAtk = 1.0 - exp(-1.0 / (sampleRateHz * 1.600))
         fatigueSlowRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.800))
-        excLpA = 1.0 - exp(-2.0 * PI * 44.0 / sampleRateHz)
+        excLpA = 1.0 - exp(-2.0 * PI * l7.EXC_GUARD_LP_HZ / sampleRateHz)
         excAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
         excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
 
@@ -209,8 +211,8 @@ class Limiter : DspStage {
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
         val ctrlRateHz = sampleRateHz / 64.0
-        maxAbStepDbPerCtrl = 3.2 / ctrlRateHz
-        dcPole = exp(-2.0 * PI * 5.3 / sampleRateHz)
+        maxAbStepDbPerCtrl = l6.MAX_SLEW_DB_PER_SEC / ctrlRateHz
+        dcPole = exp(-2.0 * PI * l7.DC_BLOCKER_HZ / sampleRateHz)
 
         // Configure 2.0 ms predictive lookahead ring buffer (96 samples @ 48 kHz)
         val laLen = (sampleRateHz * 0.002).toInt().coerceIn(8, 512)
@@ -314,7 +316,9 @@ class Limiter : DspStage {
     }
 
     override fun process(frame: DspFrame) {
-        val headroom = 0.85
+        val l7 = DspTuning.L7_HeadroomAndFatigue
+        val l6 = DspTuning.L6_Bs1770Match
+        val headroom = l7.HEADROOM_PRE_GAIN
         val dirL = (frame.midOut + frame.sideBase) * headroom
         val dirR = (frame.midOut - frame.sideBase) * headroom
         val addLowL = frame.subTotalL * headroom
@@ -422,15 +426,13 @@ class Limiter : DspStage {
             outR += frame.roomEqMixSm * (rEqR - outR)
         }
 
-        // Speakers-only Aura Next protections:
-        // 1) Phase-coherent 1-pole <60 Hz cone excursion guard (0 dB on normal audio; monotonic trim on heavy <55 Hz rumble)
-        // 2) Dynamic Ear-Fatigue Presence Shield (2.8–4.8 kHz; 0 dB on calm/normal dialogue, up to -2.8 dB on loud sustained glare)
+        // [LOOP 7] Speakers-only Aura Next protections (excursion guard + dynamic ear-fatigue shield + calm air sheen)
         if (frame.isNextOrCustom && !frame.isExternalEffective) {
             excLpL += excLpA * (outL - excLpL)
             excLpR += excLpA * (outR - excLpR)
             val excAbs = max(abs(excLpL), abs(excLpR))
             excEnv += (if (excAbs > excEnv) excAtk else excRel) * (excAbs - excEnv)
-            val excTrim = 0.65 * smoothStep(0.18, 0.38, excEnv)
+            val excTrim = l7.EXC_GUARD_MAX_TRIM * smoothStep(l7.EXC_GUARD_LO, l7.EXC_GUARD_HI, excEnv)
             if (excTrim > 1e-4) {
                 outL -= excTrim * excLpL
                 outR -= excTrim * excLpR
@@ -444,14 +446,14 @@ class Limiter : DspStage {
             fatigueFastEnv += (if (fAbs > fatigueFastEnv) fatigueFastAtk else fatigueFastRel) * (fAbs - fatigueFastEnv)
             fatigueSlowEnv += (if (fAbs > fatigueSlowEnv) fatigueSlowAtk else fatigueSlowRel) * (fAbs - fatigueSlowEnv)
             val fatigueDriver = max(fatigueFastEnv * 0.56, fatigueSlowEnv * 1.28)
-            val shieldTgt = 0.35 * smoothStep(0.165, 0.32, fatigueDriver)
+            val shieldTgt = l7.FATIGUE_MAX_CUT * smoothStep(l7.FATIGUE_DRIVER_LO, l7.FATIGUE_DRIVER_HI, fatigueDriver)
             fatigueShieldSm += (if (shieldTgt > fatigueShieldSm) fatigueFastAtk else fatigueFastRel) * (shieldTgt - fatigueShieldSm)
             if (fatigueShieldSm > 1e-4) {
                 outL -= fatigueShieldSm * fL
                 outR -= fatigueShieldSm * fR
             }
-            // Silky >8.8 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
-            val airTgt = 0.72 * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm))
+            // Silky >10 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
+            val airTgt = l7.CALM_AIR_MAX_MIX * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm))
             calmAirMixSm += fatigueFastRel * (airTgt - calmAirMixSm)
             val airL = calmAirBand.processL(outL)
             val airR = calmAirBand.processR(outR)
@@ -475,9 +477,9 @@ class Limiter : DspStage {
             }
         }
 
-        // BS.1770-4 K-Weighted energy integration (time-aligned Reference B vs Processed)
-        val refL = frame.refAlignedL * 1.06
-        val refR = frame.refAlignedR * 1.06
+        // [LOOP 6] BS.1770-4 K-Weighted energy integration (time-aligned Reference B vs Processed)
+        val refL = frame.refAlignedL * l6.REF_ALIGN_GAIN
+        val refR = frame.refAlignedR * l6.REF_ALIGN_GAIN
         val kRefL = kwHpfRef.processL(kwShelfRef.processL(refL))
         val kRefR = kwHpfRef.processR(kwShelfRef.processR(refR))
         val kProcL = kwHpfProc.processL(kwShelfProc.processL(outL))
@@ -485,11 +487,11 @@ class Limiter : DspStage {
 
         val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
         val vManComp = if (frame.vBassDelta > 0.0) {
-            0.88 * frame.vBassDelta * frame.vocGateSmooth
+            l6.VOC_MAN_PWR_COMP * frame.vBassDelta * frame.vocGateSmooth
         } else {
             0.0
         }
-        val vAutoComp = if (frame.isNextOrCustom) 0.28 * frame.vocGateSmooth else 0.0
+        val vAutoComp = if (frame.isNextOrCustom) l6.VOC_AUTO_PWR_COMP * frame.vocGateSmooth else 0.0
         val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp)
         val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
@@ -581,14 +583,15 @@ class Limiter : DspStage {
 
     /** Control-rate (/64) BS.1770 A/B loudness gain slew update. */
     fun updateControlRate(frame: DspFrame) {
+        val l6 = DspTuning.L6_Bs1770Match
         val modeIdx = frame.modeIdx
         if (frame.isNextOrCustom && frame.abMatchEnabled) {
             if (!frame.abMatchLocked) {
                 if (frame.isBaselineLook) {
                     val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
-                        .coerceIn(-2.0, 2.2)
+                        .coerceIn(l6.TARGET_MIN_DB, l6.TARGET_MAX_DB)
                     val diff = targetDb - abGainDbSmooth
-                    if (abs(diff) > 0.25) {
+                    if (abs(diff) > l6.DEADBAND_DB) {
                         abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
                     }
                 } else {
@@ -672,8 +675,10 @@ class Limiter : DspStage {
     private fun softLimit(x: Double): Float {
         if (!x.isFinite()) return 0f
         val ax = abs(x)
-        if (ax <= 0.895) return x.toFloat()
-        val knee = 0.895 + 0.095 * tanh((ax - 0.895) / 0.095)
+        val kneeStart = DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_KNEE
+        val head = DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_HEAD
+        if (ax <= kneeStart) return x.toFloat()
+        val knee = kneeStart + head * tanh((ax - kneeStart) / head)
         return (if (x >= 0.0) knee else -knee).toFloat()
     }
 }

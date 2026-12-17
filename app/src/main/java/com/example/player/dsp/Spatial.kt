@@ -336,6 +336,7 @@ class Spatial : DspStage {
             earlyRefR = rawEarlyR
         }
 
+        val l5 = DspTuning.L5_SideAndSpatial
         // 2. Blauert Rear Wrap (reflBufR carries -sideOut -> keep +rScale on R for negative L/R correlation)
         val rearSigL: Double
         val rearSigR: Double
@@ -349,7 +350,7 @@ class Spatial : DspStage {
             rearShadowLpR += activeRearA * (rRawR - rearShadowLpR)
             val rContourL = rearBlauertContour.processL(rearShadowLpL)
             val rContourR = rearBlauertContour.processR(rearShadowLpR)
-            val rScale = frame.rearMixSm * respAmbMul * (1.0 - 0.16 * vocGate) * (1.0 + 0.10 * musicDepthOpen)
+            val rScale = frame.rearMixSm * respAmbMul * (1.0 - l5.REAR_VOC_DUCK * vocGate) * (1.0 + 0.10 * musicDepthOpen)
             rearSigL = rScale * (0.65 * rearShadowLpL + 0.35 * rContourL)
             rearSigR = rScale * (0.65 * rearShadowLpR + 0.35 * rContourR)
         } else {
@@ -370,7 +371,7 @@ class Spatial : DspStage {
             val activeDomeA = if (spkNext) domeHpASpk else domeHpA
             domeLpL += activeDomeA * (dRawL - domeLpL)
             domeLpR += activeDomeA * (dRawR - domeLpR)
-            val dScale = frame.domeMixSm * respAmbMul * (1.0 - 0.20 * vocGate)
+            val dScale = frame.domeMixSm * respAmbMul * (1.0 - l5.DOME_VOC_DUCK * vocGate)
             domeSigL = dScale * (dRawL - domeLpL)
             domeSigR = dScale * (dRawR - domeLpR)
         } else {
@@ -400,7 +401,7 @@ class Spatial : DspStage {
             val d01 = fdnLp0 - fdnLp1
             val s23 = fdnLp2 + fdnLp3
             val d23 = fdnLp2 - fdnLp3
-            val fb = (frame.look.fdnFb * (1.18 + 0.16 * musicDepthOpen)).coerceAtMost(0.245) * dlgPriorityMul * fdnFade
+            val fb = (frame.look.fdnFb * (1.18 + 0.16 * musicDepthOpen)).coerceAtMost(l5.FDN_FB_CAP) * dlgPriorityMul * fdnFade
             fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
             fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
             fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
@@ -429,11 +430,11 @@ class Spatial : DspStage {
         xtcSplitLpState += xtcSplitA * (sideForXtc - xtcSplitLpState)
         val sideLo = xtcSplitLpState
         val sideHi = sideForXtc - sideLo
-        val effXtcMix = (frame.xtcMixSm * frame.xtcCpuFade * respXtcMul).coerceAtMost(0.74)
+        val effXtcMix = (frame.xtcMixSm * frame.xtcCpuFade * respXtcMul).coerceAtMost(l5.XTC_EFF_MIX_CAP)
         val xtcAddL: Double
         val xtcAddR: Double
         if (effXtcMix > 1e-4) {
-            val vocScale = 1.0 - 0.18 * vocGate
+            val vocScale = 1.0 - l5.XTC_VOC_DUCK * vocGate
 
             // --- Band 1: Low-Mid Diffraction Dipole (200-950 Hz) ---
             val tgtTapLoFL = if (frame.xtcTapLoFL > 0.5) frame.xtcTapLoFL else (frame.xtcTapF * 1.12).coerceAtMost((xtcBufSize - 4).toDouble())
@@ -455,8 +456,8 @@ class Spatial : DspStage {
             xtcLoLpR += frame.xtcLoLpA * (dLoR - xtcLoLpR)
 
             val gLo = (effXtcMix * 1.02).coerceAtMost(0.60) * vocScale
-            val satLoL = 0.78 * tanh((gLo * frame.xtcIldLoL * xtcLoLpL) / 0.78)
-            val satLoR = 0.78 * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / 0.78)
+            val satLoL = l5.XTC_BAND_SAT_KNEE * tanh((gLo * frame.xtcIldLoL * xtcLoLpL) / l5.XTC_BAND_SAT_KNEE)
+            val satLoR = l5.XTC_BAND_SAT_KNEE * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / l5.XTC_BAND_SAT_KNEE)
             xtcLoBufL[xtcW] = (sideLo + satLoL).toFloat()
             xtcLoBufR[xtcW] = (-sideLo + satLoR).toFloat()
             // Steep 2-pole low-mid dip recovery (warm off-screen body < 850 Hz with minimal 1.4 kHz overlap)
@@ -489,8 +490,8 @@ class Spatial : DspStage {
 
             val hiFade = frame.xtcHiCpuFade
             val gHi = (effXtcMix * 0.58).coerceAtMost(0.35) * vocScale * hiFade
-            val satHiL = 0.78 * tanh((gHi * frame.xtcIldHiL * regHiL) / 0.78)
-            val satHiR = 0.78 * tanh((gHi * frame.xtcIldHiR * regHiR) / 0.78)
+            val satHiL = l5.XTC_BAND_SAT_KNEE * tanh((gHi * frame.xtcIldHiL * regHiL) / l5.XTC_BAND_SAT_KNEE)
+            val satHiR = l5.XTC_BAND_SAT_KNEE * tanh((gHi * frame.xtcIldHiR * regHiR) / l5.XTC_BAND_SAT_KNEE)
             xtcBufL[xtcW] = (sideHi + satHiL).toFloat()
             xtcBufR[xtcW] = (-sideHi + satHiR).toFloat()
             // Zero-phase-centered 2.0-5.5 kHz presence projection (fills f_comb dip, zero 1.4 kHz buildup or sibilance)
@@ -506,8 +507,8 @@ class Spatial : DspStage {
 
             val rawXtcL = bandLoL + bandHiL
             val rawXtcR = bandLoR + bandHiR
-            xtcAddL = 0.85 * tanh(rawXtcL / 0.85)
-            xtcAddR = 0.85 * tanh(rawXtcR / 0.85)
+            xtcAddL = l5.XTC_OUT_SAT_KNEE * tanh(rawXtcL / l5.XTC_OUT_SAT_KNEE)
+            xtcAddR = l5.XTC_OUT_SAT_KNEE * tanh(rawXtcR / l5.XTC_OUT_SAT_KNEE)
         } else {
             xtcLoBufL[xtcW] = 0f
             xtcLoBufR[xtcW] = 0f
@@ -535,7 +536,8 @@ class Spatial : DspStage {
         } else {
             sideOut * widthKeep
         }
-        val sideBurstBloom = 1.0 + 0.85 * (frame.impactBoost - 1.0).coerceAtLeast(0.0) * (1.0 - 0.85 * vocGate)
+        val sideBurstBloom = 1.0 + l5.SIDE_BURST_BLOOM_SCALE * (frame.impactBoost - 1.0).coerceAtLeast(0.0) *
+            (1.0 - l5.SIDE_BURST_VOC_DUCK * vocGate)
         val extraSide = sideOut * (effWidthGain - 1.0).coerceAtLeast(0.0) * dlgPriorityMul * sideBurstBloom
 
         var hrtfAddL = 0.0

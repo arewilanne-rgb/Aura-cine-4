@@ -312,17 +312,24 @@
         var speechAmtNow = (immersionNode ? (calState.mode === "v66" ? 0.12 : 0) : 0.48) * Math.max(0, Math.min(1, s.voice || 0));
         var s8uCalOn = s.s8uCal !== false;
         var isLandNow = s.landscape !== false;
+        var isNextOrCustomLight = calState.mode === "next" || calState.mode === "custom";
         var rawBassGain = 1.45 * Math.max(0, Math.min(1, s.bass || 0)) + (on ? currentLook().bass : 0);
-        var postBassScale = (immersionNode && !s.external && rawBassGain > 0) ? 0.82 : 1.0;
+        var postBassScale = (immersionNode && !s.external && rawBassGain > 0) ? (isNextOrCustomLight ? 0.25 : (calState.mode === "current" ? 0.45 : 0.55)) : 1.0;
         var appliedBassDb = rawBassGain * postBassScale;
         var spkHalfVal = isFinite(+s.spkHalf) && +s.spkHalf > 0.05 ? Math.max(0.10, Math.min(0.22, +s.spkHalf)) : 0;
         var impAtkMs = isFinite(+s.impactAttackMs) ? Math.max(3.0, Math.min(10.0, +s.impactAttackMs)) : 6.0;
         var impBodyMs = isFinite(+s.impactBodyMs) ? Math.max(40.0, Math.min(120.0, +s.impactBodyMs)) : 75.0;
         var strictRefOn = !!(s.ab && s.ab.strictRef);
         var roomEqOnVal = !!s.roomEqOn;
-        var roomEqArr = Array.isArray(s.roomEq) && s.roomEq.length === 5 ? s.roomEq.map(function (v) { return isFinite(+v) ? Math.round(+v * 10) / 10 : 0; }) : [0, 0, 0, 0, 0];
+        var rEqSrc = Array.isArray(s.roomEq) && s.roomEq.length === 5 ? s.roomEq : null;
+        var rEq0 = rEqSrc && isFinite(+rEqSrc[0]) ? Math.round(+rEqSrc[0] * 10) / 10 : 0;
+        var rEq1 = rEqSrc && isFinite(+rEqSrc[1]) ? Math.round(+rEqSrc[1] * 10) / 10 : 0;
+        var rEq2 = rEqSrc && isFinite(+rEqSrc[2]) ? Math.round(+rEqSrc[2] * 10) / 10 : 0;
+        var rEq3 = rEqSrc && isFinite(+rEqSrc[3]) ? Math.round(+rEqSrc[3] * 10) / 10 : 0;
+        var rEq4 = rEqSrc && isFinite(+rEqSrc[4]) ? Math.round(+rEqSrc[4] * 10) / 10 : 0;
         var respModeVal = isFinite(+s.respiration) ? Math.max(0, Math.min(2, Math.round(+s.respiration))) : 1;
-        var toneKey = JSON.stringify([s.external, s.loud, Math.round((+s.vol || 0) * 2), Math.round((+s.voice || 0) * 10), s.hear]);
+        var hearSig = s.hear ? ((+s.hear.lo || 0) + "," + (+s.hear.mid || 0) + "," + (+s.hear.hi || 0) + "," + (+s.hear.air || 0)) : "";
+        var toneKey = (s.external ? "1" : "0") + "|" + (s.loud === false ? "0" : "1") + "|" + Math.round((+s.vol || 0) * 2) + "|" + Math.round((+s.voice || 0) * 10) + "|" + hearSig;
         if (lastEQ !== toneKey) {
           lastEQ = toneKey;
           try {
@@ -335,7 +342,9 @@
           } catch (error) { fault("timbre", error); }
         }
         var postMarginDb = (immersionNode && on && !strictRefOn)
-          ? Math.max(0, Math.min(9.5, Math.max(0, cachedTonePeakDb) * 0.78 + Math.max(0, appliedBassDb) * 0.78 + (imm > 0 ? 0.55 : 0)))
+          ? (isNextOrCustomLight
+              ? Math.max(0, Math.min(8.5, Math.max(0, cachedTonePeakDb) * 0.65 + Math.max(0, appliedBassDb) * 0.55 + (imm > 0 ? 0.30 : 0)))
+              : Math.max(0, Math.min(9.5, Math.max(0, cachedTonePeakDb) * 0.78 + Math.max(0, appliedBassDb) * 0.78 + (imm > 0 ? 0.55 : 0))))
           : 0;
         var tgtTrimGain = Math.min(0.9958, Math.pow(10, -postMarginDb / 20));
         if (Math.abs(tgtTrimGain - lastTrimGain) > 0.002) {
@@ -343,9 +352,8 @@
           glide(ac, peakTrim.gain, tgtTrimGain, 0.25);
         }
         var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28 + Math.max(0, appliedBassDb) * 0.22 - Math.min(3.5, postMarginDb)) * 100) / 100;
-        var calSig = JSON.stringify(calState) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + roomEqArr.join(",") + "|" + respModeVal;
-        var key = JSON.stringify([lookName, dolbyEnv, dolbyFit, dolbySteer, tuneEnvOverride, userTune.env, s.rearCue, s.on, s.blocked, s.landscape, s.external, s.voice, s.immersion, s.bass, s.punch, s.room, s.loud, s.vol, s.hear, s.space, monitor.surround,
-          pose && Math.round(200 * (+pose.x || 0)), pose && Math.round(20 * pose.d), calSig]);
+        var calSig = calState.mode + "|" + (+calState.voiceBody || 1) + "|" + (+calState.sighDetail || 1) + "|" + (+calState.planeSep || 1) + "|" + (+calState.ambClarity || 1) + "|" + (+calState.subImpact || 1) + "|" + (+calState.impactAttack || 1) + "|" + (+calState.impactBody || 1) + "|" + (calState.dialoguePriority === false ? 0 : 1) + "|" + (+calState.hrtfProfile || 0) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + rEq0 + "," + rEq1 + "," + rEq2 + "," + rEq3 + "," + rEq4 + "|" + respModeVal;
+        var key = lookName + "|" + dolbyEnv + "|" + dolbyFit + "|" + dolbySteer + "|" + tuneEnvOverride + "|" + userTune.env + "|" + s.rearCue + "|" + (s.on ? 1 : 0) + "|" + (s.blocked ? 1 : 0) + "|" + (s.landscape ? 1 : 0) + "|" + (s.external ? 1 : 0) + "|" + s.voice + "|" + s.immersion + "|" + s.bass + "|" + s.punch + "|" + s.room + "|" + (s.loud === false ? 0 : 1) + "|" + s.vol + "|" + hearSig + "|" + s.space + "|" + (monitor.surround ? 1 : 0) + "|" + (pose ? Math.round(200 * (+pose.x || 0)) + ":" + Math.round(20 * pose.d) : "") + "|" + calSig;
         if (key === lastSettings) return;
         lastSettings = key;
         centre.set(on && !strictRefOn && s.landscape && !s.external && s.space === "dolby" ? pose : null, spkHalfVal > 0.05 ? spkHalfVal : (s.geo && s.geo.spk > 0 ? +s.geo.spk : 0.155));
@@ -363,15 +371,17 @@
         glide(ac, bass.frequency, s.external ? 76 : 104); bass.Q.value = s.external ? 0.85 : 0.85;
         glide(ac, bass.gain, appliedBassDb);
         var lkNow = on ? currentLook() : LOOKS.none;
-        if (immersionNode && on && (calState.mode === "next" || calState.mode === "custom")) {
-          look.set({ warm: lkNow.warm * 0.28, harsh: lkNow.harsh * 0.14, pres: lkNow.pres * 0.42, air: lkNow.air * 0.30 });
+        if (immersionNode && on && isNextOrCustomLight) {
+          // Aura Next / Sur-Mesure gère déjà intégralement la signature Look avant son limiteur 4x True-Peak :
+          // on neutralise l'étage Look post-worklet pour éviter double EQ et saturation de crête.
+          look.set({ warm: 0, harsh: 0, pres: 0, air: 0 });
         } else {
           look.set(lkNow);
         }
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: roomEqArr, respiration: respModeVal }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));

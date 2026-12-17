@@ -77,24 +77,25 @@ class SubBass : DspStage {
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
-        // 2nd-order 105 Hz LPF for harmonic synthesis + 1st-order 110 Hz phase-coherent LPF for constructive direct sub addition
-        subLowPass.setLowPass(sampleRateHz, 105.0, 0.7071067811865476)
-        subPhaseLpA = 1.0 - exp(-2.0 * PI * 98.0 / sampleRateHz)
-        subBandHpf.setHighPass(sampleRateHz, 32.0, 0.7071)
+        val l4 = DspTuning.L4_SubBassAndExcursion
+        // 2nd-order 105 Hz LPF for harmonic synthesis + 1st-order 98 Hz phase-coherent LPF for constructive direct sub addition
+        subLowPass.setLowPass(sampleRateHz, l4.SUB_LOW_PASS_HZ, 0.7071067811865476)
+        subPhaseLpA = 1.0 - exp(-2.0 * PI * l4.SUB_PHASE_LP_HZ / sampleRateHz)
+        subBandHpf.setHighPass(sampleRateHz, l4.SUB_BAND_HPF_HZ, 0.7071)
         // Only sub-fundamentals < 54 Hz feed 3rd harmonic so 3*f0 stays strictly <= 162 Hz (never 222 Hz chest!)
-        subThirdLpf.setLowPass(sampleRateHz, 54.0, 0.7071)
+        subThirdLpf.setLowPass(sampleRateHz, l4.SUB_THIRD_LPF_HZ, 0.7071)
         // Senses existing natural 90–170 Hz mid-bass richness so synthetic harmonics self-reduce when unnecessary
-        naturalMidBassBp.setBandPass(sampleRateHz, 128.0, 1.15)
+        naturalMidBassBp.setBandPass(sampleRateHz, l4.NATURAL_MID_BASS_HZ, 1.15)
         hilbertSplitter.configure(sampleRateHz)
         hilbertThird.configure(sampleRateHz)
-        quadHarmBp.setBandPass(sampleRateHz, 96.0, 1.05)
+        quadHarmBp.setBandPass(sampleRateHz, l4.QUAD_HARM_BP_HZ, 1.05)
         // 4th-order LR/Butterworth 142 Hz brickwall filter focuses physical bass in 75–135 Hz with zero vocal chest bleed
-        quadHarmLpf1.setLowPass(sampleRateHz, 142.0, 0.7071)
-        quadHarmLpf2.setLowPass(sampleRateHz, 142.0, 0.7071)
+        quadHarmLpf1.setLowPass(sampleRateHz, l4.QUAD_HARM_BRICKWALL_HZ, 0.7071)
+        quadHarmLpf2.setLowPass(sampleRateHz, l4.QUAD_HARM_BRICKWALL_HZ, 0.7071)
         // > 2 kHz spectral rise verifier confirming wide-band impact front (rejects low-only swells)
-        impactHfHpf.setHighPass(sampleRateHz, 2000.0, 0.7071)
+        impactHfHpf.setHighPass(sampleRateHz, l4.IMPACT_HF_HPF_HZ, 0.7071)
         // < 48 Hz infrasonic excursion monitor for small tablet speakers
-        subInfraLp.setLowPass(sampleRateHz, 48.0, 0.7071)
+        subInfraLp.setLowPass(sampleRateHz, l4.SUB_INFRA_LP_HZ, 0.7071)
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -184,8 +185,9 @@ class SubBass : DspStage {
             }
             riserRamp += medAtk * (rampTarget - riserRamp)
         }
+        val l4 = DspTuning.L4_SubBassAndExcursion
         val riserVeto = if (isNextOrCustom) {
-            (1.0 - 0.88 * smoothStep(0.18, 0.56, riserRamp)).coerceIn(0.12, 1.0)
+            (1.0 - l4.RISER_VETO_DEPTH * smoothStep(0.18, 0.56, riserRamp)).coerceIn(l4.RISER_VETO_MIN, 1.0)
         } else {
             1.0
         }
@@ -276,7 +278,7 @@ class SubBass : DspStage {
         } else {
             0.0
         }
-        val harmSelfBackoff = 1.0 - 0.35 * naturalRichness
+        val harmSelfBackoff = 1.0 - l4.HARM_SELF_BACKOFF_MAX * naturalRichness
         lastHarmBackoff = harmSelfBackoff
 
         val lk = frame.look
@@ -325,10 +327,14 @@ class SubBass : DspStage {
             0.0
         }
 
-        // Preserve <150 Hz musical bass foundation behind dialogues (never hollows out ballads/soundtracks under speech)
-        val subSustDuck = if (isNextOrCustom) (1.0 - 0.16 * vocGate * (1.0 - 0.65 * subArticEnv)) else 1.0
+        // [LOOP 4] Preserve <150 Hz musical bass foundation behind dialogues (never hollows out ballads/soundtracks under speech)
+        val subSustDuck = if (isNextOrCustom) (1.0 - l4.SUB_SUST_VOC_DUCK * vocGate * (1.0 - 0.65 * subArticEnv)) else 1.0
         // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving full musical body & transient crest
-        val spkSubTrim = if (spkNext) ((0.89 + 0.25 * subArticEnv) * (1.0 - 0.25 * rumbleW)) else 1.0
+        val spkSubTrim = if (spkNext) {
+            ((l4.SPK_SUB_BASE_TRIM + l4.SPK_SUB_ARTIC_LIFT * subArticEnv) * (1.0 - l4.SPK_SUB_RUMBLE_TRIM * rumbleW))
+        } else {
+            1.0
+        }
         val impactTransientExtra = if (isNextOrCustom) {
             (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.76 * vocGate)
         } else {
@@ -349,7 +355,7 @@ class SubBass : DspStage {
 
         // Dedicated Sub-Bus Anti-IMD Limiter (catches massive sub peaks before they can intermodulate voices)
         if (isNextOrCustom) {
-            val subCeil = 0.60 + 0.20 * subArticEnv
+            val subCeil = l4.SUB_LIM_BASE_CEIL + l4.SUB_LIM_ARTIC_CEIL * subArticEnv
             val subPk = max(abs(subTotalL), abs(subTotalR))
             val subTgt = if (subPk > subCeil) subCeil / subPk else 1.0
             if (subTgt < subLimGain) subLimGain = subTgt else subLimGain += subLimRel * (subTgt - subLimGain)

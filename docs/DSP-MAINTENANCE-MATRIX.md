@@ -1,0 +1,135 @@
+# Matrice de Maintenance & Risques DSP — Aura Ciné
+
+Ce manuel vivant cartographie les **7 boucles de couplage** des deux moteurs audio d'Aura Ciné (WebView JS `TraverseeImmersionWorklet` et Natif Android Kotlin `DspChain` / `AuraNativeDspProcessor`).  
+Son objectif est simple : **ne plus jamais modifier une constante à l'aveugle** et supprimer les allers-retours où un correctif déclenche une régression sur un autre scénario.
+
+---
+
+## 1. Architecture des deux moteurs & Isolation stricte des modes
+
+| Moteur | Fichier de constantes centralisées | Profils de mode gelés (`Object.freeze` / singletons) | Garde-fou d'impact & d'invariance |
+| :--- | :--- | :--- | :--- |
+| **WebView (Streaming / Browser)** | `app/src/main/assets/aura/03-worklet-immersion.js` (`TraverseeImmersionWorklet.TUNING`) | `TraverseeImmersionWorklet.PROFILES[0..3]` (`v66`, `current`, `custom`, `next`) | `node scripts/dsp-impact-report.mjs` + `scripts/dsp-impact-baseline.json` |
+| **Natif Android (Media3 Offline)** | `app/src/main/java/com/example/player/dsp/DspTuning.kt` (`DspTuning.L1..L7`) | `DspTuning.L3_ModeIsolation` (`V66`, `CURRENT`, `NEXT`, `CUSTOM`) | `./gradlew :app:testDebugUnitTest --tests com.example.player.AuraDspImpactReportTest` |
+
+### Règle d'or de l'isolation (`L3`)
+- Les modes de référence **`v66 Pur`** (`calMode = 0 / V66`) et **`Actuel`** (`calMode = 1 / CURRENT`) sont **verrouillés par empreintes numériques** (`maxDrift <= 1e-5`).
+- Aucun réglage réservé à `Aura Next` / `Custom` (EQ Tab S8 Ultra, Room Auto-EQ, Scene Respiration, STFT Wiener avancé, XTC dual-band, fatigue shield) ne doit fuiter dans `v66` ou `Actuel`.
+- Toute nouvelle idée expérimentale doit d'abord vivre dans le profil `next` / `custom` et être mesurée avant toute modification d'un profil de référence.
+
+---
+
+## 2. Les 7 Boucles de Couplage (`L1` à `L7`)
+
+```text
+                ┌──────────────────────────────────────────────────────┐
+                │  L3 : Isolation stricte des modes (PROFILES / L3)    │
+                └──────────────┬───────────────────────────────────────┘
+                               ▼
+Entrée L/R ──► [ L2 : STFT Wiener / F0 / Syllabic / 8-Bark ] ──► dlgConf / vocGate
+                               │                                        │
+        ┌──────────────────────┼────────────────────────────────────────┤
+        ▼                      ▼                                        ▼
+[ L1 : Vocal Plane ]   [ L4 : Sub-Bass & Excursion ]     [ L5 : Side / FDN / Velvet / XTC ]
+(plancher, EQ série,   (LPF 105Hz, Hilbert H2/H3,        (340Hz-3.2kHz unmasking, Velvet 68/32,
+ grain, Caractère)      Anti-Riser, <48Hz garde)          Blauert Rear/Dome, Dual-Band XTC)
+        │                      │                                        │
+        └──────────────────────┴───────────────────┬────────────────────┘
+                                                   ▼
+                                     [ L6 : BS.1770 A/B Match ]
+                                     (compense l'énergie vocale
+                                      pour éviter la baisse lente)
+                                                   │
+                                                   ▼
+                         [ L7 : Headroom LR4, Fatigue Shield & 4x True-Peak ]
+                         (ceil -1.0 dBTP, garde <44Hz, bouclier 3.1/3.45 kHz)
+```
+
+### Chaînes de causalité (« Si je touche X → risque sur Y et Z »)
+
+1. **`L1` Plancher vocal & EQ Voix** :
+   - *Si j'augmente le boost 1.45–2.65 kHz ou `Caractère Voix`* → augmente l'énergie perçue dans `L6` (risque que BS.1770 baisse le volume global des dialogues si `vocAutoComp` / `vocManComp` ne suivent pas) **et** pousse `L7` (déclenchement prématuré du bouclier fatigue 3.1/3.45 kHz ou saturation sur voix chaudes `Custom + Émotion`).
+   - *Si je touche au plancher de détection (`speechFloor`, `centerPurityFloor`)* → un seuil trop haut étouffe les chuchotements (`Soft Voice Lift`), un seuil trop bas laisse la musique centrée déclencher la voix (`Anti-Phase Music Dlg Leak`).
+2. **`L2` Détecteur STFT Dialogue & Anti-Riser** :
+   - *Si j'augmente `floorRiseDbPerSec` ou `floorCapRatio`* → le plancher spectral monte trop vite pendant une longue réplique → `dlgConf` chute en milieu de phrase → pompage de niveau dans `L1` et `L6`.
+   - *Si je rends l'Anti-Riser trop permissif* → les montées lentes de basses font pomper `tdA` (`Anti-Riser Hit/Riser Ratio` passe sous `1.45x`, marge actuelle **14% WARN** en WebView).
+3. **`L3` Isolation des modes (`v66` / `Actuel` / `Next` / `Custom`)** :
+   - *Si j'ajoute une constante hors `PROFILES` / `L3_ModeIsolation`* → risque silencieux de casser `v66 Pur` ou `Actuel` (immédiatement bloqué par les empreintes dorées).
+4. **`L4` Sub-Bass, Harmoniques & Excursion HP** :
+   - *Si je pousse le drive sub ou les harmoniques Hilbert (`H2`/`H3`)* → sature les haut-parleurs < 55 Hz (`38 Hz Excursion Next/v66`), réduit la marge du limiteur (`Hot Custom Output Peak`, marge actuelle **13% WARN** en WebView) et masque le bas-médium des voix si les harmoniques dépassent `165 Hz`.
+   - *Si je renforce trop le ducking sub pendant la voix (`subSustVocDuck`)* → creuse les ballades et musiques de film sous les dialogues (`82 Hz Musical Bass +Dlg`).
+5. **`L5` Plan Latéral, Velvet / FDN & Dual-Band XTC** :
+   - *Si j'augmente la queue tardive Velvet (32%) ou le feedback FDN* → floute les fins de répliques en intérieur (`Indoor Replica Tail vs v66` > `+1.5 dB` -> échec `check-immersion.cjs`).
+   - *Si je renforce l'XTC sans ducking vocal (`xtcVocDuck`)* → dédouble ou durcit la voix centrée et surcharge la bande médium de `L7`.
+6. **`L6` Égalisation de sonie BS.1770 A/B** :
+   - *Si je modifie `vocAutoComp` ou `vocManComp`* → trop faible = les dialogues soutenus baissent lentement sur 3.5 s ; trop fort = écart de sonie > `1.0 LU` entre `Aura Next` et `v66 Pur` (`BS.1770 A/B Spread`).
+7. **`L7` Headroom LR4, Bouclier Anti-Fatigue & True-Peak 4x** :
+   - *Si je remonte le seuil du bouclier fatigue (`3.1 / 3.45 kHz`)* → le scénario `3.45 kHz Fatigue Shield` tombe immédiatement sous le plancher (marge actuelle **1% WARN** en WebView !).
+   - *Si je remonte `softLimitKnee` au-dessus de `0.895` ou `tpCeil` au-dessus de `-1.0 dBTP`* → risque de pics inter-échantillons > `0.905 lin` et hausse du THD sur scènes chaudes.
+
+---
+
+## 3. Matrice de Risques des Paramètres Clés (WebView ↔ Natif)
+
+| Boucle | Paramètre / Rôle | WebView (`03-worklet-immersion.js` → `TUNING` / `PROFILES`) | Natif Kotlin (`DspTuning.kt`) | Plage sûre | Marge / Risque connu | Garde-fous à vérifier |
+| :---: | :--- | :--- | :--- | :---: | :--- | :--- |
+| **L1** | Clarté / Présence voix | `TUNING.dialogue` + `PROFILES[*].voc*` | `L1_FloorAndVocal.V66_CLARITY_*`, `PRESENCE_*` | `±0.5 dB` par pas | Peut déclencher `L6` et `L7` fatigue | `Soft Voice Lift`, `BS.1770 Spread`, `Fatigue Shield` |
+| **L1** | Plancher voix faible | `TUNING.floor.*` | `L1_FloorAndVocal.SPEECH_LEVEL_FLOOR`, `CENTER_PURITY_FLOOR` | `0.0008 .. 0.0016` | Trop haut = perte chuchotements | `Soft Voice Lift`, `20 dB Whisper-to-Shout` |
+| **L1** | Caractère Voix (lift adaptatif) | `TUNING.dialogue.char*` | `L1_FloorAndVocal.CHAR_LEVEL_*`, `CHAR_CHEST_SLOPE_DB` | `+0 .. +3.0 dB` max | Empilement sur `Custom + Émotion` | `Hot Custom Peak/THD`, `BS.1770 Spread` |
+| **L2** | Tenue plancher STFT | `TUNING.floor.flRise*`, `flCap` | `L2_StftDialogue.FLOOR_RISE_DB_PER_SEC`, `FLOOR_CAP_RATIO` | `2.0 .. 3.0 dB/s` | Empêche la chute sur dialogues longs | `Sustained 3.5s dialogue`, `Anti-Phase Leak` |
+| **L2** | Discriminateur Anti-Riser | `TUNING.sub.riser*` | `L4_SubBassAndExcursion.RISER_VETO_*` | `min 0.10 .. 0.18` | **OK 67%** WebView (`2.45x` vs `>= 1.45x`) | `Anti-Riser Hit/Riser Ratio`, `Percussive tdA` |
+| **L3** | Modes de référence gelés | `PROFILES[0]` (`v66`), `PROFILES[1]` (`current`) | `L3_ModeIsolation.V66`, `CURRENT` | **GELÉ** | **CRITIQUE** : dérive `<= 1e-5` exigée (`0.00e+0` WebView) | `Strict Mode Isolation Guard` (Web + Natif) |
+| **L4** | Brickwall harmoniques sub | `TUNING.sub.*` | `L4_SubBassAndExcursion.QUAD_HARM_BRICKWALL_HZ` (`142 Hz`) | `135 .. 155 Hz` | > 165 Hz = voile sur le coffre vocal | `82 Hz Bass Solo/+Dlg`, `v66 Voice During Hit` |
+| **L4** | Ducking sub sous voix | `TUNING.sub.subSustDuck*` | `L4_SubBassAndExcursion.SUB_SUST_VOC_DUCK` (`0.16`) | `0.10 .. 0.22` | > 0.25 = creuse la musique de film | `82 Hz Musical Bass (+Dlg)` |
+| **L4** | Garde excursion HP < 55 Hz | `TUNING.sub.excLpHz`, `excTrim*` | `L7_HeadroomAndFatigue.EXC_GUARD_*` (`44 Hz`, `0.65`) | `40 .. 52 Hz` | **OK 25%** WebView (`0.87x <= 0.92x`) | `38 Hz Excursion Next/v66` |
+| **L5** | Démasquage latéral 340–3200 Hz | `TUNING.spatial.sideDuck*` | `L5_SideAndSpatial.SIDE_MID_BAND_DUCK_*` | `0.12 .. 0.24` | Préserve `< 340 Hz` et `> 3.2 kHz`, plancher `shareHi >= 0.24` | `Anti-Phase Leak`, `Indoor Replica Tail`, `check-real-wavs` |
+| **L5** | Velvet 68/32 & FDN cap | `TUNING.spatial.vn*` | `L5_SideAndSpatial.FDN_FB_CAP` (`0.245`) | `<= 0.25` | > 0.26 = fin de réplique floue | `check-immersion.cjs` (`delta <= 1.5 dB`) |
+| **L5** | Dual-Band XTC mix & genou | `TUNING.spatial.xtc*` | `L5_SideAndSpatial.XTC_EFF_MIX_CAP` (`0.74`), `XTC_VOC_DUCK` | `<= 0.75` | Trop fort = coloration / peigne | `Dual-Band XTC`, `Hot Custom Peak` |
+| **L6** | Compensation vocale & Looks BS.1770 | `TUNING.abMatch.minDbNext` (`-5.8 dB`), `lookTargetDb` | `L6_Bs1770Match.VOC_AUTO_PWR_COMP`, `nextLookHeadroomDb` | `-5.8 .. +2.6 dB` | Empêche l'emballement `+10 dB` sur `Custom + Action/Émotion` | `BS.1770 A/B Spread`, `check-real-wavs` |
+| **L7** | Bouclier anti-fatigue 3.1/3.45 kHz | `TUNING.limiter.fatigue*`, `cHarshCut` | `L7_HeadroomAndFatigue.FATIGUE_*` (`3100 Hz`, `0.35`) | `0.28 .. 0.42` | **OK 36%** WebView (`0.151 >= 0.08`) | `3.45 / 3.1 kHz Fatigue Shield`, `Soft Voice` |
+| **L7** | Plafond 4x True-Peak & Soft Limit | `TUNING.limiter.tpCeilNextLin` (`0.883`), `fKnee` (`0.875`) | `L7_HeadroomAndFatigue.TRUE_PEAK_CEIL_LIN` (`-1.0 dBTP`) | `0.875 .. 0.895` | **OK 25%** WebView (`0.8925 <= 0.905`), `lookStage` neutralisé post-worklet | `Hot Custom Peak`, `Pure 1 kHz THD`, `check-real-wavs` |
+
+---
+
+## 4. État des marges & correctifs d'audit sonore (WebView + Natif)
+
+Toutes les marges étroites précédentes (< 15%) ont été résorbées en **VERT (>= 25%)** sans aucune dérive sur `v66 Pur` ni `Actuel` (`0.00e+0` WebView, `<= 5e-8` Natif) :
+1. **`3.45 kHz Fatigue Shield` : 1% → 36% (`0.1514` vs `>= 0.08`)** — protection anti-dureté active sur dialogues forts en `Aura Next` / `Sur-Mesure`.
+2. **`Hot Custom Output Peak` : 13% → 25% (`0.8925` vs `<= 0.905 lin`)** — suivi BS.1770 par Look (`minDbNext = -5.8 dB`), plafond 4x True-Peak resserré (`0.883`) et suppression du double `lookStage` EQ post-limiteur dans `buildLight`.
+3. **`Anti-Riser Hit/Riser Ratio` : 14% → 67% (`2.45x` vs `>= 1.45x`)** — discrimination nette entre impacts percussifs et montées lentes.
+4. **Dynamique & relief 3D sur vrais extraits WAV (`Personnalis__1/2/3.wav`)** : perte de facteur de crête divisée par 3 (`+6.86 dB` → `+1.68 dB`), quasi-zéro écrêtage doux (`<= 0.003%`), et headroom spatial respirant (`minShareHi >= 0.24`).
+
+---
+
+## 5. Procédure de modification sûre (« Avant / Pendant / Après »)
+
+### Avant toute modification
+1. Identifier la boucle (`L1`..`L7`) dans la matrice ci-dessus et repérer les boucles couplées.
+2. Vérifier que la baseline WebView est verte :
+   ```bash
+   node scripts/dsp-impact-report.mjs
+   ```
+
+### Pendant la modification
+1. Modifier **uniquement** les constantes nommées dans `TraverseeImmersionWorklet.TUNING` / `PROFILES` (WebView) ou `DspTuning.kt` (Natif).
+2. Ne jamais allouer d'objet/tableau dans `process()` (JS ou Kotlin).
+3. Ne jamais toucher aux profils `v66` ou `current` sauf demande explicite.
+
+### Après la modification (validation obligatoire complète)
+1. **Radar d'impact, vrais extraits WAV & régression WebView** :
+   ```bash
+   node scripts/dsp-impact-report.mjs --strict
+   node scripts/check-immersion.cjs
+   node scripts/test-web-dsp.mjs
+   node scripts/check-real-wavs.mjs
+   ```
+   - Vérifier **0 échec**, **0 violation d'isolation** (`V66` et `CURRENT` invariants), et inspecter la colonne `Delta vs Base` ainsi que chaque `[WARN]`.
+2. **Radar d'impact & tests unitaires Natif Android** :
+   ```bash
+   ./gradlew :app:testDebugUnitTest
+   ```
+   - Vérifier que `AuraDspImpactReportTest` et tous les tests DSP passent avec **0 dérive** sur `V66` / `CURRENT`.
+3. **Mise à jour de la baseline** (*uniquement* si un changement volontaire d'Aura Next / Custom est validé à l'écoute et par tous les garde-fous) :
+   ```bash
+   node scripts/dsp-impact-report.mjs --save-baseline
+   ```

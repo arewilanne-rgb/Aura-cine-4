@@ -54,14 +54,15 @@ class SidePlane : DspStage {
         sideTrFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.013))
         sideTrSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.045))
         sideTrDec = exp(-1.0 / (sampleRateHz * 0.024))
-        sideSubHp.setHighPass(sampleRateHz, 195.0, 0.7071)
-        sideDolbyEnvBand.setBandPass(sampleRateHz, 280.0, 0.75)
-        sideMudBand.setBandPass(sampleRateHz, 225.0, 0.90)
+        val l5 = DspTuning.L5_SideAndSpatial
+        sideSubHp.setHighPass(sampleRateHz, l5.SIDE_SUB_HP_HZ, 0.7071)
+        sideDolbyEnvBand.setBandPass(sampleRateHz, l5.SIDE_DOLBY_ENV_HZ, 0.75)
+        sideMudBand.setBandPass(sampleRateHz, l5.SIDE_MUD_HZ, 0.90)
         // Surgical 340 Hz–3.2 kHz vocal-masking split: frees <340 Hz orchestral warmth and >3.2 kHz air behind dialogues
-        sideVoiceBandHp.setHighPass(sampleRateHz, 340.0, 0.7071)
-        sideVoiceBandLp.setLowPass(sampleRateHz, 3200.0, 0.7071)
-        sideLowMidCleanBand.setBandPass(sampleRateHz, 285.0, 1.00)
-        sideSilkAirShelf.setHighShelf(sampleRateHz, 8500.0, 1.05)
+        sideVoiceBandHp.setHighPass(sampleRateHz, l5.SIDE_VOICE_BAND_HP_HZ, 0.7071)
+        sideVoiceBandLp.setLowPass(sampleRateHz, l5.SIDE_VOICE_BAND_LP_HZ, 0.7071)
+        sideLowMidCleanBand.setBandPass(sampleRateHz, l5.SIDE_LOW_MID_CLEAN_HZ, 1.00)
+        sideSilkAirShelf.setHighShelf(sampleRateHz, l5.SIDE_SILK_AIR_HZ, l5.SIDE_SILK_AIR_DB)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -105,10 +106,10 @@ class SidePlane : DspStage {
         isExternalEffective: Boolean = false,
     ) {
         val fs = sampleRateHz
-        val isNextOrCustom = calMode == AuraCalMode.NEXT || calMode == AuraCalMode.CUSTOM
+        val prof = DspTuning.L3_ModeIsolation.forMode(calMode)
         val tgtClarityDb = ((0.5 + 1.6 * immersion) * effAmb + look.sideClarityExtraDb).coerceIn(-3.0, 4.8)
         val tgtDomeAirDb = if (heightSound && space != AuraSpaceMode.STEREO) {
-            ((1.0 + 1.6 * immersion) * (if (isNextOrCustom) 1.12 else 0.75) + look.domeAirExtraDb).coerceIn(-2.5, 4.2)
+            ((1.0 + 1.6 * immersion) * prof.domeAirModeScale + look.domeAirExtraDb).coerceIn(-2.5, 4.2)
         } else {
             0.0
         }
@@ -151,35 +152,34 @@ class SidePlane : DspStage {
             val glareCut = sideDevGlareCut.process(boxCut)
             sideOut += frame.deviceEqMixSm * (glareCut - sideOut)
         }
-        // Proactive 225 Hz Side mud carve during active dialogue (gentle base so <340 Hz warmth breathes; extra when Caractère Voix > 1.0)
+        // [LOOP 5] Proactive 225 Hz Side mud carve during active dialogue
+        val l5 = DspTuning.L5_SideAndSpatial
         if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
-            val baseCarve = if (isNextOrCustom) 0.05 * vocGate else 0.0
+            val baseCarve = if (isNextOrCustom) l5.SIDE_MUD_BASE_CARVE * vocGate else 0.0
             val extraCarve = if (frame.vBassDelta > 0.0) {
-                (0.18 * frame.vBassDelta * vocGate).coerceAtMost(0.18)
+                (l5.SIDE_MUD_EXTRA_SLOPE * frame.vBassDelta * vocGate).coerceAtMost(l5.SIDE_MUD_EXTRA_SLOPE)
             } else {
                 0.0
             }
-            sideOut -= (baseCarve + extraCarve).coerceAtMost(0.24) * sideLowMid
+            sideOut -= (baseCarve + extraCarve).coerceAtMost(l5.SIDE_MUD_CARVE_CAP) * sideLowMid
         }
 
         // Aura Next speakers-only lateral low-mid cleanup (285 Hz) & adaptive silky >7.5 kHz cinema air
         if (spkNext) {
             val lowMid285 = sideLowMidCleanBand.process(sideSpatial)
-            sideOut -= 0.11 * (0.55 + 0.45 * vocGate) * lowMid285
+            sideOut -= l5.SIDE_LOW_MID_CLEAN_MIX * (0.55 + 0.45 * vocGate) * lowMid285
 
             val absS = abs(sideOut)
             sidePeakEnv += (if (absS > sidePeakEnv) silkPeakAtk else silkPeakRel) * (absS - sidePeakEnv)
             val silkAirShaped = sideSilkAirShelf.process(sideOut)
             val peakEase = smoothStep(0.16, 0.45, sidePeakEnv)
-            val silkMix = 0.72 * (1.0 - 0.82 * peakEase)
+            val silkMix = l5.SIDE_SILK_MIX_MAX * (1.0 - 0.82 * peakEase)
             sideOut += silkMix * (silkAirShaped - sideOut)
         } else {
             sidePeakEnv *= 0.98
         }
 
         // Surgical band-selective Dialogue Priority: duck ONLY 340 Hz–3.2 kHz vocal masking core on Side
-        // (guided by 8-band Bark STFT), freeing <340 Hz orchestral warmth & >3.2 kHz spatial air behind speech,
-        // plus dialogue-safe lateral micro-transient definition so SFX & instruments pop cleanly around voices.
         if (isNextOrCustom) {
             val sideAbove340 = sideVoiceBandHp.process(sideOut)
             val sideWarmLow = sideOut - sideAbove340
@@ -192,8 +192,9 @@ class SidePlane : DspStage {
             val trFloor = ((sideTrFast - 0.006) / 0.016).coerceIn(0.0, 1.0)
             val trInst = trRatio * trFloor * frame.riserVeto * (1.0 - 0.20 * vocGate)
             sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
-            val sideMicroLift = 1.0 + 0.22 * sideTrAtt * (1.0 / (1.0 + 1.2 * sideTrFast))
-            val midBandDuck = 1.0 - (0.16 * vocGate * (0.55 + 0.45 * frame.barkSideDuckAvg)).coerceIn(0.0, 0.22)
+            val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * (1.0 / (1.0 + 1.2 * sideTrFast))
+            val midBandDuck = 1.0 - (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.55 + 0.45 * frame.barkSideDuckAvg))
+                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP)
             sideOut = sideWarmLow + (sideVocBand * midBandDuck + sideAirHigh) * sideMicroLift
         } else {
             sideTrFast *= 0.98
@@ -204,6 +205,6 @@ class SidePlane : DspStage {
         frame.sideSpatial = sideSpatial
         frame.sideOut = sideOut
         // Balanced cinema reflection/room priority scalar (avoids stacked ambience collapse behind speech)
-        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - 0.09 * vocGate) else 1.0
+        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - l5.DLG_PRIORITY_ROOM_DUCK * vocGate) else 1.0
     }
 }

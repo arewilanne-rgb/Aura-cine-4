@@ -15,6 +15,7 @@ import com.example.data.LiveHeadPose
 import com.example.player.dsp.CpuBudgetGuard
 import com.example.player.dsp.DeviceProfileSpec
 import com.example.player.dsp.DspChain
+import com.example.player.dsp.DspTuning
 import com.example.player.dsp.LookSpec
 import com.example.player.dsp.TelemetryCsvLogger
 import com.example.player.dsp.TelemetrySnapshot
@@ -322,8 +323,9 @@ class AuraNativeDspProcessor(
 
         val blockStartNs = System.nanoTime()
         val cfg = config
-        val isNextOrCustom = cfg.calMode == AuraCalMode.NEXT || cfg.calMode == AuraCalMode.CUSTOM
-        val isV66 = cfg.calMode == AuraCalMode.V66
+        val modeProfile = DspTuning.L3_ModeIsolation.forMode(cfg.calMode)
+        val isNextOrCustom = modeProfile.isNextOrCustom
+        val isV66 = modeProfile.isV66
 
         val devProfile = DeviceProfileSpec.resolve(
             requestedProfile = cfg.deviceProfile,
@@ -402,15 +404,15 @@ class AuraNativeDspProcessor(
         }
         val roomEqMixTarget = if (isNextOrCustom && cfg.roomEqEnabled && !isExternalEffective) 1.0 else 0.0
 
-        val effPlaneSep = when (cfg.calMode) {
-            AuraCalMode.V66 -> 0.0
-            AuraCalMode.CURRENT, AuraCalMode.NEXT -> 1.0
-            AuraCalMode.CUSTOM -> cfg.calPlaneSep.toDouble().coerceIn(0.50, 1.80)
+        val effPlaneSep = if (cfg.calMode == AuraCalMode.CUSTOM) {
+            cfg.calPlaneSep.toDouble().coerceIn(0.50, 1.80)
+        } else {
+            modeProfile.defaultPlaneSep
         }
-        val effSubImpact = when (cfg.calMode) {
-            AuraCalMode.V66 -> 0.90
-            AuraCalMode.CURRENT, AuraCalMode.NEXT -> 1.00
-            AuraCalMode.CUSTOM -> cfg.calSubImpact.toDouble().coerceIn(0.50, 1.80)
+        val effSubImpact = if (cfg.calMode == AuraCalMode.CUSTOM) {
+            cfg.calSubImpact.toDouble().coerceIn(0.50, 1.80)
+        } else {
+            modeProfile.defaultSubImpact
         }
         val effAmb = if (isNextOrCustom) cfg.calAmbClarity.toDouble().coerceIn(0.50, 1.80) else 1.0
 
@@ -429,7 +431,19 @@ class AuraNativeDspProcessor(
         val lk = LookSpec.forLook(cfg.look)
         val isAutoLook = cfg.look == AuraSoundLook.AUTO && isNextOrCustom
         val isBaselineLook = cfg.look == AuraSoundLook.AUTO || cfg.look == AuraSoundLook.NONE
-        val lookOutGainLin = if (lk.outLevelDb != 0.0) 10.0.pow(lk.outLevelDb / 20.0) else 1.0
+        val nextLookHeadroomDb = if (isNextOrCustom) {
+            when (cfg.look) {
+                AuraSoundLook.ACTION -> -0.35
+                AuraSoundLook.EMOTION -> -0.30
+                AuraSoundLook.FANTASY -> -0.20
+                AuraSoundLook.CONCERT -> -0.15
+                else -> 0.0
+            }
+        } else {
+            0.0
+        }
+        val effLookOutDb = lk.outLevelDb + nextLookHeadroomDb
+        val lookOutGainLin = if (effLookOutDb != 0.0) 10.0.pow(effLookOutDb / 20.0) else 1.0
 
         val spaceWidthMul = when (cfg.space) {
             AuraSpaceMode.DOLBY -> if (isNextOrCustom) {
@@ -445,12 +459,12 @@ class AuraNativeDspProcessor(
             AuraSpaceMode.STEREO -> 1.00
         }
         val widthGain = (1.0 + (spaceWidthMul - 1.0) * (0.45 + 0.55 * cfg.immersion.toDouble()) *
-            (if (isV66) 0.85 else 0.90 + 0.20 * effPlaneSep) * tuneGainFactor) * lk.widthMul
+            (if (modeProfile.widthV66Override > 0.0) modeProfile.widthV66Override else 0.90 + 0.20 * effPlaneSep) * tuneGainFactor) * lk.widthMul
         val roomMix = if (cfg.space == AuraSpaceMode.STEREO) {
             lk.stereoRoomFloor
         } else {
             (0.05 + 0.16 * cfg.room.toDouble()) * (if (cfg.cinema) 1.24 else 1.0) *
-                (if (isNextOrCustom) 1.12 else 0.85) * lk.roomMul * (0.80 + 0.20 * tuneGainFactor)
+                modeProfile.roomModeScale * lk.roomMul * (0.80 + 0.20 * tuneGainFactor)
         }
         val rearMix = if (isNextOrCustom && cfg.space != AuraSpaceMode.STEREO) {
             (0.16 + 0.26 * cfg.immersion.toDouble()) * lk.roomMul *
@@ -467,7 +481,7 @@ class AuraNativeDspProcessor(
         val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact * lk.subMul *
             (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0)
         val punchScale = (0.08 + 0.26 * cfg.punch.toDouble()) * effSubImpact * lk.punchMul * tuneBurstFactor
-        val midGain = if (isNextOrCustom) 1.06 * lk.midMul else 1.00
+        val midGain = if (isNextOrCustom) modeProfile.midBaseGain * lk.midMul else modeProfile.midBaseGain
         val fdnPollLp = 1.0 - exp(-2.0 * PI * lk.fdnCutHz / sampleRateHz)
 
         // Dual-Band Holographic Off-Screen XTC + Geometry-Coupled Early Reflections
