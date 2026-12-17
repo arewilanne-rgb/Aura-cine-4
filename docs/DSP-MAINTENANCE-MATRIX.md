@@ -77,27 +77,27 @@ Entrée L/R ──► [ L2 : STFT Wiener / F0 / Syllabic / 8-Bark ] ──► dl
 | **L1** | Plancher voix faible | `TUNING.floor.*` | `L1_FloorAndVocal.SPEECH_LEVEL_FLOOR`, `CENTER_PURITY_FLOOR` | `0.0008 .. 0.0016` | Trop haut = perte chuchotements | `Soft Voice Lift`, `20 dB Whisper-to-Shout` |
 | **L1** | Caractère Voix (lift adaptatif) | `TUNING.dialogue.char*` | `L1_FloorAndVocal.CHAR_LEVEL_*`, `CHAR_CHEST_SLOPE_DB` | `+0 .. +3.0 dB` max | Empilement sur `Custom + Émotion` | `Hot Custom Peak/THD`, `BS.1770 Spread` |
 | **L2** | Tenue plancher STFT | `TUNING.floor.flRise*`, `flCap` | `L2_StftDialogue.FLOOR_RISE_DB_PER_SEC`, `FLOOR_CAP_RATIO` | `2.0 .. 3.0 dB/s` | Empêche la chute sur dialogues longs | `Sustained 3.5s dialogue`, `Anti-Phase Leak` |
-| **L2** | Discriminateur Anti-Riser | `TUNING.sub.riser*` | `L4_SubBassAndExcursion.RISER_VETO_*` | `min 0.10 .. 0.18` | **OK 67%** WebView (`2.45x` vs `>= 1.45x`) | `Anti-Riser Hit/Riser Ratio`, `Percussive tdA` |
+| **L2** | Discriminateur Anti-Riser & Formants | `TUNING.sub.riser*`, `fSyllOsc` (680–3600 Hz Mid) | `L4_SubBassAndExcursion.RISER_VETO_*` | `fastOverMid > 2.15 && midOverSlow < 1.30` | **OK 863%** WebView (`14.39x` vs `>= 1.45x`) ; rejette drones/kicks/risers (`dlg=0`) | `Anti-Riser Hit/Riser Ratio`, `bench-7points.mjs --assert` |
 | **L3** | Modes de référence gelés | `PROFILES[0]` (`v66`), `PROFILES[1]` (`current`) | `L3_ModeIsolation.V66`, `CURRENT` | **GELÉ** | **CRITIQUE** : dérive `<= 1e-5` exigée (`0.00e+0` WebView) | `Strict Mode Isolation Guard` (Web + Natif) |
 | **L4** | Brickwall harmoniques sub | `TUNING.sub.*` | `L4_SubBassAndExcursion.QUAD_HARM_BRICKWALL_HZ` (`142 Hz`) | `135 .. 155 Hz` | > 165 Hz = voile sur le coffre vocal | `82 Hz Bass Solo/+Dlg`, `v66 Voice During Hit` |
 | **L4** | Ducking sub sous voix | `TUNING.sub.subSustDuck*` | `L4_SubBassAndExcursion.SUB_SUST_VOC_DUCK` (`0.16`) | `0.10 .. 0.22` | > 0.25 = creuse la musique de film | `82 Hz Musical Bass (+Dlg)` |
-| **L4** | Garde excursion HP < 55 Hz | `TUNING.sub.excLpHz`, `excTrim*` | `L7_HeadroomAndFatigue.EXC_GUARD_*` (`44 Hz`, `0.65`) | `40 .. 52 Hz` | **OK 25%** WebView (`0.87x <= 0.92x`) | `38 Hz Excursion Next/v66` |
-| **L5** | Démasquage latéral 340–3200 Hz | `TUNING.spatial.sideDuck*` | `L5_SideAndSpatial.SIDE_MID_BAND_DUCK_*` | `0.12 .. 0.24` | Préserve `< 340 Hz` et `> 3.2 kHz`, plancher `shareHi >= 0.24` | `Anti-Phase Leak`, `Indoor Replica Tail`, `check-real-wavs` |
+| **L4** | Garde excursion HP < 55 Hz | `TUNING.sub.excLpHz`, `excTrim*` | `L7_HeadroomAndFatigue.EXC_GUARD_*` (`44 Hz`, `0.65`) | `40 .. 52 Hz` | **OK 24%** WebView (`0.871x <= 0.92x`) | `38 Hz Excursion Next/v66` |
+| **L5** | Démasquage latéral 340–3200 Hz & `cpuQualityTier` | `TUNING.spatial.sideDuck*`, `tierFdnMix`/`tierHiMix` + `cpuGov` (`05-hud-and-shield.js`) | `L5_SideAndSpatial.SIDE_MID_BAND_DUCK_*` | `0.10 .. 0.24`, rampe `aPar` (~18 ms) | Préserve `< 340 Hz` et `> 3.2 kHz`, gouverneur CPU adaptatif sans clic (`step <= 0.024`) | `Anti-Phase Leak`, `Indoor Replica Tail`, `bench-7points.mjs` |
 | **L5** | Velvet 68/32 & FDN cap | `TUNING.spatial.vn*` | `L5_SideAndSpatial.FDN_FB_CAP` (`0.245`) | `<= 0.25` | > 0.26 = fin de réplique floue | `check-immersion.cjs` (`delta <= 1.5 dB`) |
 | **L5** | Dual-Band XTC mix & genou | `TUNING.spatial.xtc*` | `L5_SideAndSpatial.XTC_EFF_MIX_CAP` (`0.74`), `XTC_VOC_DUCK` | `<= 0.75` | Trop fort = coloration / peigne | `Dual-Band XTC`, `Hot Custom Peak` |
-| **L6** | Compensation vocale & Looks BS.1770 | `TUNING.abMatch.minDbNext` (`-5.8 dB`), `lookTargetDb` | `L6_Bs1770Match.VOC_AUTO_PWR_COMP`, `nextLookHeadroomDb` | `-5.8 .. +2.6 dB` | Empêche l'emballement `+10 dB` sur `Custom + Action/Émotion` | `BS.1770 A/B Spread`, `check-real-wavs` |
+| **L6** | Compensation vocale, latence & Looks BS.1770 | `TUNING.abMatch.minDbNext` (`-5.8 dB`), `abInKwRing[8]`, `computeLightLatencyFrames` | `L6_Bs1770Match.VOC_AUTO_PWR_COMP`, `nextLookHeadroomDb` | `-5.8 .. +2.6 dB`, `0` échantillon d'écart | Aligne `surAlign` / `dryAlignment` / `binding.latency` selon le mode (+2 ms sur Next/Custom, 0 sur v66) | `BS.1770 A/B Spread`, `bench-7points.mjs` |
 | **L7** | Bouclier anti-fatigue 3.1/3.45 kHz | `TUNING.limiter.fatigue*`, `cHarshCut` | `L7_HeadroomAndFatigue.FATIGUE_*` (`3100 Hz`, `0.35`) | `0.28 .. 0.42` | **OK 36%** WebView (`0.151 >= 0.08`) | `3.45 / 3.1 kHz Fatigue Shield`, `Soft Voice` |
-| **L7** | Plafond 4x True-Peak & Soft Limit | `TUNING.limiter.tpCeilNextLin` (`0.883`), `fKnee` (`0.875`) | `L7_HeadroomAndFatigue.TRUE_PEAK_CEIL_LIN` (`-1.0 dBTP`) | `0.875 .. 0.895` | **OK 25%** WebView (`0.8925 <= 0.905`), `lookStage` neutralisé post-worklet | `Hot Custom Peak`, `Pure 1 kHz THD`, `check-real-wavs` |
+| **L7** | Plafond 4x True-Peak & DC pré-limiteur | `TUNING.limiter.tpCeilNextLin` (`0.874`), `fKnee` (`0.866`), DC avant limiteur | `L7_HeadroomAndFatigue.TRUE_PEAK_CEIL_LIN` (`-1.0 dBTP`) | `0.866 .. 0.885` | **OK 63%** WebView (`0.8733 <= 0.905`, `<= -1.16 dBTP` même `abMatch=false`/casque) | `Hot Custom Peak`, `Pure 1 kHz THD`, `bench-7points.mjs` |
 
 ---
 
 ## 4. État des marges & correctifs d'audit sonore (WebView + Natif)
 
-Toutes les marges étroites précédentes (< 15%) ont été résorbées en **VERT (>= 25%)** sans aucune dérive sur `v66 Pur` ni `Actuel` (`0.00e+0` WebView, `<= 5e-8` Natif) :
-1. **`3.45 kHz Fatigue Shield` : 1% → 36% (`0.1514` vs `>= 0.08`)** — protection anti-dureté active sur dialogues forts en `Aura Next` / `Sur-Mesure`.
-2. **`Hot Custom Output Peak` : 13% → 25% (`0.8925` vs `<= 0.905 lin`)** — suivi BS.1770 par Look (`minDbNext = -5.8 dB`), plafond 4x True-Peak resserré (`0.883`) et suppression du double `lookStage` EQ post-limiteur dans `buildLight`.
-3. **`Anti-Riser Hit/Riser Ratio` : 14% → 67% (`2.45x` vs `>= 1.45x`)** — discrimination nette entre impacts percussifs et montées lentes.
-4. **Dynamique & relief 3D sur vrais extraits WAV (`Personnalis__1/2/3.wav`)** : perte de facteur de crête divisée par 3 (`+6.86 dB` → `+1.68 dB`), quasi-zéro écrêtage doux (`<= 0.003%`), et headroom spatial respirant (`minShareHi >= 0.24`).
+Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `v66 Pur` ni `Actuel` (`0.00e+0` WebView, `<= 5e-8` Natif) :
+1. **True-Peak garanti `<= -1.16 dBTP` & Latence exacte (`err = 0` éch. @ 44.1 / 48 kHz)** — DC blocker déplacé avant le limiteur 4x sur `Next/Custom`, plafond `0.874`, et alignement dynamique `computeLightLatencyFrames` dans `05-hud-and-shield.js` (`+88 / +96` éch. sur `Next/Custom`, `0` latence ajoutée sur `v66`/`Actuel`/`Ref`).
+2. **Relief 3D & séparation Voix / Musique / Combat** — `vocAdapt` invariant au niveau (`0.86 + 0.72 * bgMaskNeed`, zéro `totDb`), détecteur formantiel Mid cohérent `fSyllOsc` + garde Anti-Riser (`14.39x`, **863%** de marge), ambiances dialogue `+3.19 dB` et largeur musicale `+1.84 dB` (Side/Mid > `v66`).
+3. **Discriminations Basses/Impacts & Gouverneur `cpuQualityTier` adaptatif** — `Kick`, `Engine_drone` et `Sub_riser` à `dlg = 0` (plus aucun faux positif vocal), transitions de palier `2 <-> 1 <-> 0` lissées sans clic (`maxStep = 0.0235`, `midDiff = 0.035 dB`) pilotées par hystérésis dans `05-hud-and-shield.js`.
+4. **Dynamique & propreté sur vrais extraits WAV (`Personnalis__1/2/3.wav`)** — `0.000%` d'écrêtage doux, pics `<= 0.8733`, faux positifs dialogues sur `Personnalis_3` équilibré ramenés à `1.3%`.
 
 ---
 
@@ -116,12 +116,13 @@ Toutes les marges étroites précédentes (< 15%) ont été résorbées en **VER
 3. Ne jamais toucher aux profils `v66` ou `current` sauf demande explicite.
 
 ### Après la modification (validation obligatoire complète)
-1. **Radar d'impact, vrais extraits WAV & régression WebView** :
+1. **Radar d'impact, banc 7 points, vrais extraits WAV & régression WebView** :
    ```bash
    node scripts/dsp-impact-report.mjs --strict
    node scripts/check-immersion.cjs
    node scripts/test-web-dsp.mjs
    node scripts/check-real-wavs.mjs
+   node scripts/bench-7points.mjs --trace --assert
    ```
    - Vérifier **0 échec**, **0 violation d'isolation** (`V66` et `CURRENT` invariants), et inspecter la colonne `Delta vs Base` ainsi que chaque `[WARN]`.
 2. **Radar d'impact & tests unitaires Natif Android** :

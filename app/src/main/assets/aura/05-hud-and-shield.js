@@ -253,9 +253,16 @@
     // au lieu de la réduction simple, pour que le Dolby puisse les rendre derrière.
     var autoIn = gain(ac, 1), ltIn = gain(ac, 0), surLtGain = gain(ac, 0), split6 = ac.createChannelSplitter(6); src.connect(autoIn); autoIn.connect(stereo); src.connect(split6);
     var ltL = gain(ac, 1), ltR = gain(ac, 1), ltM = ac.createChannelMerger(2); split6.connect(ltL, 0); route(ac, split6, 2, 0.7071, ltL); split6.connect(ltR, 1); route(ac, split6, 2, 0.7071, ltR); ltL.connect(ltM, 0, 0); ltR.connect(ltM, 0, 1); ltM.connect(ltIn); ltIn.connect(stereo);
-    var immersionFrames = immersionNode ? (ac.sampleRate > 96000 ? 2048 : ac.sampleRate > 50000 ? 1024 : 512) : 0;
-    var envelopeFrames = protector ? Math.max(1, Math.round(.004 * ac.sampleRate)) : 0;
-    var sceneLatency = (immersionFrames + envelopeFrames) / ac.sampleRate;
+    function computeLightLatencyFrames(sampleRate, hasImmersion, mode, hasProtector) {
+      var sr = (isFinite(+sampleRate) && +sampleRate > 0) ? +sampleRate : 48000;
+      var baseImm = hasImmersion ? (sr > 96000 ? 2048 : sr > 50000 ? 1024 : 512) : 0;
+      var isNextMode = hasImmersion && (mode === "next" || mode === "custom");
+      var laFrames = isNextMode ? Math.max(48, Math.min(128, Math.round(0.002 * sr))) : 0;
+      var envFrames = hasProtector ? Math.max(1, Math.round(0.004 * sr)) : 0;
+      return baseImm + laFrames + envFrames;
+    }
+    var sceneLatencyFrames = computeLightLatencyFrames(ac.sampleRate, !!immersionNode, calState.mode, !!protector);
+    var sceneLatency = sceneLatencyFrames / ac.sampleRate;
     var surL = gain(ac, 1), surR = gain(ac, 1), surM = ac.createChannelMerger(2), surAlign = ac.createDelay(.1); route(ac, split6, 4, -0.6164, surL); route(ac, split6, 5, -0.3464, surL); route(ac, split6, 4, 0.3464, surR); route(ac, split6, 5, 0.6164, surR); surL.connect(surM, 0, 0); surR.connect(surM, 0, 1); surAlign.delayTime.value = sceneLatency; surM.connect(surAlign); surAlign.connect(surLtGain);
     var filmInput = gain(ac, 1); stereo.connect(filmInput); var look = lookStage(ac); if (immersionNode) { filmInput.connect(immersionNode, 0, 0); immersionNode.connect(look.input); look.output.connect(speech.input); speech.output.connect(wide.input); } else { filmInput.connect(speech.input); speech.output.connect(look.input); look.output.connect(wide.input); } if (el.tagName === "VIDEO") installTrackingControl(el, binding, ac, stereo, filmInput);
     var rumble = filt(ac, "highpass", 52), bass = filt(ac, "peaking", 160); rumble.Q.value = -3.0103; bass.Q.value = 0.85; bass.gain.value = 0; wide.output.connect(rumble); surLtGain.connect(rumble); rumble.connect(bass);
@@ -291,6 +298,8 @@
     ceiling.connect(processed); processed.connect(binding.output);
     var dryAlignment = ac.createDelay(.1); dryAlignment.delayTime.value = binding.latency; src.connect(dryAlignment); dryAlignment.connect(dry);
     dry.connect(binding.output);
+    var lastAlignedFrames = sceneLatencyFrames;
+    var lastWetActive = on;
 
     var monitor = mediaMonitor(ac, el, src, split6);
     var chain = {
@@ -352,7 +361,8 @@
           glide(ac, peakTrim.gain, tgtTrimGain, 0.25);
         }
         var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28 + Math.max(0, appliedBassDb) * 0.22 - Math.min(3.5, postMarginDb)) * 100) / 100;
-        var calSig = calState.mode + "|" + (+calState.voiceBody || 1) + "|" + (+calState.sighDetail || 1) + "|" + (+calState.planeSep || 1) + "|" + (+calState.ambClarity || 1) + "|" + (+calState.subImpact || 1) + "|" + (+calState.impactAttack || 1) + "|" + (+calState.impactBody || 1) + "|" + (calState.dialoguePriority === false ? 0 : 1) + "|" + (+calState.hrtfProfile || 0) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + rEq0 + "," + rEq1 + "," + rEq2 + "," + rEq3 + "," + rEq4 + "|" + respModeVal;
+        var cpuTierNow = (typeof cpuGov !== "undefined" && cpuGov) ? (cpuGov.tier | 0) : 2;
+        var calSig = calState.mode + "|" + (+calState.voiceBody || 1) + "|" + (+calState.sighDetail || 1) + "|" + (+calState.planeSep || 1) + "|" + (+calState.ambClarity || 1) + "|" + (+calState.subImpact || 1) + "|" + (+calState.impactAttack || 1) + "|" + (+calState.impactBody || 1) + "|" + (calState.dialoguePriority === false ? 0 : 1) + "|" + (+calState.hrtfProfile || 0) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + rEq0 + "," + rEq1 + "," + rEq2 + "," + rEq3 + "," + rEq4 + "|" + respModeVal + "|" + cpuTierNow;
         var key = lookName + "|" + dolbyEnv + "|" + dolbyFit + "|" + dolbySteer + "|" + tuneEnvOverride + "|" + userTune.env + "|" + s.rearCue + "|" + (s.on ? 1 : 0) + "|" + (s.blocked ? 1 : 0) + "|" + (s.landscape ? 1 : 0) + "|" + (s.external ? 1 : 0) + "|" + s.voice + "|" + s.immersion + "|" + s.bass + "|" + s.punch + "|" + s.room + "|" + (s.loud === false ? 0 : 1) + "|" + s.vol + "|" + hearSig + "|" + s.space + "|" + (monitor.surround ? 1 : 0) + "|" + (pose ? Math.round(200 * (+pose.x || 0)) + ":" + Math.round(20 * pose.d) : "") + "|" + calSig;
         if (key === lastSettings) return;
         lastSettings = key;
@@ -360,6 +370,21 @@
         var matrix = on && !strictRefOn && monitor.surround && s.landscape && !s.external && s.space === "dolby";
         glide(ac, autoIn.gain, matrix ? 0 : 1); glide(ac, ltIn.gain, matrix ? 1 : 0); glide(ac, surLtGain.gain, matrix ? 1 : 0);
         var wetActive = on && !strictRefOn;
+        if (immersionNode) {
+          var targetFrames = computeLightLatencyFrames(ac.sampleRate, true, calState.mode, !!protector);
+          if (targetFrames !== lastAlignedFrames) {
+            lastAlignedFrames = targetFrames;
+            var targetLatSec = targetFrames / ac.sampleRate;
+            binding.latency = targetLatSec;
+            glide(ac, surAlign.delayTime, targetLatSec, 0.025);
+            if (wetActive && lastWetActive) {
+              dryAlignment.delayTime.setValueAtTime(targetLatSec, ac.currentTime);
+            } else {
+              glide(ac, dryAlignment.delayTime, targetLatSec, 0.025);
+            }
+          }
+        }
+        lastWetActive = wetActive;
         glide(ac, processed.gain, wetActive ? 1 : 0);
         glide(ac, dry.gain, wetActive ? 0 : 1);
         speech.set(speechAmtNow);
@@ -381,7 +406,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal, cpuQualityTier: cpuTierNow }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));
@@ -1689,6 +1714,93 @@
 
   var lastVideoSrc = typeof WeakMap === "function" ? new WeakMap() : null;
   var idleSuspendTicks = 0;
+  // Gouverneur adaptatif cpuQualityTier (2: Plein, 1: Eco-1 12 taps, 0: Eco-0 8 taps + FDN off)
+  // Hystérésis double seuil + maintien anti-oscillation : jamais de toucher aux voix, latence ou limiteur.
+  var cpuGov = {
+    tier: 2,
+    downTicks: 0,
+    upTicks: 0,
+    cooldownTicks: 0,
+    lastTickAt: 0,
+    prevDropped: 0,
+    prevTotal: 0,
+    prevVid: null,
+    prevSrc: ""
+  };
+  function updateCpuQualityGovernor(vids, anyPlaying) {
+    var now = performance.now();
+    var elapsed = cpuGov.lastTickAt > 0 ? (now - cpuGov.lastTickAt) : 500;
+    cpuGov.lastTickAt = now;
+    if (!anyPlaying || document.hidden) {
+      cpuGov.downTicks = 0;
+      cpuGov.upTicks = 0;
+      cpuGov.prevVid = null;
+      return;
+    }
+    var jankMs = Math.max(0, elapsed - 500);
+    var dropRatio = 0;
+    var activeVid = null;
+    for (var vi = 0; vi < vids.length; vi++) {
+      if (!vids[vi].paused && !vids[vi].ended) { activeVid = vids[vi]; break; }
+    }
+    if (activeVid && typeof activeVid.getVideoPlaybackQuality === "function") {
+      try {
+        var q = activeVid.getVideoPlaybackQuality();
+        var vSrc = activeVid.currentSrc || activeVid.src || "";
+        var tot = q.totalVideoFrames | 0;
+        var drp = q.droppedVideoFrames | 0;
+        if (activeVid !== cpuGov.prevVid || vSrc !== cpuGov.prevSrc || tot < cpuGov.prevTotal) {
+          cpuGov.prevVid = activeVid;
+          cpuGov.prevSrc = vSrc;
+          cpuGov.prevTotal = tot;
+          cpuGov.prevDropped = drp;
+        } else {
+          var dTot = tot - cpuGov.prevTotal;
+          var dDrp = Math.max(0, drp - cpuGov.prevDropped);
+          if (dTot >= 8) {
+            dropRatio = dDrp / dTot;
+            cpuGov.prevTotal = tot;
+            cpuGov.prevDropped = drp;
+          }
+        }
+      } catch (e) {}
+    }
+    var outLat = (ctx && isFinite(ctx.outputLatency)) ? ctx.outputLatency : 0;
+    var heavy = dropRatio >= 0.08 || jankMs >= 260;
+    var mild = dropRatio >= 0.03 || jankMs >= 130 || outLat > 0.14;
+    var calm = dropRatio <= 0.008 && jankMs <= 55 && outLat <= 0.095;
+    if (cpuGov.cooldownTicks > 0) {
+      cpuGov.cooldownTicks--;
+      return;
+    }
+    var nextTier = cpuGov.tier;
+    if ((cpuGov.tier === 2 && (mild || heavy)) || (cpuGov.tier === 1 && heavy)) {
+      cpuGov.downTicks++;
+      cpuGov.upTicks = 0;
+      if (cpuGov.downTicks >= 6) {
+        nextTier = Math.max(0, cpuGov.tier - 1);
+        cpuGov.downTicks = 0;
+        cpuGov.cooldownTicks = 8;
+      }
+    } else if (cpuGov.tier < 2 && calm) {
+      cpuGov.upTicks++;
+      cpuGov.downTicks = 0;
+      if (cpuGov.upTicks >= 24) {
+        nextTier = Math.min(2, cpuGov.tier + 1);
+        cpuGov.upTicks = 0;
+        cpuGov.cooldownTicks = 8;
+      }
+    } else {
+      cpuGov.downTicks = Math.max(0, cpuGov.downTicks - 1);
+      cpuGov.upTicks = 0;
+    }
+    if (nextTier !== cpuGov.tier) {
+      cpuGov.tier = nextTier;
+      for (var ci = 0; ci < chains.length; ci++) {
+        try { if (chains[ci] && chains[ci].apply) chains[ci].apply(); } catch (e) {}
+      }
+    }
+  }
   setInterval(function () {
     // Éco-batterie : en arrière-plan sans lecture active, suspend le moteur audio et évite tout scan DOM inutile
     var anyPlaying = false;
@@ -1781,6 +1893,7 @@
     var enhanceLevel = settings.enhance || 0, brightLevel = settings.bright || 0;
     enhance(enhanceLevel, brightLevel);
     updateEnhanceBypass(vids, enhanceLevel > 0 || brightLevel >= 2);
+    updateCpuQualityGovernor(vids, anyPlaying);
     updateTrackingControl();
     // L'app ouvre le lecteur HDR : la vidéo de la page se met en pause.
     if (lastPause === null) lastPause = settings.pause || 0;
