@@ -52,11 +52,38 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Tester et compiler l'APK Debug
-        run: ./gradlew :app:testDebugUnitTest assembleDebug
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Aligner, signer (V1/V2/V3) et vérifier l'APK
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BT=$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ALIGNED="/tmp/app-debug-aligned.apk"
+          if "$BT/zipalign" -f -P 16 4 "$APK" "$ALIGNED" 2>/dev/null; then
+            echo "zipalign 16KB OK"
+          else
+            "$BT/zipalign" -p -f 4 "$APK" "$ALIGNED"
+            echo "zipalign 4B OK"
+          fi
+          "$BT/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$APK" \
+            "$ALIGNED"
+          rm -f "$ALIGNED" "${APK}.idsig"
+          "$BT/apksigner" verify --verbose --min-sdk-version 24 "$APK"
+          ls -lh "$APK"
 
       - name: Publier l'APK en Artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
           if-no-files-found: error
