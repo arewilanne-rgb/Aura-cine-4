@@ -88,6 +88,7 @@ Entrée L/R ──► [ L2 : STFT Wiener / F0 / Syllabic / 8-Bark ] ──► dl
 | **L6** | Compensation vocale, latence & Looks BS.1770 | `TUNING.abMatch.minDbNext` (`-5.8 dB`), `abInKwRing[8]`, `computeLightLatencyFrames` | `L6_Bs1770Match.VOC_AUTO_PWR_COMP`, `nextLookHeadroomDb` | `-5.8 .. +2.6 dB`, `0` échantillon d'écart | Aligne `surAlign` / `dryAlignment` / `binding.latency` selon le mode (+2 ms sur Next/Custom, 0 sur v66) | `BS.1770 A/B Spread`, `bench-7points.mjs` |
 | **L7** | Bouclier anti-fatigue 3.1/3.45 kHz | `TUNING.limiter.fatigue*`, `cHarshCut` | `L7_HeadroomAndFatigue.FATIGUE_*` (`3100 Hz`, `0.35`) | `0.28 .. 0.42` | **OK 36%** WebView (`0.151 >= 0.08`) | `3.45 / 3.1 kHz Fatigue Shield`, `Soft Voice` |
 | **L7** | Plafond 4x True-Peak & DC pré-limiteur | `TUNING.limiter.tpCeilNextLin` (`0.874`), `fKnee` (`0.866`), DC avant limiteur | `L7_HeadroomAndFatigue.TRUE_PEAK_CEIL_LIN` (`-1.0 dBTP`) | `0.866 .. 0.885` | **OK 63%** WebView (`0.8733 <= 0.905`, `<= -1.16 dBTP` même `abMatch=false`/casque) | `Hot Custom Peak`, `Pure 1 kHz THD`, `bench-7points.mjs` |
+| **L8** | Conditionneur de flux temps réel (`streamAdapt`) | `TUNING.streamAdapt.*` + `streamReset` (`05-hud-and-shield.js`) | WebView uniquement (`Next 11 Héritage` + `Sur-Mesure`) | `±2.2 dB` macro, `2.6–3.6 s` | Zone morte cinéma (`-20.5..-15.0 LUFS`), gel `< -42 dBFS`, `0` latence, `0` alloc, `v66`/`Actuel`/`Next Casque`/`Next 10` = `0.00e+0` | `bench-stream-adapt.mjs --assert`, `test-heritage.cjs` |
 
 ---
 
@@ -111,6 +112,11 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
    - *Architecture hybride opt-in* : reprend le cœur spectral, le centre vocal, les réflexions Velvet 16 taps et le chemin grave de `v66` (écartant grain vocal, présence additionnelle et S8U EQ Next), tout en conservant les 3 enveloppes lissées (`hMotion`, `hDepth`, `hImpact`), les attaques latérales `gPercL`/`gPercR`, l'accalmie grave Next 10 + relâche post-impact, la garde d'excursion `< 58 Hz`, le bouclier anti-fatigue `3,05 kHz` et le limiteur anticipé 4x True-Peak (`<= -1,15 dBTP`).
    - *Améliorations issues de l'audit* : lissage de la relâche post-crête (`hRelSm`, 4 ms réveil / 60 ms engagement, zéro clic sur marche d'escalier 1 échantillon), retrait du terme mort `scAct` (`nx = 0`) dans `hImpact`, garde formantique invariante au niveau (`herFormantGuard`, `0.001..0.008` ratio `eFormant/eVoc`) éliminant les faux positifs dialogue sur kicks/sub-risers (`avgDlg 0.492 -> 0.017`, `tdA 0.715 -> 0.996`) sans toucher aux voix réelles, remise à zéro complète en bypass/idle et initialisation propre A/B (`abModeDelta[3] = 0.0` à l'activation + `abSettleBlk` sur bascule HP ↔ Casque).
    - *Isolation stricte* : `v66`, `Actuel`, `Sur-Mesure`, `Next Casque/BT`, clients worklet sans `heritage:true` et Natif Kotlin restent strictement bit-identiques (`0.00e+0`).
+8. **Conditionneur de flux temps réel (`L8 : streamAdapt`) & affinages Héritage (uniquement `Next 11 Héritage` et `Sur-Mesure`, 100 % automatique)** —
+   - *Profilage STFT zéro latence (`187,5 Hz`)* : estime en continu sur les fenêtres actives (`> -42 dBFS`, figé dans le silence) la sonie macro (`sfLufsSlow`, `3,6 s`), la largeur stéréo (`sfWidthSlow`), la brillance/clarté vocale (`sfVocBrightSlow`, `sfVocMaskSlow`), la dureté `2,8–4,0 kHz` (`sfHarshSlow`) et le facteur de crête (`sfCrestSlow`).
+   - *Corrections lentes, bornées et invisibles (zone morte cinéma `-20,5..-15,0 LUFS`)* : homogénéisation macro douce (`±2,2 dB`), soutien présence/détail vocal sur vidéos sourdes (`<= +1,75 dB` + allègement `220–450 Hz` verrouillé au centre), bouclier anti-dureté anticipé (`sfHarshAssist`), ouverture 3D progressive sur flux étroits/mono (`sfWidthBoost`, verrouillée hors voix) et micro-respiration dynamique sur flux surcompressés (`sfDynLift`).
+   - *Affinages Next 11 Héritage* : garde formantique assouplie sur voix douces (`0,0006..0,0060`) et plancher spatial progressif `herShareHiFloor` (`0,22` qui recule au-dessus de `-4,5 dBFS` pour préserver le relief 3D sur les crêtes sans saturation).
+   - *Réinitialisation sans clic au changement de vidéo* : hook `loadedmetadata` / changement `src` dans `05-hud-and-shield.js` → message `{ streamReset: true }` (retour lissé `0,14 s`). Isolation stricte `0.00e+0` sur `v66`, `Actuel`, `Next Casque/BT` et `Next 10`.
 
 ---
 
@@ -132,6 +138,7 @@ Toutes les marges sont **VERTES (`>= 24%`, 16/16 OK)** sans aucune dérive sur `
 1. **Radar d'impact, banc Héritage, banc 7 points, banc Audit (9), banc Voix Naturelle, vrais extraits WAV & régression WebView** :
    ```bash
    node scripts/test-heritage.cjs
+   node scripts/bench-stream-adapt.mjs --assert
    node scripts/dsp-impact-report.mjs --strict
    node scripts/check-immersion.cjs
    node scripts/test-web-dsp.mjs

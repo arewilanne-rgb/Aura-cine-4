@@ -302,11 +302,37 @@
     var lastWetActive = on;
 
     var monitor = mediaMonitor(ac, el, src, split6);
+    var lastStreamSrc = "", lastStreamDur = 0;
+    function checkStreamChange(forceReset) {
+      if (!immersionNode) return;
+      var sSrc = (el && (el.currentSrc || el.src)) || "";
+      var sDur = (el && isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration) : 0;
+      var changed = false;
+      if (forceReset && (lastStreamSrc || lastStreamDur > 0)) {
+        changed = true;
+      } else if (sSrc && lastStreamSrc && sSrc !== lastStreamSrc) {
+        changed = true;
+      } else if (sDur > 0 && lastStreamDur > 0 && Math.abs(sDur - lastStreamDur) >= 5) {
+        changed = true;
+      }
+      if (changed) {
+        try { immersionNode.port.postMessage({ streamReset: true }); } catch (e) {}
+      }
+      if (sSrc) lastStreamSrc = sSrc;
+      if (sDur > 0) lastStreamDur = sDur;
+    }
     var chain = {
       mode: "ms",
-      watch: monitor.watch,
+      watch: function () {
+        checkStreamChange(false);
+        monitor.watch();
+      },
+      resetStream: function () {
+        checkStreamChange(true);
+      },
       test: function () {},
       apply: function () {
+        checkStreamChange(false);
         var s = settings;
         var pose = s.pose && s.pose.d > 0 ? s.pose : null;
         var distVal = Math.max(0.30, Math.min(1.10, (pose && isFinite(+pose.d) ? +pose.d : +s.dist) || 0.55));
@@ -406,7 +432,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal, cpuQualityTier: cpuTierNow }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal, cpuQualityTier: cpuTierNow, streamAdapt: true }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));
@@ -1130,6 +1156,13 @@
     if (!t || (t.tagName !== "VIDEO" && t.tagName !== "AUDIO")) return;
     idleSuspendTicks = 0;
     if (e.type === "loadedmetadata" || e.type === "loadeddata" || e.type === "canplay") {
+      if (e.type === "loadedmetadata" && typeof chains !== "undefined") {
+        for (var ci = 0; ci < chains.length; ci++) {
+          if (chains[ci] && chains[ci].el === t && chains[ci].resetStream) {
+            try { chains[ci].resetStream(); } catch (err) {}
+          }
+        }
+      }
       warmAudioEngine(false);
       if (!t.paused || (ctx && ctx.state === "running" && workletsLoaded && safe(t) === "ok")) consider(t);
       return;
@@ -1154,6 +1187,7 @@
       root.addEventListener("encrypted", onMediaEncrypted, true);
       root.addEventListener("play", onMediaActive, true);
       root.addEventListener("playing", onMediaActive, true);
+      root.addEventListener("loadedmetadata", onMediaActive, true);
       root.addEventListener("loadeddata", onMediaActive, true);
       root.addEventListener("canplay", onMediaActive, true);
       root.addEventListener("pause", onMediaPause, true);
