@@ -16,6 +16,7 @@ class DspChain {
     val subBass = SubBass()
     val spatial = Spatial()
     val limiter = Limiter()
+    val streamAnalyzer = StreamAndMusicAnalyzer()
 
     private val orderedStages: Array<DspStage> = arrayOf(
         vocalPlane,
@@ -28,9 +29,22 @@ class DspChain {
     val frame = DspFrame()
     private var ctrlCounter = 0
 
-    /** Exact end-to-end algorithmic latency in samples (STFT + lookahead limiter). */
+    // Next 11 Heritage parity envelope coefficients (strictly active on NEXT speakers only)
+    private var hMotionAtk = 0.0006
+    private var hMotionRel = 0.0001
+    private var hDepthAtk = 0.0003
+    private var hDepthRel = 0.00006
+    private var hImpactAtk = 0.0026
+    private var hImpactRel = 0.00013
+    private var hPrevSideDiff = 0.0
+    private var hMotionEnv = 0.0
+    private var hDepthEnv = 0.0
+    private var hImpactEnv = 0.0
+    private var hRelSmEnv = 0.0
+
+    /** Exact end-to-end algorithmic latency in samples (2.0 ms predictive lookahead limiter; STFT runs pure sidechain). */
     val totalLatencySamples: Int
-        get() = if (frame.isNextOrCustom) stft.vfN + limiter.lookaheadSamples else 0
+        get() = if (frame.isNextOrCustom) limiter.lookaheadSamples else 0
 
     // Filter-key cache so biquad recomputation happens ONLY when relevant settings change
     private var filterKeyInitialized = false
@@ -46,20 +60,44 @@ class DspChain {
 
     fun prepare(sampleRateHz: Double) {
         frame.sampleRateHz = sampleRateHz
+        val l1b = DspTuning.L1b_Heritage
+        hMotionAtk = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.MOTION_ATK_MS * 0.001))
+        hMotionRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.MOTION_REL_MS * 0.001))
+        hDepthAtk = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.DEPTH_ATK_MS * 0.001))
+        hDepthRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.DEPTH_REL_MS * 0.001))
+        hImpactAtk = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.IMPACT_ATK_MS * 0.001))
+        hImpactRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.IMPACT_REL_MS * 0.001))
         stft.prepare(sampleRateHz)
+        streamAnalyzer.prepare(sampleRateHz)
         for (stage in orderedStages) {
             stage.prepare(sampleRateHz)
         }
         filterKeyInitialized = false
         ctrlCounter = 0
+        resetHeritageEnvelopes()
     }
 
     fun reset() {
         stft.reset()
+        streamAnalyzer.reset()
         for (stage in orderedStages) {
             stage.reset()
         }
         ctrlCounter = 0
+        resetHeritageEnvelopes()
+    }
+
+    private fun resetHeritageEnvelopes() {
+        hPrevSideDiff = 0.0
+        hMotionEnv = 0.0
+        hDepthEnv = 0.0
+        hImpactEnv = 0.0
+        hRelSmEnv = 0.0
+        frame.heritageActive = false
+        frame.hMotion = 0.0
+        frame.hDepth = 0.0
+        frame.hImpact = 0.0
+        frame.hRelSm = 0.0
     }
 
     fun invalidateFilterCache() {
@@ -162,6 +200,7 @@ class DspChain {
                 voiceSetting = voiceSetting,
                 prevVocGateSmooth = f.vocGateSmooth,
                 reducedCpuTier = reducedCpuTier,
+                sidechainOnly = true,
             )
             f.sigL = stft.outSigL
             f.sigR = stft.outSigR
@@ -174,6 +213,9 @@ class DspChain {
             f.stftSpeakerChange = stft.speakerChangeScore
             f.stftSyllabicMod = stft.stftSyllabicMod
             f.barkSideDuckAvg = stft.barkSideDuckAvg
+            f.barkDuckLowMid = stft.barkDuckLowMid
+            f.barkDuckMid = stft.barkDuckMid
+            f.barkDuckHiMid = stft.barkDuckHiMid
         } else {
             f.sigL = rawL
             f.sigR = rawR
@@ -186,10 +228,49 @@ class DspChain {
             f.stftSpeakerChange = 0.0
             f.stftSyllabicMod = 0.0
             f.barkSideDuckAvg = 0.0
+            f.barkDuckLowMid = 0.0
+            f.barkDuckMid = 0.0
+            f.barkDuckHiMid = 0.0
         }
 
         f.mid = (f.sigL + f.sigR) * 0.5
         f.side = (f.sigL - f.sigR) * 0.5
+
+        // [LOOP 1B] Next 11 Heritage smooth parity envelopes (strictly NEXT speakers only; 0.0 on V66/CURRENT/CUSTOM/HP)
+        val isHeritage = (f.calMode == AuraCalMode.NEXT && !f.isExternalEffective)
+        f.heritageActive = isHeritage
+        if (isHeritage) {
+            val lAbs = kotlin.math.abs(rawL)
+            val rAbs = kotlin.math.abs(rawR)
+            val lrSum = lAbs + rAbs + 1e-6
+            val panInst = kotlin.math.abs(lAbs - rAbs) / lrSum
+            val panDelta = kotlin.math.abs(panInst - hPrevSideDiff)
+            hPrevSideDiff += 0.015 * (panInst - hPrevSideDiff)
+            val motionTgt = smoothStep(0.08, 0.52, panInst + 1.8 * panDelta) * smoothStep(0.008, 0.045, lrSum)
+            hMotionEnv += (if (motionTgt > hMotionEnv) hMotionAtk else hMotionRel) * (motionTgt - hMotionEnv)
+
+            val sideRatioH = kotlin.math.abs(f.side) / (kotlin.math.abs(f.mid) + kotlin.math.abs(f.side) + 1e-6)
+            val depthTgt = smoothStep(0.12, 0.48, sideRatioH) * (1.0 - 0.65 * f.vocGateSmooth)
+            hDepthEnv += (if (depthTgt > hDepthEnv) hDepthAtk else hDepthRel) * (depthTgt - hDepthEnv)
+
+            val impTgt = if (f.isImpact) 1.0 else smoothStep(1.04, 1.32, f.impactBoost)
+            hImpactEnv += (if (impTgt > hImpactEnv) hImpactAtk else hImpactRel) * (impTgt - hImpactEnv)
+
+            val relTgt = (0.45 * hMotionEnv + 0.35 * hDepthEnv + 0.20 * hImpactEnv) * DspTuning.L1b_Heritage.REL_GAIN_LIN
+            hRelSmEnv += hDepthRel * (relTgt - hRelSmEnv)
+
+            f.hMotion = hMotionEnv
+            f.hDepth = hDepthEnv
+            f.hImpact = hImpactEnv
+            f.hRelSm = hRelSmEnv
+        } else {
+            f.hMotion = 0.0
+            f.hDepth = 0.0
+            f.hImpact = 0.0
+            f.hRelSm = 0.0
+        }
+
+        streamAnalyzer.observeSample(f)
 
         for (stage in orderedStages) {
             stage.process(f)
@@ -198,6 +279,7 @@ class DspChain {
         ctrlCounter++
         if (ctrlCounter >= 64) {
             ctrlCounter = 0
+            streamAnalyzer.updateControlRate(f)
             vocalPlane.updateControlRate(f)
             limiter.updateControlRate(f)
         }

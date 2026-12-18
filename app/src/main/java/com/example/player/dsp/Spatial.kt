@@ -3,16 +3,19 @@ package com.example.player.dsp
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.sin
 import kotlin.math.tanh
 
 /**
  * 3D Spatialization stage:
  * - 6 asymmetric prime early reflections coupled dynamically to tablet speaker geometry (`spkHalf` & `dist`)
+ *   with Thiran Order-1 all-pass fractional delay interpolation on Next/Custom (0 dB HF fidelity)
  * - Blauert Rear Wrap (anti-phase enveloping) & Blauert Overhead Dome (median-plane correlated >3.1 kHz)
- * - 4x4 Hadamard Micro-FDN room diffusion (smoothly crossfaded by [DspFrame.fdnCpuFade] under high CPU)
- * - Asymmetric Band-Regularized Geometric Stereo-Dipole XTC (`xtcTapFL/FR` + ILD + comb-notch damping)
- * - 3-Profile 64-Tap Short Binaural HRIR / BRIR Headphone Engine ([HrirBank])
+ * - Modulated 8x8 Sylvester-Hadamard Micro-FDN with input all-pass diffuser (smoothly crossfaded by [DspFrame.fdnCpuFade])
+ * - Asymmetric Band-Regularized Geometric Stereo-Dipole XTC with Thiran all-pass & off-axis Band 2 auto-recede
+ * - 3-Profile 64-Tap Short Binaural HRIR / BRIR Headphone Engine ([HrirBank]) + gentle BS2B low-frequency crossfeed
  */
 class Spatial : DspStage {
     private val sideXtcHp = MonoBiquad()
@@ -25,6 +28,13 @@ class Spatial : DspStage {
     private val sideDiffApL = MonoBiquad()
     private val sideDiffApR = MonoBiquad()
     val hrirBank = HrirBank()
+
+    // Thiran Order-1 all-pass interpolators (zero alloc, flat 0 dB HF response; gated to isNextOrCustom)
+    private val erThiranL1 = ThiranAllPass1(); private val erThiranL2 = ThiranAllPass1(); private val erThiranL3 = ThiranAllPass1()
+    private val erThiranR1 = ThiranAllPass1(); private val erThiranR2 = ThiranAllPass1(); private val erThiranR3 = ThiranAllPass1()
+    private val xtcLoThiranL = ThiranAllPass1(); private val xtcLoThiranR = ThiranAllPass1()
+    private val xtcHiThiranL = ThiranAllPass1(); private val xtcHiThiranR = ThiranAllPass1()
+    private val fdnModThiran2 = ThiranAllPass1(); private val fdnModThiran5 = ThiranAllPass1()
 
     private var sampleRateHz = 48000.0
     private var lastGeomSpkHalf = -1.0
@@ -52,14 +62,21 @@ class Spatial : DspStage {
     private var domeHpA = 0.34; private var domeHpASpk = 0.39
     private var erAirLpL = 0.0; private var erAirLpR = 0.0; private var erAirLpA = 0.51
 
+    // Modulated 8x8 Sylvester-Hadamard Micro-FDN + Schroeder 1-pole input diffuser (Next/Custom only)
     private var fdnMask = 2047
     private var fdnW = 0
-    private var fdnBuf0 = FloatArray(2048)
-    private var fdnBuf1 = FloatArray(2048)
-    private var fdnBuf2 = FloatArray(2048)
-    private var fdnBuf3 = FloatArray(2048)
-    private var fdnD0 = 547; private var fdnD1 = 739; private var fdnD2 = 953; private var fdnD3 = 1187
+    private var fdnBuf0 = FloatArray(2048); private var fdnBuf1 = FloatArray(2048)
+    private var fdnBuf2 = FloatArray(2048); private var fdnBuf3 = FloatArray(2048)
+    private var fdnBuf4 = FloatArray(2048); private var fdnBuf5 = FloatArray(2048)
+    private var fdnBuf6 = FloatArray(2048); private var fdnBuf7 = FloatArray(2048)
+    private var fdnD0 = 197; private var fdnD1 = 251; private var fdnD2 = 311; private var fdnD3 = 389
+    private var fdnD4 = 463; private var fdnD5 = 547; private var fdnD6 = 641; private var fdnD7 = 739
     private var fdnLp0 = 0.0; private var fdnLp1 = 0.0; private var fdnLp2 = 0.0; private var fdnLp3 = 0.0
+    private var fdnLp4 = 0.0; private var fdnLp5 = 0.0; private var fdnLp6 = 0.0; private var fdnLp7 = 0.0
+    private var fdnDiffX1 = 0.0; private var fdnDiffY1 = 0.0
+    private var fdnModPhase = 0.0
+    private var fdnModInc = 2.0 * PI * 0.35 / 48000.0
+    private var fdnModDepthSamples = 12.0
 
     var xtcBufSize: Int = 64
         private set
@@ -73,7 +90,7 @@ class Spatial : DspStage {
     private var curXtcTapLoFR = -1.0
     private var xtcSplitLpState = 0.0
     private var xtcSplitA = 0.117
-    // Band 2: High-Mid / Presence Head-Shadow XTC (950-6000 Hz, adaptive comb regularization)
+    // Band 2: High-Mid / Presence Head-Shadow XTC (950-6000 Hz, adaptive comb regularization + off-axis recede)
     private var xtcBufL = FloatArray(64)
     private var xtcBufR = FloatArray(64)
     private var xtcW = 0
@@ -88,6 +105,13 @@ class Spatial : DspStage {
     private var xtcPresAirLp1 = 0.0
     private var xtcPresAirLp2 = 0.0
     private var xtcPresAirA = 0.513
+    private var xtcOffAxisFade = 1.0
+    private var xtcOffAxisAlpha = 0.000052
+
+    // Gentle BS2B headphone low-frequency crossfeed (<700 Hz, -11 dB; strictly Side-only so 0 dB mono coloration)
+    private var bs2bLpState = 0.0
+    private var bs2bLpA = 0.0875
+    private var bs2bFadeSm = 0.0
 
     var xfTap0 = 12; private set
     var xfTap1 = 15; private set
@@ -100,6 +124,10 @@ class Spatial : DspStage {
     private var respEnvA = 0.0005
     private var respSideEnv = 0.0
     private var respMidEnv = 1e-6
+
+    companion object {
+        private const val INV_SQRT_8 = 0.35355339059327373
+    }
 
     override fun prepare(sampleRateHz: Double) {
         val fs = sampleRateHz
@@ -136,6 +164,9 @@ class Spatial : DspStage {
         xtcSplitA = 1.0 - exp(-2.0 * PI * 850.0 / fs)
         xtcPresHpA = 1.0 - exp(-2.0 * PI * 2000.0 / fs)
         xtcPresAirA = 1.0 - exp(-2.0 * PI * 5500.0 / fs)
+        val l5 = DspTuning.L5_SideAndSpatial
+        xtcOffAxisAlpha = 1.0 - exp(-1.0 / (fs * l5.XTC_OFFAXIS_FADE_MS * 0.001))
+        bs2bLpA = 1.0 - exp(-2.0 * PI * l5.BS2B_LP_HZ / fs)
         curRegCombHz = -1.0
         updateXtcRegularization(xtcTauS = 0.000137)
         rearBlauertContour.setPeaking(fs, 1100.0, 0.85, 2.8)
@@ -144,17 +175,23 @@ class Spatial : DspStage {
 
         val fdnLen = if (fs > 96000.0) 8192 else if (fs > 50000.0) 4096 else 2048
         if (fdnBuf0.size != fdnLen) {
-            fdnBuf0 = FloatArray(fdnLen)
-            fdnBuf1 = FloatArray(fdnLen)
-            fdnBuf2 = FloatArray(fdnLen)
-            fdnBuf3 = FloatArray(fdnLen)
+            fdnBuf0 = FloatArray(fdnLen); fdnBuf1 = FloatArray(fdnLen)
+            fdnBuf2 = FloatArray(fdnLen); fdnBuf3 = FloatArray(fdnLen)
+            fdnBuf4 = FloatArray(fdnLen); fdnBuf5 = FloatArray(fdnLen)
+            fdnBuf6 = FloatArray(fdnLen); fdnBuf7 = FloatArray(fdnLen)
         }
         fdnMask = fdnLen - 1
         val fScale = fs / 48000.0
-        fdnD0 = (547.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
-        fdnD1 = (739.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
-        fdnD2 = (953.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
-        fdnD3 = (1187.0 * fScale).toInt().coerceIn(32, fdnLen - 8)
+        fdnD0 = (197.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD1 = (251.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD2 = (311.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD3 = (389.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD4 = (463.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD5 = (547.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD6 = (641.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD7 = (739.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnModInc = 2.0 * PI * l5.FDN_MOD_HZ / fs
+        fdnModDepthSamples = (l5.FDN_MOD_DEPTH_MS * 0.001 * fs).coerceIn(1.0, 16.0)
 
         val xtcLen = if (fs > 96000.0) 128 else 64
         if (xtcBufL.size != xtcLen) {
@@ -185,12 +222,21 @@ class Spatial : DspStage {
         sideDiffApL.resetState()
         sideDiffApR.resetState()
         hrirBank.reset()
+        erThiranL1.reset(); erThiranL2.reset(); erThiranL3.reset()
+        erThiranR1.reset(); erThiranR2.reset(); erThiranR3.reset()
+        xtcLoThiranL.reset(); xtcLoThiranR.reset()
+        xtcHiThiranL.reset(); xtcHiThiranR.reset()
+        fdnModThiran2.reset(); fdnModThiran5.reset()
         reflBufL.fill(0f); reflBufR.fill(0f); reflWriteIdx = 0
         rearShadowLpL = 0.0; rearShadowLpR = 0.0
         domeLpL = 0.0; domeLpR = 0.0
         erAirLpL = 0.0; erAirLpR = 0.0
         fdnBuf0.fill(0f); fdnBuf1.fill(0f); fdnBuf2.fill(0f); fdnBuf3.fill(0f)
-        fdnW = 0; fdnLp0 = 0.0; fdnLp1 = 0.0; fdnLp2 = 0.0; fdnLp3 = 0.0
+        fdnBuf4.fill(0f); fdnBuf5.fill(0f); fdnBuf6.fill(0f); fdnBuf7.fill(0f)
+        fdnW = 0
+        fdnLp0 = 0.0; fdnLp1 = 0.0; fdnLp2 = 0.0; fdnLp3 = 0.0
+        fdnLp4 = 0.0; fdnLp5 = 0.0; fdnLp6 = 0.0; fdnLp7 = 0.0
+        fdnDiffX1 = 0.0; fdnDiffY1 = 0.0; fdnModPhase = 0.0
         xtcLoBufL.fill(0f); xtcLoBufR.fill(0f); xtcLoLpL = 0.0; xtcLoLpR = 0.0
         curXtcTapLoFL = -1.0; curXtcTapLoFR = -1.0; xtcSplitLpState = 0.0
         xtcBufL.fill(0f); xtcBufR.fill(0f); xtcW = 0; xtcLpL = 0.0; xtcLpR = 0.0
@@ -198,6 +244,8 @@ class Spatial : DspStage {
         xtcLoRecLpState = 0.0
         xtcPresHpLp1 = 0.0; xtcPresHpLp2 = 0.0
         xtcPresAirLp1 = 0.0; xtcPresAirLp2 = 0.0
+        xtcOffAxisFade = 1.0
+        bs2bLpState = 0.0; bs2bFadeSm = 0.0
         sceneResp = 0.0; respSideEnv = 0.0; respMidEnv = 1e-6
         snapGeometryTaps()
     }
@@ -213,6 +261,13 @@ class Spatial : DspStage {
         val a = buf[(reflWriteIdx - ti) and mask].toDouble()
         val b = buf[(reflWriteIdx - ti - 1) and mask].toDouble()
         return a + (b - a) * fr
+    }
+
+    private fun readThiran(buf: FloatArray, writeIdx: Int, mask: Int, tapF: Double, thiran: ThiranAllPass1): Double {
+        val ti = floor(tapF - 0.5).toInt().coerceAtLeast(1)
+        val frac = (tapF - ti).coerceIn(0.45, 1.55)
+        val x = buf[(writeIdx - ti) and mask].toDouble()
+        return thiran.process(x, frac)
     }
 
     /**
@@ -255,8 +310,8 @@ class Spatial : DspStage {
             curRegCombHz + delta.coerceIn(-60.0, 60.0)
         }
         curRegCombHz = nextHz
-        xtcRegNotchL.setPeaking(sampleRateHz, nextHz, 1.30, -2.0)
-        xtcRegNotchR.setPeaking(sampleRateHz, nextHz, 1.30, -2.0)
+        xtcRegNotchL.setPeakingAnalogMatched(sampleRateHz, nextHz, 1.30, -2.0)
+        xtcRegNotchR.setPeakingAnalogMatched(sampleRateHz, nextHz, 1.30, -2.0)
     }
 
     override fun process(frame: DspFrame) {
@@ -265,12 +320,18 @@ class Spatial : DspStage {
         val sideOut = frame.sideOut
         val dlgPriorityMul = frame.dlgPriorityMul
         val mask = reflBufL.size - 1
+        val l5 = DspTuning.L5_SideAndSpatial
+        val l1b = DspTuning.L1b_Heritage
 
         // 0. Orthogonal Scene Respiration envelope (0=OFF, 1=NATURAL, 2=SPECTACULAR) + musical depth cue
         respSideEnv += respEnvA * (abs(sideOut) - respSideEnv)
         respMidEnv += respEnvA * (abs(frame.midOut) - respMidEnv)
         val sideRatio = (respSideEnv / (respMidEnv + respSideEnv + 1e-6)).coerceIn(0.0, 1.0)
-        val musicDepthOpen = if (isNextOrCustom) (1.0 - vocGate) * smoothStep(0.04, 0.26, sideRatio) else 0.0
+        val musicDepthOpen = if (isNextOrCustom) {
+            max((1.0 - vocGate) * smoothStep(0.04, 0.26, sideRatio), frame.musicPureScore * 0.90)
+        } else {
+            0.0
+        }
         val respMode = if (isNextOrCustom) frame.sceneRespirationMode else 0
         if (respMode > 0) {
             val wideDrive = smoothStep(0.10, 0.42, sideRatio)
@@ -298,6 +359,19 @@ class Spatial : DspStage {
             else -> 1.0
         }
 
+        // Next 11 Heritage smooth dynamic lifts (strictly NEXT speakers only; 1.0 on V66/CURRENT/CUSTOM/HP)
+        val hCrestEase = 1.0 - smoothStep(16.0, 18.5, frame.inCrestDbLive)
+        val heritageWidthMul = if (frame.heritageActive) {
+            1.0 + l1b.MOTION_WIDTH_LIFT * frame.hMotion * l1b.REL_GAIN_LIN * hCrestEase
+        } else {
+            1.0
+        }
+        val heritageRoomMul = if (frame.heritageActive) {
+            1.0 + l1b.DEPTH_ROOM_LIFT * frame.hDepth * l1b.REL_GAIN_LIN * hCrestEase
+        } else {
+            1.0
+        }
+
         // 1. Early reflections buffer write (zero bleed on pure centered mono dialogue)
         val sidePresent = smoothStep(0.0002, 0.0025, abs(sideOut))
         val midSeedMul = if (isNextOrCustom) (1.0 - 0.92 * vocGate) * 0.08 * sidePresent else 0.16
@@ -314,12 +388,23 @@ class Spatial : DspStage {
         curTapR3 += geomTapAlpha * (tapR3 - curTapR3)
 
         val spkNext = isNextOrCustom && !frame.isExternalEffective
-        val rawEarlyL = readInterp(reflBufL, mask, curTapL1) * 0.48 +
-            readInterp(reflBufR, mask, curTapL2) * 0.32 -
-            readInterp(reflBufL, mask, curTapL3) * 0.20
-        val rawEarlyR = readInterp(reflBufR, mask, curTapR1) * 0.48 -
-            readInterp(reflBufL, mask, curTapR2) * 0.32 +
-            readInterp(reflBufR, mask, curTapR3) * 0.20
+        val rawEarlyL: Double
+        val rawEarlyR: Double
+        if (isNextOrCustom) {
+            rawEarlyL = readThiran(reflBufL, reflWriteIdx, mask, curTapL1, erThiranL1) * 0.48 +
+                readThiran(reflBufR, reflWriteIdx, mask, curTapL2, erThiranL2) * 0.32 -
+                readThiran(reflBufL, reflWriteIdx, mask, curTapL3, erThiranL3) * 0.20
+            rawEarlyR = readThiran(reflBufR, reflWriteIdx, mask, curTapR1, erThiranR1) * 0.48 -
+                readThiran(reflBufL, reflWriteIdx, mask, curTapR2, erThiranR2) * 0.32 +
+                readThiran(reflBufR, reflWriteIdx, mask, curTapR3, erThiranR3) * 0.20
+        } else {
+            rawEarlyL = readInterp(reflBufL, mask, curTapL1) * 0.48 +
+                readInterp(reflBufR, mask, curTapL2) * 0.32 -
+                readInterp(reflBufL, mask, curTapL3) * 0.20
+            rawEarlyR = readInterp(reflBufR, mask, curTapR1) * 0.48 -
+                readInterp(reflBufL, mask, curTapR2) * 0.32 +
+                readInterp(reflBufR, mask, curTapR3) * 0.20
+        }
         val earlyRefL: Double
         val earlyRefR: Double
         if (spkNext) {
@@ -336,7 +421,6 @@ class Spatial : DspStage {
             earlyRefR = rawEarlyR
         }
 
-        val l5 = DspTuning.L5_SideAndSpatial
         // 2. Blauert Rear Wrap (reflBufR carries -sideOut -> keep +rScale on R for negative L/R correlation)
         val rearSigL: Double
         val rearSigR: Double
@@ -382,32 +466,63 @@ class Spatial : DspStage {
         }
         reflWriteIdx = (reflWriteIdx + 1) and mask
 
-        // 4. 4x4 Hadamard Orthogonal Micro-FDN (smoothly crossfaded by fdnCpuFade under CPU Tier >= 2)
+        // 4. Modulated 8x8 Sylvester-Hadamard Orthogonal Micro-FDN + 1-pole input diffuser (Next/Custom only)
         var rL: Double
         var rR: Double
-        val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul
+        val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul * heritageRoomMul
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
+            // 1-pole Schroeder all-pass input diffuser (g = 0.45) smooths transients before FDN injection
+            val diffY = -0.45 * sideOut + fdnDiffX1 + 0.45 * fdnDiffY1
+            fdnDiffX1 = sideOut
+            fdnDiffY1 = diffY
+
+            // Gentle 0.35 Hz +/-0.25 ms Thiran modulation on lines 2 & 5 eliminates metallic modal ringing
+            fdnModPhase += fdnModInc
+            if (fdnModPhase >= 2.0 * PI) fdnModPhase -= 2.0 * PI
+            val modOff = sin(fdnModPhase) * fdnModDepthSamples
+
             val d0 = fdnBuf0[(fdnW - fdnD0) and fdnMask].toDouble()
             val d1 = fdnBuf1[(fdnW - fdnD1) and fdnMask].toDouble()
-            val d2 = fdnBuf2[(fdnW - fdnD2) and fdnMask].toDouble()
+            val d2 = readThiran(fdnBuf2, fdnW, fdnMask, fdnD2 + modOff, fdnModThiran2)
             val d3 = fdnBuf3[(fdnW - fdnD3) and fdnMask].toDouble()
+            val d4 = fdnBuf4[(fdnW - fdnD4) and fdnMask].toDouble()
+            val d5 = readThiran(fdnBuf5, fdnW, fdnMask, fdnD5 - modOff, fdnModThiran5)
+            val d6 = fdnBuf6[(fdnW - fdnD6) and fdnMask].toDouble()
+            val d7 = fdnBuf7[(fdnW - fdnD7) and fdnMask].toDouble()
+
             val lpA = frame.fdnPollLp
-            fdnLp0 += lpA * (d0 - fdnLp0)
-            fdnLp1 += lpA * (d1 - fdnLp1)
-            fdnLp2 += lpA * (d2 - fdnLp2)
-            fdnLp3 += lpA * (d3 - fdnLp3)
-            val s01 = fdnLp0 + fdnLp1
-            val d01 = fdnLp0 - fdnLp1
-            val s23 = fdnLp2 + fdnLp3
-            val d23 = fdnLp2 - fdnLp3
+            fdnLp0 += lpA * (d0 - fdnLp0); fdnLp1 += lpA * (d1 - fdnLp1)
+            fdnLp2 += lpA * (d2 - fdnLp2); fdnLp3 += lpA * (d3 - fdnLp3)
+            fdnLp4 += lpA * (d4 - fdnLp4); fdnLp5 += lpA * (d5 - fdnLp5)
+            fdnLp6 += lpA * (d6 - fdnLp6); fdnLp7 += lpA * (d7 - fdnLp7)
+
+            // Fast 8-point orthogonal Sylvester-Hadamard butterfly (zero allocation, ||H/sqrt(8)||_2 == 1.0)
+            val a0 = fdnLp0 + fdnLp1; val a1 = fdnLp0 - fdnLp1
+            val a2 = fdnLp2 + fdnLp3; val a3 = fdnLp2 - fdnLp3
+            val a4 = fdnLp4 + fdnLp5; val a5 = fdnLp4 - fdnLp5
+            val a6 = fdnLp6 + fdnLp7; val a7 = fdnLp6 - fdnLp7
+
+            val b0 = a0 + a2; val b1 = a1 + a3; val b2 = a0 - a2; val b3 = a1 - a3
+            val b4 = a4 + a6; val b5 = a5 + a7; val b6 = a4 - a6; val b7 = a5 - a7
+
+            val h0 = b0 + b4; val h1 = b1 + b5; val h2 = b2 + b6; val h3 = b3 + b7
+            val h4 = b0 - b4; val h5 = b1 - b5; val h6 = b2 - b6; val h7 = b3 - b7
+
             val fb = (frame.look.fdnFb * (1.18 + 0.16 * musicDepthOpen)).coerceAtMost(l5.FDN_FB_CAP) * dlgPriorityMul * fdnFade
-            fdnBuf0[fdnW] = (sideOut + (s01 + s23) * fb).toFloat()
-            fdnBuf1[fdnW] = (0.75 * sideOut + (d01 + d23) * fb).toFloat()
-            fdnBuf2[fdnW] = (-0.75 * sideOut + (s01 - s23) * fb).toFloat()
-            fdnBuf3[fdnW] = (-sideOut + (d01 - d23) * fb).toFloat()
-            val fdnOutL = 0.38 * (fdnLp0 + fdnLp2)
-            val fdnOutR = 0.38 * (fdnLp1 + fdnLp3)
+            val fb8 = fb * INV_SQRT_8
+            fdnBuf0[fdnW] = (0.66 * diffY + h0 * fb8).toFloat()
+            fdnBuf1[fdnW] = (0.54 * diffY + h1 * fb8).toFloat()
+            fdnBuf2[fdnW] = (-0.54 * diffY + h2 * fb8).toFloat()
+            fdnBuf3[fdnW] = (-0.66 * diffY + h3 * fb8).toFloat()
+            fdnBuf4[fdnW] = (0.60 * diffY + h4 * fb8).toFloat()
+            fdnBuf5[fdnW] = (-0.60 * diffY + h5 * fb8).toFloat()
+            fdnBuf6[fdnW] = (0.50 * diffY + h6 * fb8).toFloat()
+            fdnBuf7[fdnW] = (-0.50 * diffY + h7 * fb8).toFloat()
+
+            // Exact RMS-matched stereo decorrelated tap summation (+/-0.1 dB vs 4x4)
+            val fdnOutL = 0.38 * (fdnLp0 + fdnLp2 + fdnLp4 + fdnLp6)
+            val fdnOutR = 0.38 * (fdnLp1 + fdnLp3 + fdnLp5 + fdnLp7)
             val fdnWgt = (0.39 + 0.08 * musicDepthOpen) * fdnFade
             val earlyWgt = 1.0 - fdnWgt
             val depthMul = 1.0 + 0.10 * musicDepthOpen
@@ -416,7 +531,10 @@ class Spatial : DspStage {
         } else {
             if (isNextOrCustom) {
                 fdnBuf0[fdnW] = 0f; fdnBuf1[fdnW] = 0f; fdnBuf2[fdnW] = 0f; fdnBuf3[fdnW] = 0f
+                fdnBuf4[fdnW] = 0f; fdnBuf5[fdnW] = 0f; fdnBuf6[fdnW] = 0f; fdnBuf7[fdnW] = 0f
                 fdnLp0 *= 0.96; fdnLp1 *= 0.96; fdnLp2 *= 0.96; fdnLp3 *= 0.96
+                fdnLp4 *= 0.96; fdnLp5 *= 0.96; fdnLp6 *= 0.96; fdnLp7 *= 0.96
+                fdnDiffX1 *= 0.96; fdnDiffY1 *= 0.96
             }
             rL = earlyRefL * effRoomMix * dlgPriorityMul
             rR = earlyRefR * effRoomMix * dlgPriorityMul
@@ -424,8 +542,15 @@ class Spatial : DspStage {
         fdnW = (fdnW + 1) and fdnMask
 
         // 5. Dual-Band Holographic Off-Screen Stereo-Dipole XTC on >200 Hz Side (speakers-only in Aura Next)
-        //    - Band 1 (200-950 Hz): Woodworth 1.12x diffraction delay + gentle low-freq ILD + energy-dip recovery
-        //    - Band 2 (950-6000 Hz): Geometric ITD + spherical head-shadow filter + comb-notch regularization + strong ILD
+        //    - Band 1 (200-950 Hz): Woodworth 1.12x diffraction delay (Thiran all-pass) + gentle low-freq ILD
+        //    - Band 2 (950-6000 Hz): Geometric ITD (Thiran all-pass) + head-shadow + comb-notch + off-axis 400 ms auto-recede
+        val xtcOffAxisTarget = if (frame.liveHeadActive && (!frame.liveFaceDetected || abs(frame.liveHeadXMeters) > l5.XTC_OFFAXIS_METERS)) {
+            0.0
+        } else {
+            1.0
+        }
+        xtcOffAxisFade += xtcOffAxisAlpha * (xtcOffAxisTarget - xtcOffAxisFade)
+
         val sideForXtc = sideXtcHp.process(sideOut)
         xtcSplitLpState += xtcSplitA * (sideForXtc - xtcSplitLpState)
         val sideLo = xtcSplitLpState
@@ -446,12 +571,8 @@ class Spatial : DspStage {
                 curXtcTapLoFL += geomTapAlpha * (tgtTapLoFL - curXtcTapLoFL)
                 curXtcTapLoFR += geomTapAlpha * (tgtTapLoFR - curXtcTapLoFR)
             }
-            val tapLoIL = curXtcTapLoFL.toInt(); val tapLoFrL = curXtcTapLoFL - tapLoIL
-            val tapLoIR = curXtcTapLoFR.toInt(); val tapLoFrR = curXtcTapLoFR - tapLoIR
-            val dLoL = xtcLoBufL[(xtcW - tapLoIL) and xtcMask] * (1.0 - tapLoFrL) +
-                xtcLoBufL[(xtcW - tapLoIL - 1) and xtcMask] * tapLoFrL
-            val dLoR = xtcLoBufR[(xtcW - tapLoIR) and xtcMask] * (1.0 - tapLoFrR) +
-                xtcLoBufR[(xtcW - tapLoIR - 1) and xtcMask] * tapLoFrR
+            val dLoL = readThiran(xtcLoBufL, xtcW, xtcMask, curXtcTapLoFL, xtcLoThiranL)
+            val dLoR = readThiran(xtcLoBufR, xtcW, xtcMask, curXtcTapLoFR, xtcLoThiranR)
             xtcLoLpL += frame.xtcLoLpA * (dLoL - xtcLoLpL)
             xtcLoLpR += frame.xtcLoLpA * (dLoR - xtcLoLpR)
 
@@ -460,9 +581,9 @@ class Spatial : DspStage {
             val satLoR = l5.XTC_BAND_SAT_KNEE * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / l5.XTC_BAND_SAT_KNEE)
             xtcLoBufL[xtcW] = (sideLo + satLoL).toFloat()
             xtcLoBufR[xtcW] = (-sideLo + satLoR).toFloat()
-            // Steep 2-pole low-mid dip recovery (warm off-screen body < 850 Hz with minimal 1.4 kHz overlap)
+            // Steep 2-pole low-mid dip recovery (warm off-screen body < 850 Hz, enhanced off-axis continuity on tablet speakers)
             xtcLoRecLpState += xtcSplitA * (sideLo - xtcLoRecLpState)
-            val loRecover = 0.22 * effXtcMix * vocScale * xtcLoRecLpState
+            val loRecover = 0.25 * effXtcMix * vocScale * xtcLoRecLpState
             val bandLoL = satLoL + loRecover * frame.xtcIldLoL
             val bandLoR = satLoR - loRecover * frame.xtcIldLoR
 
@@ -476,19 +597,16 @@ class Spatial : DspStage {
                 curXtcTapFL += geomTapAlpha * (tgtTapFL - curXtcTapFL)
                 curXtcTapFR += geomTapAlpha * (tgtTapFR - curXtcTapFR)
             }
-            val tapIL = curXtcTapFL.toInt(); val tapFrL = curXtcTapFL - tapIL
-            val tapIR = curXtcTapFR.toInt(); val tapFrR = curXtcTapFR - tapIR
-            val dHiL = xtcBufL[(xtcW - tapIL) and xtcMask] * (1.0 - tapFrL) +
-                xtcBufL[(xtcW - tapIL - 1) and xtcMask] * tapFrL
-            val dHiR = xtcBufR[(xtcW - tapIR) and xtcMask] * (1.0 - tapFrR) +
-                xtcBufR[(xtcW - tapIR - 1) and xtcMask] * tapFrR
+            val dHiL = readThiran(xtcBufL, xtcW, xtcMask, curXtcTapFL, xtcHiThiranL)
+            val dHiR = readThiran(xtcBufR, xtcW, xtcMask, curXtcTapFR, xtcHiThiranR)
             // Spherical head-shadow rolloff up to ~6 kHz + adaptive comb regularization at f_comb = 1/(2*tau)
             xtcLpL += frame.xtcHiLpA * (dHiL - xtcLpL)
             xtcLpR += frame.xtcHiLpA * (dHiR - xtcLpR)
             val regHiL = xtcRegNotchL.process(xtcLpL)
             val regHiR = xtcRegNotchR.process(xtcLpR)
 
-            val hiFade = frame.xtcHiCpuFade
+            val musicXtcEase = 1.0 - DspTuning.L9_MusicPure.XTC_HI_EASE * frame.musicPureScore
+            val hiFade = frame.xtcHiCpuFade * xtcOffAxisFade * musicXtcEase
             val gHi = (effXtcMix * 0.58).coerceAtMost(0.35) * vocScale * hiFade
             val satHiL = l5.XTC_BAND_SAT_KNEE * tanh((gHi * frame.xtcIldHiL * regHiL) / l5.XTC_BAND_SAT_KNEE)
             val satHiR = l5.XTC_BAND_SAT_KNEE * tanh((gHi * frame.xtcIldHiR * regHiR) / l5.XTC_BAND_SAT_KNEE)
@@ -528,10 +646,10 @@ class Spatial : DspStage {
         }
         xtcW = (xtcW + 1) and xtcMask
 
-        // 6. Width & 3-Profile 64-Tap Short Binaural HRIR Headphone Engine
-        val effWidthGain = frame.widthGainSm * frame.autoWidthMul * respWidthMul
+        // 6. Width, Gentle BS2B Headphone Crossfeed & 3-Profile 64-Tap Short Binaural HRIR Engine
+        val effWidthGain = frame.widthGainSm * frame.autoWidthMul * respWidthMul * heritageWidthMul
         val widthKeep = if (effWidthGain < 1.0) effWidthGain else 1.0
-        val sideBase = if (isNextOrCustom) {
+        var sideBase = if (isNextOrCustom) {
             (frame.side + (sideOut - frame.sideSpatial)) * widthKeep
         } else {
             sideOut * widthKeep
@@ -539,6 +657,17 @@ class Spatial : DspStage {
         val sideBurstBloom = 1.0 + l5.SIDE_BURST_BLOOM_SCALE * (frame.impactBoost - 1.0).coerceAtLeast(0.0) *
             (1.0 - l5.SIDE_BURST_VOC_DUCK * vocGate)
         val extraSide = sideOut * (effWidthGain - 1.0).coerceAtLeast(0.0) * dlgPriorityMul * sideBurstBloom
+
+        // Gentle BS2B crossfeed (<700 Hz, -11 dB) on headphones in Stereo or low-immersion mode:
+        // operates strictly on Side so centered mono dialogue & 1 kHz transparency stay 0.00 dB untouched
+        val bs2bTarget = if (isNextOrCustom && frame.isExternalEffective && (frame.isStereoSpace || frame.immersionNorm < 0.25)) 1.0 else 0.0
+        bs2bFadeSm += geomTapAlpha * (bs2bTarget - bs2bFadeSm)
+        if (bs2bFadeSm > 1e-4) {
+            bs2bLpState += bs2bLpA * (sideBase - bs2bLpState)
+            sideBase -= bs2bFadeSm * l5.BS2B_BLEED_LIN * bs2bLpState
+        } else {
+            bs2bLpState *= 0.98
+        }
 
         var hrtfAddL = 0.0
         var hrtfAddR = 0.0

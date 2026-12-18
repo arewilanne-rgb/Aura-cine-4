@@ -1,0 +1,119 @@
+{
+  "version": "5.0.0",
+  "description": "Shared DSP invariant constants for Aura Cine (Kotlin native engine + WebView AudioWorklet)",
+  "loops": {
+    "L1_floorAndVocal": {
+      "speechHpfHz": 220.0,
+      "speechBpHz": 780.0,
+      "speechBpQ": 0.90,
+      "chestHz": 175.0,
+      "warmthHz": 330.0,
+      "v66ClarityHz": 1800.0,
+      "presenceHz": 2350.0,
+      "harshGuardHz": 3350.0,
+      "sibBpHz": 6700.0
+    },
+    "L1b_heritage": {
+      "releaseGainDb": -6.0,
+      "releaseGainLin": 0.5011872336272722,
+      "motionAtkMs": 35.0,
+      "motionRelMs": 220.0,
+      "depthAtkMs": 65.0,
+      "depthRelMs": 320.0,
+      "impactAtkMs": 8.0,
+      "impactRelMs": 160.0,
+      "motionWidthLift": 0.055,
+      "depthRoomLift": 0.060,
+      "impactPunchLift": 0.14
+    },
+    "L2_stftDialogue": {
+      "fftSize48k": 1024,
+      "hopSize48k": 512,
+      "sidechainOnlyOnNext": true,
+      "floorRiseDbPerSec": 2.5,
+      "floorCapRatio": 0.46
+    },
+    "L3_modeIsolation": {
+      "v66MidBaseGain": 1.00,
+      "currentMidBaseGain": 1.00,
+      "nextMidBaseGain": 1.06,
+      "customMidBaseGain": 1.06,
+      "v66DefaultPlaneSep": 0.0,
+      "strictReferenceDriftLimit": 1e-5
+    },
+    "L4_subBassAndExcursion": {
+      "subLowPassHz": 105.0,
+      "subBandHpfHz": 32.0,
+      "quadHarmBpHz": 96.0,
+      "quadHarmBrickwallHz": 142.0,
+      "tabletDemudHz": 235.0,
+      "tabletDemudMaxCut": 0.19
+    },
+    "L5_sideAndSpatial": {
+      "sideSubHpHz": 195.0,
+      "sideVoiceBandHpHz": 340.0,
+      "sideVoiceBandLpHz": 3200.0,
+      "fdnOrder": 8,
+      "fdnModHz": 0.35,
+      "fdnModDepthMs": 0.25,
+      "xtcOffAxisMeters": 0.14,
+      "xtcOffAxisFadeMs": 400.0,
+      "bs2bCrossfeedHz": 700.0,
+      "bs2bCrossfeedDb": -11.0
+    },
+    "L6_bs1770Match": {
+      "refAlignGain": 1.06,
+      "deadbandDb": 0.25,
+      "maxSlewDbPerSec": 3.2
+    },
+    "L7_headroomAndFatigue": {
+      "headroomPreGain": 0.85,
+      "truePeakCeilDbtp": -1.0,
+      "truePeakCeilLin": 0.8912509381337456,
+      "lookaheadMs": 2.0,
+      "limFastRelMs": 20.0,
+      "limSlowRelMs": 250.0,
+      "limHoldTransitionMs": 15.0,
+      "fatigueSpkHz": 3100.0,
+      "fatigueHpHz": 3400.0,
+      "fatigueHpMaxCutDb": -2.5,
+      "biteGuardHz": 5000.0,
+      "biteGuardQ": 2.00,
+      "biteGuardMaxCutDb": -2.2,
+      "deessHpHz": 6600.0,
+      "doseTauUpSec": 30.0,
+      "doseTauDownSec": 18.0,
+      "doseMaxThreshShiftDb": -1.5,
+      "doseMaxTiltDb": -1.2
+    },
+    "L8_streamAdapt": {
+      "actFloorDb": -42.0,
+      "lufsTcSec": 3.6,
+      "featTcSec": 2.8,
+      "vocTcSec": 2.6,
+      "obsTcSec": 0.85,
+      "outAtkSec": 0.45,
+      "outRelSec": 0.90,
+      "resetRelSec": 0.14,
+      "lufsLoDead": -20.5,
+      "lufsHiDead": -15.0,
+      "lufsLoFull": -28.0,
+      "lufsHiFull": -9.5,
+      "macroMaxDb": 2.2,
+      "vocLiftMaxDb": 2.2,
+      "harshThrDropMax": 0.24,
+      "widthOpenMax": 0.24,
+      "dynLiftMax": 0.20,
+      "demudHz": 235.0,
+      "demudMaxCut": 0.19
+    },
+    "L9_musicPure": {
+      "riseTcSec": 1.20,
+      "fallTcSec": 0.25,
+      "barkDuckEase": 0.70,
+      "mudCarveEase": 0.60,
+      "harmExciterEase": 0.45,
+      "xtcHiEase": 0.12
+    }
+  }
+}

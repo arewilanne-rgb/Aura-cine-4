@@ -1,0 +1,689 @@
+package com.example.player
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import com.example.data.AuraCalMode
+import com.example.data.AuraSpaceMode
+import com.example.player.dsp.DspChain
+import com.example.player.dsp.DspTuning
+import com.example.player.dsp.Limiter
+import com.example.player.dsp.MonoBiquad
+import com.example.player.dsp.ThiranAllPass1
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Comprehensive verification suite for Aura Cine V5 upgrades:
+ * - Lot 1: Shared dsp-constants.json parity & Next 11 Heritage envelopes (strict NEXT speakers isolation)
+ * - Lot 2: Vicanek (2016) analog-matched peaking/high-shelf biquads & Thiran 1st-order all-pass fractional delay
+ * - Lot 3: Zero-alloc 16-bit PCM TPDF dithering (zero silence leakage, bit-identical bypass)
+ * - Lot 4: Discrete 5.1/7.1 FC/LFE/Surround stem routing
+ * - Lot 5: Pure sidechain STFT -> 2.0 ms lip-sync latency & zero pre-ringing
+ * - Lot 6a/6b: Modulated 8x8 Sylvester-Hadamard FDN & asymmetric L/R Room Auto-EQ with <15 dB SNR fallback
+ * - Lot 7: Dual-time-constant True-Peak limiter (20 ms fast / 250 ms slow)
+ * - Lot 11: Loop 7 ear-fatigue shield (5 kHz bite guard + 3.4 kHz headphone shield + BS2B + XTC off-axis recede)
+ */
+class HeritageParityTest {
+
+    private val sampleRate = 48_000
+
+    private fun measureBiquadMagDb(bq: MonoBiquad, freqHz: Double): Double {
+        bq.resetState()
+        val n = 4096
+        val settle = 1024
+        var inSq = 0.0
+        var outSq = 0.0
+        for (i in 0 until n) {
+            val x = sin(2.0 * PI * freqHz * i / sampleRate)
+            val y = bq.process(x)
+            if (i >= settle) {
+                inSq += x * x
+                outSq += y * y
+            }
+        }
+        return 10.0 * log10((outSq + 1e-18) / (inSq + 1e-18))
+    }
+
+    private fun runFloatStereo(
+        cfg: AuraNativeDspProcessor.DspConfig,
+        interleaved: FloatArray,
+    ): FloatArray {
+        val proc = AuraNativeDspProcessor()
+        proc.updateConfig(cfg)
+        proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+        val out = FloatArray(interleaved.size)
+        var outPos = 0
+        val blockFrames = 512
+        val totalFrames = interleaved.size / 2
+        val inBuf = ByteBuffer.allocate(blockFrames * 8).order(ByteOrder.nativeOrder())
+        var framePos = 0
+        while (framePos < totalFrames) {
+            val n = minOf(blockFrames, totalFrames - framePos)
+            inBuf.clear()
+            for (i in 0 until n * 2) {
+                inBuf.putFloat(interleaved[framePos * 2 + i])
+            }
+            inBuf.flip()
+            proc.queueInput(inBuf)
+            val ob = proc.output
+            while (ob.remaining() >= 4 && outPos < out.size) {
+                out[outPos++] = ob.float
+            }
+            framePos += n
+        }
+        return out
+    }
+
+    private fun rmsDb(buf: FloatArray, startFrame: Int, endFrame: Int): Double {
+        var sq = 0.0
+        var count = 0
+        for (f in startFrame until endFrame) {
+            val l = buf[f * 2].toDouble()
+            val r = buf[f * 2 + 1].toDouble()
+            sq += 0.5 * (l * l + r * r)
+            count++
+        }
+        return 10.0 * log10((sq / count.coerceAtLeast(1)) + 1e-18)
+    }
+
+    @Test
+    fun dspConstantsJsonMatchesKotlinDspTuningInvariants() {
+        val candidates = listOf(
+            File("src/main/assets/aura/dsp-constants.json"),
+            File("app/src/main/assets/aura/dsp-constants.json"),
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertTrue("dsp-constants.json must exist in assets/aura/", file != null)
+        val json = file!!.readText()
+        assertTrue("releaseGainDb must be -6.0", json.contains("\"releaseGainDb\": -6.0"))
+        assertTrue("fdnOrder must be 8", json.contains("\"fdnOrder\": 8"))
+        assertTrue("limFastRelMs must be 20.0", json.contains("\"limFastRelMs\": 20.0"))
+        assertTrue("limSlowRelMs must be 250.0", json.contains("\"limSlowRelMs\": 250.0"))
+        assertTrue("biteGuardHz must be 5000.0", json.contains("\"biteGuardHz\": 5000.0"))
+        assertTrue("fatigueHpHz must be 3400.0", json.contains("\"fatigueHpHz\": 3400.0"))
+        assertTrue("bs2bCrossfeedHz must be 700.0", json.contains("\"bs2bCrossfeedHz\": 700.0"))
+
+        assertEquals(-6.0, DspTuning.L1b_Heritage.REL_GAIN_DB, 1e-9)
+        assertEquals(20.0, DspTuning.L7_HeadroomAndFatigue.LIM_FAST_REL_MS, 1e-9)
+        assertEquals(250.0, DspTuning.L7_HeadroomAndFatigue.LIM_SLOW_REL_MS, 1e-9)
+        assertEquals(5000.0, DspTuning.L7_HeadroomAndFatigue.BITE_GUARD_HZ, 1e-9)
+        assertEquals(3400.0, DspTuning.L7_HeadroomAndFatigue.FATIGUE_HP_BAND_HZ, 1e-9)
+        assertEquals(700.0, DspTuning.L5_SideAndSpatial.BS2B_LP_HZ, 1e-9)
+    }
+
+    @Test
+    fun heritageEnvelopesEngageOnlyOnNextSpeakersAndStayZeroElsewhere() {
+        fun measureHeritage(mode: AuraCalMode, external: Boolean): Triple<Double, Double, Double> {
+            val chain = DspChain()
+            chain.prepare(sampleRate.toDouble())
+            val f = chain.frame
+            f.calMode = mode
+            f.modeIdx = mode.index
+            f.isNextOrCustom = mode == AuraCalMode.NEXT || mode == AuraCalMode.CUSTOM
+            f.isV66 = mode == AuraCalMode.V66
+            f.isExternalEffective = external
+            f.isLandscape = true
+            f.widthGainSm = 1.35
+            f.roomMixSm = 0.14
+            f.subBoostSm = 0.25
+            f.midGainSm = 1.0
+            f.lookOutGainLinSm = 1.0
+            f.abGainLinSm = 1.0
+            f.wetSmooth = 1.0
+            var maxMotion = 0.0
+            var maxDepth = 0.0
+            var maxImpact = 0.0
+            for (n in 0 until 24_000) {
+                val t = n.toDouble() / sampleRate
+                // Pulsed cinema bass + wide stereo bed
+                val hit = if ((n % 6000) < 400) 0.55 else 0.05
+                val sub = hit * sin(2.0 * PI * 68.0 * t)
+                val side = 0.22 * sin(2.0 * PI * 640.0 * t)
+                chain.processSample(
+                    rawL = sub + side,
+                    rawR = sub - side,
+                    effPlaneSep = 1.0,
+                    effAmb = 1.0,
+                    voiceSetting = 0.6,
+                    reducedCpuTier = false,
+                )
+                if (f.hMotion > maxMotion) maxMotion = f.hMotion
+                if (f.hDepth > maxDepth) maxDepth = f.hDepth
+                if (f.hImpact > maxImpact) maxImpact = f.hImpact
+            }
+            return Triple(maxMotion, maxDepth, maxImpact)
+        }
+
+        val (nextM, nextD, nextI) = measureHeritage(AuraCalMode.NEXT, external = false)
+        assertTrue("NEXT speakers must activate Heritage motion (got $nextM)", nextM > 0.05)
+        assertTrue("NEXT speakers must activate Heritage depth (got $nextD)", nextD > 0.05)
+        assertTrue("NEXT speakers must activate Heritage impact (got $nextI)", nextI > 0.05)
+
+        for ((mode, ext) in listOf(
+            AuraCalMode.V66 to false,
+            AuraCalMode.CURRENT to false,
+            AuraCalMode.CUSTOM to false,
+            AuraCalMode.NEXT to true,
+        )) {
+            val (m, d, i) = measureHeritage(mode, ext)
+            assertEquals("Heritage motion must be 0.0 for $mode ext=$ext", 0.0, m, 1e-12)
+            assertEquals("Heritage depth must be 0.0 for $mode ext=$ext", 0.0, d, 1e-12)
+            assertEquals("Heritage impact must be 0.0 for $mode ext=$ext", 0.0, i, 1e-12)
+        }
+    }
+
+    @Test
+    fun vicanekAnalogMatchedFiltersHaveExactInverseAndLowNyquistCramping() {
+        val boost = MonoBiquad()
+        val cut = MonoBiquad()
+        boost.setPeakingAnalogMatched(sampleRate.toDouble(), 10_000.0, 1.2, 6.0)
+        cut.setPeakingAnalogMatched(sampleRate.toDouble(), 10_000.0, 1.2, -6.0)
+
+        val peakBoostDb = measureBiquadMagDb(boost, 10_000.0)
+        val peakCutDb = measureBiquadMagDb(cut, 10_000.0)
+        assertEquals("Vicanek peaking boost at 10 kHz must hit +6.0 dB", 6.0, peakBoostDb, 0.25)
+        assertEquals("Vicanek peaking cut at 10 kHz must hit -6.0 dB", -6.0, peakCutDb, 0.25)
+
+        // Exact cascade boost * cut == 0.00 dB across frequencies
+        for (f in listOf(500.0, 4000.0, 10_000.0, 16_000.0)) {
+            boost.resetState()
+            cut.resetState()
+            var inSq = 0.0
+            var outSq = 0.0
+            for (i in 0 until 4096) {
+                val x = sin(2.0 * PI * f * i / sampleRate)
+                val y = cut.process(boost.process(x))
+                if (i >= 1024) {
+                    inSq += x * x
+                    outSq += y * y
+                }
+            }
+            val netDb = 10.0 * log10((outSq + 1e-18) / (inSq + 1e-18))
+            assertEquals("Vicanek boost+cut cascade at $f Hz must cancel to 0 dB", 0.0, netDb, 0.08)
+        }
+
+        // Compare high-shelf at 10 kHz (+4 dB) measured at 18 kHz vs RBJ (Vicanek must not cramp to 0 dB near Nyquist)
+        val vicShelf = MonoBiquad()
+        val rbjShelf = MonoBiquad()
+        vicShelf.setHighShelfAnalogMatched(sampleRate.toDouble(), 10_000.0, 4.0)
+        rbjShelf.setHighShelf(sampleRate.toDouble(), 10_000.0, 4.0)
+        val vic18k = measureBiquadMagDb(vicShelf, 18_000.0)
+        val rbj18k = measureBiquadMagDb(rbjShelf, 18_000.0)
+        assertTrue("Vicanek high-shelf at 18 kHz ($vic18k dB) must stay near +4 dB", vic18k > 3.2)
+        assertTrue("Vicanek high-shelf at 18 kHz must remain finite (rbj=$rbj18k dB)", vic18k.isFinite())
+    }
+
+    @Test
+    fun thiranAllPassMaintainsFlatMagnitudeTo18kHz() {
+        val ap = ThiranAllPass1()
+        for (freq in listOf(200.0, 2000.0, 8000.0, 15_000.0, 18_000.0)) {
+            ap.reset()
+            var inSq = 0.0
+            var outSq = 0.0
+            for (i in 0 until 4096) {
+                val x = sin(2.0 * PI * freq * i / sampleRate)
+                val y = ap.process(x, 0.75)
+                if (i >= 512) {
+                    inSq += x * x
+                    outSq += y * y
+                }
+            }
+            val magDb = 10.0 * log10((outSq + 1e-18) / (inSq + 1e-18))
+            assertEquals("Thiran all-pass magnitude at $freq Hz must be 0.00 dB", 0.0, magDb, 0.03)
+        }
+    }
+
+    @Test
+    fun tpdfDitherPreservesExactDigitalSilenceAndBypass() {
+        val proc = AuraNativeDspProcessor()
+        // Exact silence must remain 0 even with applyDither = true
+        for (i in 0 until 100) {
+            assertEquals(0.toShort(), proc.floatToPcm16(0f, applyDither = true))
+        }
+        // Active tiny signal (-80 dBFS = 1e-4 -> ~3.28 LSB) gets triangular +/-1 LSB dither spread
+        val samples = HashSet<Short>()
+        for (i in 0 until 128) {
+            samples.add(proc.floatToPcm16(0.0001f, applyDither = true))
+        }
+        assertTrue("TPDF dither must span >= 2 adjacent quantization levels (got $samples)", samples.size >= 2)
+    }
+
+    @Test
+    fun pureSidechainStftDelivers2MsLatencyAndZeroPreRingingOnImpulse() {
+        val proc = AuraNativeDspProcessor()
+        proc.updateConfig(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            )
+        )
+        proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+        assertEquals(96, proc.totalLatencySamples)
+        assertEquals(2_000L, proc.activeLatencyUs)
+
+        // Feed an impulse at frame 2048 -> strictly zero energy before frame 2048 + 96
+        val total = 4096
+        val impulse = FloatArray(total * 2)
+        impulse[2048 * 2] = 0.5f
+        impulse[2048 * 2 + 1] = 0.5f
+        val out = runFloatStereo(
+            AuraNativeDspProcessor.DspConfig(
+                calMode = AuraCalMode.NEXT,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+            ),
+            impulse,
+        )
+        var maxPreRing = 0.0
+        for (f in 1024 until 2048 + 96) {
+            val a = maxOf(abs(out[f * 2].toDouble()), abs(out[f * 2 + 1].toDouble()))
+            if (a > maxPreRing) maxPreRing = a
+        }
+        assertTrue("Pure sidechain STFT must have strictly zero pre-ringing (got $maxPreRing)", maxPreRing < 1e-9)
+    }
+
+    @Test
+    fun discrete51CenterAndLfeStemsEnhanceDialogueAndSub() {
+        val frames = sampleRate / 2
+        val buf51 = ByteBuffer.allocate(frames * 6 * 4).order(ByteOrder.nativeOrder())
+        val bufDownmix = ByteBuffer.allocate(frames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val fl = (0.10 * sin(2.0 * PI * 420.0 * t)).toFloat()
+            val fr = (-0.10 * sin(2.0 * PI * 420.0 * t)).toFloat()
+            val fc = (0.28 * sin(2.0 * PI * 1100.0 * t)).toFloat()
+            val lfe = (0.35 * sin(2.0 * PI * 55.0 * t)).toFloat()
+            val sl = (0.12 * sin(2.0 * PI * 760.0 * t)).toFloat()
+            val sr = (-0.12 * sin(2.0 * PI * 760.0 * t)).toFloat()
+
+            buf51.putFloat(fl); buf51.putFloat(fr); buf51.putFloat(fc)
+            buf51.putFloat(lfe); buf51.putFloat(sl); buf51.putFloat(sr)
+
+            val cMix = 0.70710678f * fc + 0.50f * lfe
+            val rawL = (fl + cMix + 0.70710678f * sl) * 0.58f
+            val rawR = (fr + cMix + 0.70710678f * sr) * 0.58f
+            bufDownmix.putFloat(rawL); bufDownmix.putFloat(rawR)
+        }
+        buf51.flip(); bufDownmix.flip()
+
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            bass = 0.75f,
+            voice = 0.75f,
+        )
+        val p51 = AuraNativeDspProcessor().apply {
+            updateConfig(cfg)
+            configure(AudioProcessor.AudioFormat(sampleRate, 6, C.ENCODING_PCM_FLOAT))
+            flush()
+            queueInput(buf51)
+        }
+        val pSt = AuraNativeDspProcessor().apply {
+            updateConfig(cfg)
+            configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            flush()
+            queueInput(bufDownmix)
+        }
+        val o51 = p51.output
+        val oSt = pSt.output
+        assertEquals(frames * 2 * 4, o51.remaining())
+        var maxDiff = 0.0
+        for (i in 0 until frames * 2) {
+            val a = o51.float
+            val b = oSt.float
+            assertTrue(a.isFinite() && b.isFinite())
+            val d = abs(a - b).toDouble()
+            if (d > maxDiff) maxDiff = d
+        }
+        assertTrue("Discrete 5.1 stem routing must produce measurable enhancement vs downmix (diff=$maxDiff)", maxDiff > 0.005)
+    }
+
+    @Test
+    fun dualReleaseTruePeakLimiterRecoversFasterOnBriefPeaksThanSustained() {
+        fun runLimiter(peakFrames: Int): Pair<Double, Double> {
+            val lim = Limiter()
+            lim.prepare(sampleRate.toDouble())
+            val f = com.example.player.dsp.DspFrame().apply {
+                isNextOrCustom = true
+                lookOutGainLinSm = 1.0
+                abGainLinSm = 1.0
+                wetSmooth = 1.0
+            }
+            val total = 4800
+            val peakStart = 400
+            val peakEnd = peakStart + peakFrames
+            var maxPeak = 0.0
+            var recoveryGain = 0.0
+            val measureAt = peakEnd + 1600 // ~33 ms after peak ends
+            for (n in 0 until total) {
+                val amp = if (n in peakStart until peakEnd) 1.65 else 0.10
+                val s = amp * sin(2.0 * PI * 400.0 * n / sampleRate)
+                f.rawL = s; f.rawR = s
+                f.refAlignedL = s; f.refAlignedR = s
+                f.midGainSm = 1.0
+                f.midOut = s
+                lim.process(f)
+                val a = maxOf(abs(f.outL.toDouble()), abs(f.outR.toDouble()))
+                if (a > maxPeak) maxPeak = a
+                if (n == measureAt) recoveryGain = a
+            }
+            return maxPeak to recoveryGain
+        }
+
+        val (briefPeak, briefAfter) = runLimiter(peakFrames = 240) // 5 ms transient
+        val (sustPeak, sustAfter) = runLimiter(peakFrames = 2880) // 60 ms sustained
+        assertTrue("Brief peak must stay <= -0.90 dBTP (got $briefPeak)", briefPeak <= 0.905)
+        assertTrue("Sustained peak must stay <= -0.90 dBTP (got $sustPeak)", sustPeak <= 0.905)
+        assertTrue(
+            "Dual release must recover faster after 5 ms transient ($briefAfter) than 60 ms sustained ($sustAfter)",
+            briefAfter > sustAfter * 1.05,
+        )
+    }
+
+    @Test
+    fun loop7FatigueShieldTamesHarsh5kHzOnHeadphonesAndKeeps1kHzClean() {
+        val frames = sampleRate
+        val harsh5k = FloatArray(frames * 2)
+        val clean1k = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s5 = (0.35 * sin(2.0 * PI * 5000.0 * t)).toFloat()
+            val s1 = (0.20 * sin(2.0 * PI * 1000.0 * t)).toFloat()
+            harsh5k[n * 2] = s5; harsh5k[n * 2 + 1] = s5
+            clean1k[n * 2] = s1; clean1k[n * 2 + 1] = s1
+        }
+        val hpCfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            isExternalOutput = true,
+            space = AuraSpaceMode.STEREO,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+        )
+        val curCfg = hpCfg.copy(calMode = AuraCalMode.CURRENT)
+
+        val out5kNext = runFloatStereo(hpCfg, harsh5k)
+        val out5kCur = runFloatStereo(curCfg, harsh5k)
+        val db5kNext = rmsDb(out5kNext, frames / 2, frames)
+        val db5kCur = rmsDb(out5kCur, frames / 2, frames)
+        assertTrue(
+            "Loop 7 headphone 5 kHz bite guard must tame harsh 5 kHz vs Current (next=$db5kNext dB, cur=$db5kCur dB)",
+            db5kNext < db5kCur - 0.5,
+        )
+
+        // BS2B crossfeed + Loop 7 bite guard in headphones must NOT attenuate clean 1 kHz mono center
+        val out1kNext = runFloatStereo(hpCfg, clean1k)
+        val out1kCur = runFloatStereo(curCfg, clean1k)
+        val db1kNext = rmsDb(out1kNext, frames / 2, frames)
+        val db1kCur = rmsDb(out1kCur, frames / 2, frames)
+        assertTrue(
+            "Clean 1 kHz mono headphone signal must not be attenuated by Loop 7 / BS2B (next=$db1kNext dB, cur=$db1kCur dB)",
+            db1kNext >= db1kCur - 0.15,
+        )
+    }
+
+    @Test
+    fun xtcOffAxisRecedeAttenuatesHighFreqXtcWhenFaceLost() {
+        val frames = sampleRate
+        val wideHi = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            val s = (0.20 * sin(2.0 * PI * 2800.0 * t)).toFloat()
+            wideHi[n * 2] = s
+            wideHi[n * 2 + 1] = -s
+        }
+        val base = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            isExternalOutput = false,
+            isLandscape = true,
+            space = AuraSpaceMode.AURA,
+            immersion = 0.85f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+        )
+        val onAxis = runFloatStereo(base.copy(liveHeadActive = true, liveFaceDetected = true, headOffsetMeters = 0f), wideHi)
+        val offAxis = runFloatStereo(base.copy(liveHeadActive = true, liveFaceDetected = false, headOffsetMeters = 0f), wideHi)
+        var diff = 0.0
+        for (i in frames until frames * 2) {
+            val d = abs(onAxis[i] - offAxis[i]).toDouble()
+            if (d > diff) diff = d
+        }
+        assertTrue("Off-axis/face-lost XTC Band 2 recede must measurably alter HF XTC (diff=$diff)", diff > 0.005)
+    }
+
+    @Test
+    fun asymmetricRoomAutoEqDetectsDistinctLeftRightPeaks() {
+        val chirp = AcousticRoomCalibrator.generateLogChirp()
+        val playback = AcousticRoomCalibrator.buildPlaybackSequence(chirp)
+        val totalFrames = playback.size / 2
+        val recorded = FloatArray(totalFrames + sampleRate / 4)
+
+        // Apply a resonant 320 Hz coloration ONLY to Left speaker slots (0, 2) and flat response to Right (1, 3)
+        val leftPeak = MonoBiquad().apply { setPeakingAnalogMatched(sampleRate.toDouble(), 320.0, 1.4, 5.5) }
+        val delaySamples = 200
+        for (f in 0 until totalFrames) {
+            val l = leftPeak.process(playback[f * 2].toDouble()).toFloat() * 0.85f
+            val r = playback[f * 2 + 1] * 0.72f
+            val dst = f + delaySamples
+            if (dst < recorded.size) {
+                recorded[dst] = l + r
+            }
+        }
+
+        val res = AcousticRoomCalibrator.analyzeRecording(recorded, chirp, sampleRate)
+        assertTrue("Synthetic asymmetric calibration must succeed: ${res.errorMessage}", res.success)
+        // Left channel 320 Hz (index 1) should be cut deeper than Right channel 320 Hz
+        assertTrue(
+            "Left 320 Hz EQ (${res.roomEqBandsLeftDb[1]} dB) must cut deeper than Right (${res.roomEqBandsRightDb[1]} dB)",
+            res.roomEqBandsLeftDb[1] < res.roomEqBandsRightDb[1] - 0.8f,
+        )
+        assertTrue(
+            "L/R gain trim must detect louder Left vs Right (got ${res.lrGainTrimDb} dB)",
+            res.lrGainTrimDb < -0.4f,
+        )
+    }
+
+    @Test
+    fun musicPureRisesOnStereoMusicAndRetreatsFastOnDialogue() {
+        val chain = DspChain()
+        chain.prepare(sampleRate.toDouble())
+        val f = chain.frame
+        f.calMode = AuraCalMode.NEXT
+        f.modeIdx = AuraCalMode.NEXT.index
+        f.isNextOrCustom = true
+        f.isV66 = false
+        f.isExternalEffective = false
+        f.isLandscape = true
+        f.widthGainSm = 1.32
+        f.roomMixSm = 0.14
+        f.subBoostSm = 0.25
+        f.midGainSm = 1.0
+        f.lookOutGainLinSm = 1.0
+        f.abGainLinSm = 1.0
+        f.wetSmooth = 1.0
+
+        // 1) Feed 4.0 seconds of sustained harmonic stereo music (rich chords, slight L/R detune)
+        for (n in 0 until sampleRate * 4) {
+            val t = n.toDouble() / sampleRate
+            val l = 0.18 * sin(2.0 * PI * 110.0 * t) +
+                0.15 * sin(2.0 * PI * 220.0 * t + 0.4) +
+                0.13 * sin(2.0 * PI * 330.0 * t + 0.9) +
+                0.10 * sin(2.0 * PI * 660.0 * t + 1.4) +
+                0.06 * sin(2.0 * PI * 1320.0 * t + 2.1)
+            val r = 0.18 * sin(2.0 * PI * 110.0 * t + 0.15) +
+                0.15 * sin(2.0 * PI * 220.4 * t + 1.8) +
+                0.13 * sin(2.0 * PI * 329.3 * t + 2.4) +
+                0.10 * sin(2.0 * PI * 661.2 * t + 0.2) +
+                0.06 * sin(2.0 * PI * 1317.0 * t + 1.1)
+            chain.processSample(l, r, 1.0, 1.0, 0.72, false)
+        }
+        val musicScoreAfterMusic = f.musicPureScore
+        assertTrue(
+            "musicPureScore must rise on sustained harmonic stereo music (got $musicScoreAfterMusic, stftVoc=${f.stftVocGate}, vocSm=${f.vocGateSmooth}, syll=${f.stftSyllabicMod}, cent=${f.centerPurityEnv}, crest=${f.inCrestDbLive})",
+            musicScoreAfterMusic > 0.45,
+        )
+
+        // 2) Switch to 1.2 seconds of dry syllabic mono dialogue -> must retreat rapidly
+        for (n in 0 until (sampleRate * 1.2).toInt()) {
+            val t = n.toDouble() / sampleRate
+            val syl = maxOf(0.0, sin(2.0 * PI * 3.8 * t))
+            val f0 = 148.0 + 18.0 * sin(2.0 * PI * 0.7 * t)
+            var v = 0.0
+            for (h in 1..14) {
+                val fh = f0 * h
+                val w = 0.15 / sqrt(h.toDouble()) +
+                    0.55 * kotlin.math.exp(-0.5 * ((fh - 550.0) / 180.0).pow(2.0)) +
+                    0.65 * kotlin.math.exp(-0.5 * ((fh - 1850.0) / 380.0).pow(2.0)) +
+                    0.45 * kotlin.math.exp(-0.5 * ((fh - 3100.0) / 420.0).pow(2.0))
+                v += w * sin(2.0 * PI * fh * t + 0.37 * h * h)
+            }
+            val mono = syl * v * 0.16
+            chain.processSample(mono, mono, 1.0, 1.0, 0.72, false)
+        }
+        val musicScoreAfterSpeech = f.musicPureScore
+        assertTrue(
+            "musicPureScore must retreat fast when dry dialogue starts (music=$musicScoreAfterMusic, afterSpeech=$musicScoreAfterSpeech)",
+            musicScoreAfterSpeech < musicScoreAfterMusic * 0.45 && musicScoreAfterSpeech < 0.25,
+        )
+
+        // 3) Pure anti-phase Side XTC probe must NEVER trigger musicPureScore (zero Mid energy)
+        chain.reset()
+        f.calMode = AuraCalMode.NEXT
+        f.isNextOrCustom = true
+        for (n in 0 until sampleRate * 2) {
+            val t = n.toDouble() / sampleRate
+            val s = 0.22 * sin(2.0 * PI * 1400.0 * t)
+            chain.processSample(s, -s, 1.0, 1.0, 0.72, false)
+        }
+        assertTrue(
+            "Pure anti-phase Side probe must not trigger musicPureScore (got ${f.musicPureScore})",
+            f.musicPureScore < 0.05,
+        )
+
+        // 4) Strict V66 / CURRENT isolation
+        for (mode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT)) {
+            chain.reset()
+            f.calMode = mode
+            f.modeIdx = mode.index
+            f.isNextOrCustom = false
+            f.isV66 = mode == AuraCalMode.V66
+            for (n in 0 until sampleRate) {
+                val t = n.toDouble() / sampleRate
+                val l = 0.20 * sin(2.0 * PI * 220.0 * t) + 0.15 * sin(2.0 * PI * 440.0 * t)
+                val r = 0.20 * sin(2.0 * PI * 220.3 * t + 1.2) + 0.15 * sin(2.0 * PI * 440.5 * t + 0.8)
+                chain.processSample(l, r, 1.0, 1.0, 0.72, false)
+            }
+            assertEquals("musicPureScore must be strictly 0.0 on $mode", 0.0, f.musicPureScore, 1e-12)
+            assertEquals("sfConf must be strictly 0.0 on $mode", 0.0, f.sfConf, 1e-12)
+        }
+    }
+
+    @Test
+    fun nativeStreamAdaptNormalizesQuietLoudMuffledAndFreezesInSilence() {
+        fun setupChain(mode: AuraCalMode): DspChain {
+            val c = DspChain()
+            c.prepare(sampleRate.toDouble())
+            c.frame.calMode = mode
+            c.frame.modeIdx = mode.index
+            c.frame.isNextOrCustom = mode == AuraCalMode.NEXT || mode == AuraCalMode.CUSTOM
+            c.frame.isV66 = mode == AuraCalMode.V66
+            c.frame.isExternalEffective = false
+            c.frame.isLandscape = true
+            c.frame.widthGainSm = 1.32
+            c.frame.roomMixSm = 0.14
+            c.frame.subBoostSm = 0.25
+            c.frame.midGainSm = 1.0
+            c.frame.lookOutGainLinSm = 1.0
+            c.frame.abGainLinSm = 1.0
+            c.frame.wetSmooth = 1.0
+            return c
+        }
+
+        // 1) Silence below -42 dBFS -> must stay frozen (sfConf == 0, sfMacroGainDb == 0)
+        val cSil = setupChain(AuraCalMode.NEXT)
+        for (n in 0 until sampleRate * 2) {
+            val s = 0.0005 * sin(2.0 * PI * 300.0 * n / sampleRate) // ~ -66 dBFS
+            cSil.processSample(s, s, 1.0, 1.0, 0.72, false)
+        }
+        assertEquals("StreamAdapt must stay frozen below -42 dBFS", 0.0, cSil.frame.sfConf, 1e-9)
+        assertEquals("Macro gain must be 0 in silence", 0.0, cSil.frame.sfMacroGainDb, 1e-9)
+
+        // 2) Loud compressed stream -> negative macro gain & positive dynLift
+        val cLoud = setupChain(AuraCalMode.NEXT)
+        for (n in 0 until sampleRate * 6) {
+            val t = n.toDouble() / sampleRate
+            val raw = 0.65 * sin(2.0 * PI * 320.0 * t) + 0.55 * sin(2.0 * PI * 3400.0 * t)
+            val s = kotlin.math.tanh(raw * 2.2) * 0.78
+            cLoud.processSample(s, s * 0.92, 1.0, 1.0, 0.72, false)
+        }
+        assertTrue("Loud stream must trigger negative macro gain (got ${cLoud.frame.sfMacroGainDb})", cLoud.frame.sfMacroGainDb < -0.5)
+        assertTrue("Brickwalled loud stream must trigger sfDynLift (got ${cLoud.frame.sfDynLift})", cLoud.frame.sfDynLift > 0.25)
+        assertTrue("Harsh 3.4 kHz stream must trigger sfHarshAssist (got ${cLoud.frame.sfHarshAssist})", cLoud.frame.sfHarshAssist > 0.20)
+
+        // 3) Quiet stream (-28 dBFS) -> positive macro gain
+        val cQuiet = setupChain(AuraCalMode.NEXT)
+        for (n in 0 until sampleRate * 6) {
+            val t = n.toDouble() / sampleRate
+            val s = 0.045 * sin(2.0 * PI * 440.0 * t) + 0.025 * sin(2.0 * PI * 880.0 * t)
+            cQuiet.processSample(s, s * 0.85, 1.0, 1.0, 0.72, false)
+        }
+        assertTrue("Quiet stream must trigger positive macro gain (got ${cQuiet.frame.sfMacroGainDb})", cQuiet.frame.sfMacroGainDb > 0.5)
+    }
+
+    @Test
+    fun tabletDemudCleansCompressedLowMidWithoutTouching82HzMusicalBass() {
+        val frames = sampleRate * 4
+        val compressed235 = FloatArray(frames * 2)
+        val clean82 = FloatArray(frames * 2)
+        for (n in 0 until frames) {
+            val t = n.toDouble() / sampleRate
+            // Brickwalled low-crest 235 Hz + 500 Hz bed (triggers sfDynLift + cone excursion on speakers)
+            val mud = kotlin.math.tanh((0.75 * sin(2.0 * PI * 235.0 * t) + 0.45 * sin(2.0 * PI * 520.0 * t)) * 2.1) * 0.72
+            compressed235[n * 2] = mud.toFloat()
+            compressed235[n * 2 + 1] = mud.toFloat()
+
+            // Clean musical 82 Hz sub/bass with gentle stereo harmony
+            val b82 = 0.24 * sin(2.0 * PI * 82.0 * t)
+            val h1 = 0.08 * sin(2.0 * PI * 330.0 * t)
+            val h2 = 0.08 * sin(2.0 * PI * 330.6 * t + 1.3)
+            clean82[n * 2] = (b82 + h1).toFloat()
+            clean82[n * 2 + 1] = (b82 + h2).toFloat()
+        }
+        val nextSpk = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            isExternalOutput = false,
+            isLandscape = true,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            bass = 0.70f,
+        )
+        val outMud = runFloatStereo(nextSpk, compressed235)
+        val out82 = runFloatStereo(nextSpk, clean82)
+        val out82Cur = runFloatStereo(nextSpk.copy(calMode = AuraCalMode.CURRENT), clean82)
+
+        val mudDb = rmsDb(outMud, frames * 3 / 4, frames)
+        val b82NextDb = rmsDb(out82, frames * 3 / 4, frames)
+        val b82CurDb = rmsDb(out82Cur, frames * 3 / 4, frames)
+        assertTrue("Compressed 235 Hz output must remain well-controlled & finite (got $mudDb dB)", mudDb.isFinite() && mudDb < -1.0)
+        assertTrue(
+            "Clean 82 Hz musical bass on NEXT speakers must stay rich vs CURRENT (next=$b82NextDb dB, cur=$b82CurDb dB)",
+            b82NextDb >= b82CurDb - 0.8,
+        )
+    }
+}
+

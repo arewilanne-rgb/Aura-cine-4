@@ -38,6 +38,8 @@ class SidePlane : DspStage {
     private var sideTrFast = 0.0
     private var sideTrSlow = 0.0
     private var sideTrAtt = 0.0
+    private var midBandDuckAlpha = 0.0052
+    private var midBandDuckSm = 1.0
     private var configuredProfile: DeviceProfileSpec? = null
     var curSideClarityDb = Double.NaN
         private set
@@ -54,6 +56,7 @@ class SidePlane : DspStage {
         sideTrFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.013))
         sideTrSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.045))
         sideTrDec = exp(-1.0 / (sampleRateHz * 0.024))
+        midBandDuckAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         val l5 = DspTuning.L5_SideAndSpatial
         sideSubHp.setHighPass(sampleRateHz, l5.SIDE_SUB_HP_HZ, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, l5.SIDE_DOLBY_ENV_HZ, 0.75)
@@ -62,7 +65,7 @@ class SidePlane : DspStage {
         sideVoiceBandHp.setHighPass(sampleRateHz, l5.SIDE_VOICE_BAND_HP_HZ, 0.7071)
         sideVoiceBandLp.setLowPass(sampleRateHz, l5.SIDE_VOICE_BAND_LP_HZ, 0.7071)
         sideLowMidCleanBand.setBandPass(sampleRateHz, l5.SIDE_LOW_MID_CLEAN_HZ, 1.00)
-        sideSilkAirShelf.setHighShelf(sampleRateHz, l5.SIDE_SILK_AIR_HZ, l5.SIDE_SILK_AIR_DB)
+        sideSilkAirShelf.setHighShelfAnalogMatched(sampleRateHz, l5.SIDE_SILK_AIR_HZ, l5.SIDE_SILK_AIR_DB)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -84,6 +87,7 @@ class SidePlane : DspStage {
         sideTrFast = 0.0
         sideTrSlow = 0.0
         sideTrAtt = 0.0
+        midBandDuckSm = 1.0
         curSideClarityDb = Double.NaN
         curDomeAirDb = Double.NaN
         hasPendingSlew = false
@@ -92,8 +96,8 @@ class SidePlane : DspStage {
     fun configureDeviceProfile(profile: DeviceProfileSpec) {
         if (configuredProfile === profile) return
         configuredProfile = profile
-        sideDevBoxCut.setPeaking(sampleRateHz, profile.sideBoxCutHz, profile.sideBoxCutQ, profile.sideBoxCutDb)
-        sideDevGlareCut.setPeaking(sampleRateHz, profile.sideGlareCutHz, profile.sideGlareCutQ, profile.sideGlareCutDb)
+        sideDevBoxCut.setPeakingAnalogMatched(sampleRateHz, profile.sideBoxCutHz, profile.sideBoxCutQ, profile.sideBoxCutDb)
+        sideDevGlareCut.setPeakingAnalogMatched(sampleRateHz, profile.sideGlareCutHz, profile.sideGlareCutQ, profile.sideGlareCutDb)
     }
 
     fun recomputeFilters(
@@ -126,8 +130,13 @@ class SidePlane : DspStage {
         curSideClarityDb = sideClarityDb
         curDomeAirDb = domeAirDb
         hasPendingSlew = abs(sideClarityDb - tgtClarityDb) > 1e-4 || abs(domeAirDb - tgtDomeAirDb) > 1e-4
-        sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
-        sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
+        if (prof.isNextOrCustom) {
+            sideClarity.setPeakingAnalogMatched(fs, 1150.0, 0.80, sideClarityDb)
+            sideDomeAir.setHighShelfAnalogMatched(fs, 4000.0, domeAirDb)
+        } else {
+            sideClarity.setPeaking(fs, 1150.0, 0.80, sideClarityDb)
+            sideDomeAir.setHighShelf(fs, 4000.0, domeAirDb)
+        }
     }
 
     override fun process(frame: DspFrame) {
@@ -136,7 +145,12 @@ class SidePlane : DspStage {
         val spkNext = isNextOrCustom && !frame.isExternalEffective
         val vocGate = frame.vocGateSmooth
 
-        val sideSpatial = if (isNextOrCustom) sideSubHp.process(side) else side
+        val sideIn = if (isNextOrCustom && frame.hasDiscreteMultichannel) {
+            side + 0.18 * (frame.surL - frame.surR) * 0.5
+        } else {
+            side
+        }
+        val sideSpatial = if (isNextOrCustom) sideSubHp.process(sideIn) else side
         val sideLowMid = sideMudBand.process(sideSpatial)
         val sideEnvSig = sideDolbyEnvBand.process(sideSpatial)
 
@@ -152,8 +166,10 @@ class SidePlane : DspStage {
             val glareCut = sideDevGlareCut.process(boxCut)
             sideOut += frame.deviceEqMixSm * (glareCut - sideOut)
         }
-        // [LOOP 5] Proactive 225 Hz Side mud carve during active dialogue
+        // [LOOP 5] Proactive 225 Hz Side mud carve during active dialogue (released smoothly during pure music)
         val l5 = DspTuning.L5_SideAndSpatial
+        val l9 = DspTuning.L9_MusicPure
+        val musicMudEase = if (isNextOrCustom) (1.0 - l9.MUD_CARVE_EASE * frame.musicPureScore) else 1.0
         if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
             val baseCarve = if (isNextOrCustom) l5.SIDE_MUD_BASE_CARVE * vocGate else 0.0
             val extraCarve = if (frame.vBassDelta > 0.0) {
@@ -161,13 +177,13 @@ class SidePlane : DspStage {
             } else {
                 0.0
             }
-            sideOut -= (baseCarve + extraCarve).coerceAtMost(l5.SIDE_MUD_CARVE_CAP) * sideLowMid
+            sideOut -= (baseCarve + extraCarve).coerceAtMost(l5.SIDE_MUD_CARVE_CAP) * musicMudEase * sideLowMid
         }
 
         // Aura Next speakers-only lateral low-mid cleanup (285 Hz) & adaptive silky >7.5 kHz cinema air
         if (spkNext) {
             val lowMid285 = sideLowMidCleanBand.process(sideSpatial)
-            sideOut -= l5.SIDE_LOW_MID_CLEAN_MIX * (0.55 + 0.45 * vocGate) * lowMid285
+            sideOut -= l5.SIDE_LOW_MID_CLEAN_MIX * (0.55 + 0.45 * vocGate) * musicMudEase * lowMid285
 
             val absS = abs(sideOut)
             sidePeakEnv += (if (absS > sidePeakEnv) silkPeakAtk else silkPeakRel) * (absS - sidePeakEnv)
@@ -179,7 +195,9 @@ class SidePlane : DspStage {
             sidePeakEnv *= 0.98
         }
 
-        // Surgical band-selective Dialogue Priority: duck ONLY 340 Hz–3.2 kHz vocal masking core on Side
+        // Surgical band-selective Dialogue Priority driven by zero-latency STFT Bark sidechain:
+        // ducks ONLY 340 Hz–3.2 kHz vocal masking core on Side while leaving <340 Hz warmth & >3.2 kHz air free
+        // Smoothly relaxes during confirmed pure music (`musicPureScore`) so instruments retain stereo bloom
         if (isNextOrCustom) {
             val sideAbove340 = sideVoiceBandHp.process(sideOut)
             val sideWarmLow = sideOut - sideAbove340
@@ -193,18 +211,26 @@ class SidePlane : DspStage {
             val trInst = trRatio * trFloor * frame.riserVeto * (1.0 - 0.20 * vocGate)
             sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
             val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * (1.0 / (1.0 + 1.2 * sideTrFast))
-            val midBandDuck = 1.0 - (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.55 + 0.45 * frame.barkSideDuckAvg))
-                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP)
-            sideOut = sideWarmLow + (sideVocBand * midBandDuck + sideAirHigh) * sideMicroLift
+            val barkCore = frame.barkDuckMid.coerceIn(0.0, 1.0)
+            val musicBarkEase = 1.0 - l9.BARK_DUCK_EASE * frame.musicPureScore
+            val baseMidDuck = (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg))
+                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase
+            val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase
+            val midBandDuckTgt = 1.0 - (baseMidDuck + barkSidechainDuck).coerceIn(0.0, 0.50)
+            midBandDuckSm += midBandDuckAlpha * (midBandDuckTgt - midBandDuckSm)
+            val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
+            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm + sideAirHigh) * sideMicroLift) * sfWidthMul
         } else {
             sideTrFast *= 0.98
             sideTrSlow *= 0.98
             sideTrAtt *= 0.98
+            midBandDuckSm += midBandDuckAlpha * (1.0 - midBandDuckSm)
         }
 
         frame.sideSpatial = sideSpatial
         frame.sideOut = sideOut
         // Balanced cinema reflection/room priority scalar (avoids stacked ambience collapse behind speech)
-        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - l5.DLG_PRIORITY_ROOM_DUCK * vocGate) else 1.0
+        val musicRoomRelease = if (isNextOrCustom) (1.0 - 0.65 * frame.musicPureScore) else 1.0
+        frame.dlgPriorityMul = if (isNextOrCustom) (1.0 - l5.DLG_PRIORITY_ROOM_DUCK * vocGate * musicRoomRelease) else 1.0
     }
 }

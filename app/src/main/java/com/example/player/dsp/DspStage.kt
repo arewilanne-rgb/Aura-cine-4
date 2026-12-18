@@ -69,7 +69,7 @@ class LookSpec(
             chestExtraDb = 1.5, warmthExtraDb = 0.75, v66ClarityExtraDb = 1.45, presExtraDb = 1.45,
             breathExtraDb = 2.4, airFreqHz = 6300.0, harshCutDb = -3.9,
             sideClarityExtraDb = 1.2, domeAirExtraDb = 2.0,
-            widthMul = 1.24, roomMul = 1.50, subMul = 1.20, punchMul = 1.44, midMul = 1.10,
+            widthMul = 1.27, roomMul = 1.50, subMul = 1.20, punchMul = 1.44, midMul = 1.10,
             outLevelDb = 0.0, fdnCutHz = 2650.0, fdnFb = 0.175,
             quadCap = 1.48, quadDevSpk = 0.48, quadDevHp = 0.19, stereoRoomFloor = 0.04, label = "Émotion",
         )
@@ -365,6 +365,41 @@ class DspFrame {
     var stftSpeakerChange: Double = 0.0
     var stftSyllabicMod: Double = 0.0
     var barkSideDuckAvg: Double = 0.0
+    var barkDuckLowMid: Double = 0.0
+    var barkDuckMid: Double = 0.0
+    var barkDuckHiMid: Double = 0.0
+
+    // Discrete 5.1 / 6.1 / 7.1 stems (zero-alloc; active only when inCh >= 6 && isNextOrCustom)
+    var hasDiscreteMultichannel: Boolean = false
+    var fc: Double = 0.0
+    var lfe: Double = 0.0
+    var surL: Double = 0.0
+    var surR: Double = 0.0
+
+    // Next 11 Heritage dynamic parity envelopes (active ONLY on NEXT speakers)
+    var heritageActive: Boolean = false
+    var hMotion: Double = 0.0
+    var hDepth: Double = 0.0
+    var hImpact: Double = 0.0
+    var hRelSm: Double = 0.0
+
+    // [LOOP 8] Real-Time Stream Quality Profiler outputs (NEXT & CUSTOM only; 0.0 on V66/CURRENT)
+    var sfMacroGainDb: Double = 0.0
+    var sfVoiceLift: Double = 0.0
+    var sfHarshAssist: Double = 0.0
+    var sfWidthBoost: Double = 0.0
+    var sfDynLift: Double = 0.0
+    var sfConf: Double = 0.0
+
+    // [LOOP 9] Automatic Pure-Music score (0..1; slow rise 1.2 s, fast speech retreat 0.25 s; 0.0 on V66/CURRENT)
+    var musicPureScore: Double = 0.0
+
+    // Spatial comfort & live head tracking state (Lot 11)
+    var liveHeadActive: Boolean = false
+    var liveFaceDetected: Boolean = true
+    var liveHeadXMeters: Double = 0.0
+    var isStereoSpace: Boolean = false
+    var immersionNorm: Double = 0.50
 
     // Inter-stage state written by VocalPlane
     var speechProb: Double = 0.0

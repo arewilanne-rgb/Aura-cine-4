@@ -24,9 +24,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Vérifier le moteur DSP (check-immersion & test-web-dsp)
+      - name: Vérifier le moteur DSP (invariants, Héritage & StreamAdapt)
         run: |
           node scripts/check-immersion.cjs
+          node scripts/test-heritage.cjs
+          node scripts/dsp-impact-report.mjs --strict
+          node scripts/bench-stream-adapt.mjs --assert
           node scripts/test-web-dsp.mjs
 
       - name: Préparer debug.keystore

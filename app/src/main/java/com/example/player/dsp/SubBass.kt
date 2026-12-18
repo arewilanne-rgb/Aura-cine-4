@@ -32,6 +32,7 @@ class SubBass : DspStage {
     private val quadHarmLpf2 = MonoBiquad()
     private val impactHfHpf = MonoBiquad()
     private val subInfraLp = MonoBiquad()
+    private val tabletDemudBand = StereoBiquad()
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -96,6 +97,7 @@ class SubBass : DspStage {
         impactHfHpf.setHighPass(sampleRateHz, l4.IMPACT_HF_HPF_HZ, 0.7071)
         // < 48 Hz infrasonic excursion monitor for small tablet speakers
         subInfraLp.setLowPass(sampleRateHz, l4.SUB_INFRA_LP_HZ, 0.7071)
+        tabletDemudBand.setBandPass(sampleRateHz, DspTuning.L8_StreamAdapt.DEMUD_HZ, DspTuning.L8_StreamAdapt.DEMUD_Q)
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -138,6 +140,7 @@ class SubBass : DspStage {
         quadHarmLpf2.resetState()
         impactHfHpf.resetState()
         subInfraLp.resetState()
+        tabletDemudBand.resetState()
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
@@ -225,15 +228,22 @@ class SubBass : DspStage {
         impactAtkEnv += (if (atkTarget > impactAtkEnv) impactAtkAlpha else impactAtkRelAlpha) * (atkTarget - impactAtkEnv)
         impactBodyEnv += (if (bodyTarget > impactBodyEnv) impactBodyAtkAlpha else impactBodyRelAlpha) * (bodyTarget - impactBodyEnv)
 
-        val impactBoost = 1.0 + 0.62 * impactAtkEnv + 0.58 * impactBodyEnv
+        val heritageImpactMul = if (frame.heritageActive) {
+            1.0 + DspTuning.L1b_Heritage.IMPACT_PUNCH_LIFT * frame.hImpact * DspTuning.L1b_Heritage.REL_GAIN_LIN
+        } else {
+            1.0
+        }
+        val impactBoost = 1.0 + 0.62 * impactAtkEnv * heritageImpactMul + 0.58 * impactBodyEnv
         frame.isImpact = isImpact
         frame.impactBoost = impactBoost
 
         // 4. Phase-coherent < 110 Hz Sub-Bass (1st-order phase-aligned reinforcement + crisp 105 Hz harmonic source)
-        val lpSubL = subLowPass.processL(frame.sigL)
-        val lpSubR = subLowPass.processR(frame.sigR)
-        subPhaseLpL += subPhaseLpA * (frame.sigL - subPhaseLpL)
-        subPhaseLpR += subPhaseLpA * (frame.sigR - subPhaseLpR)
+        val subSrcL = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigL + 0.50 * frame.lfe else frame.sigL
+        val subSrcR = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigR + 0.50 * frame.lfe else frame.sigR
+        val lpSubL = subLowPass.processL(subSrcL)
+        val lpSubR = subLowPass.processR(subSrcR)
+        subPhaseLpL += subPhaseLpA * (subSrcL - subPhaseLpL)
+        subPhaseLpR += subPhaseLpA * (subSrcR - subPhaseLpR)
         val subCleanL = if (isNextOrCustom) subPhaseLpL else lpSubL
         val subCleanR = if (isNextOrCustom) subPhaseLpR else lpSubR
         val lowM = 0.5 * (lpSubL + lpSubR)
@@ -311,18 +321,20 @@ class SubBass : DspStage {
             val gtn = rt / (rt + 0.0045)
             val h3 = gtn * tx * (tx * tx - 3.0 * ty * ty) / (rtSq + 1e-12)
 
-            // Double bass favors pure pitch-locked 2nd harmonic; rumble/explosion retain subtle 3rd weight
+            // Double bass / pure music favors pure pitch-locked 2nd harmonic; rumble/explosion retain subtle 3rd weight
+            val musicLinearity = 1.0 - DspTuning.L9_MusicPure.HARM_EXCITER_EASE * frame.musicPureScore * (0.45 + 0.55 * naturalRichness)
             val h2W = 0.80 + 0.14 * doubleBassW + 0.10 * explosionW
-            val h3W = 0.34 * (1.0 - 0.55 * doubleBassW)
+            val h3W = 0.34 * (1.0 - 0.55 * doubleBassW) * (1.0 - 0.55 * frame.musicPureScore)
             // Phase-locked fundamental reinforcement + 24 dB/oct brickwall < 142 Hz keeps vocal body 100% pure
             val phaseLock = 0.22 * gn * hx
             val bandHarm = quadHarmBp.process(h2W * h2 + h3W * h3 + phaseLock)
             val rawHarm = quadHarmLpf2.process(quadHarmLpf1.process(bandHarm))
             val subScale = (frame.subBoostSm / 0.24).coerceIn(0.32, lk.quadCap)
             val devScale = if (!frame.isExternalEffective) lk.quadDevSpk else lk.quadDevHp
-            val subDyn = (0.72 + 0.64 * subArticEnv + 0.38 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.18 * explosionW)
-                .coerceIn(0.60, 1.65)
-            rawHarm * subScale * devScale * harmSelfBackoff * riserVeto * (1.0 - 0.22 * vocGate) * subDyn
+            val sfDynPunch = 1.0 + DspTuning.L8_StreamAdapt.DYN_LIFT_MAX * frame.sfDynLift * subArticEnv
+            val subDyn = ((0.72 + 0.64 * subArticEnv + 0.38 * (impactBoost - 1.0).coerceAtLeast(0.0) + 0.18 * explosionW) * sfDynPunch)
+                .coerceIn(0.60, 1.72)
+            rawHarm * subScale * devScale * harmSelfBackoff * musicLinearity * riserVeto * (1.0 - 0.22 * vocGate) * subDyn
         } else {
             0.0
         }
@@ -335,8 +347,9 @@ class SubBass : DspStage {
         } else {
             1.0
         }
+        val sfImpactMul = if (isNextOrCustom) (1.0 + DspTuning.L8_StreamAdapt.DYN_LIFT_MAX * frame.sfDynLift) else 1.0
         val impactTransientExtra = if (isNextOrCustom) {
-            (0.95 * impactAtkEnv + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.76 * vocGate)
+            (0.95 * impactAtkEnv * sfImpactMul + (1.15 + 0.30 * explosionW) * impactBodyEnv) * (1.0 - 0.76 * vocGate)
         } else {
             0.0
         }
@@ -352,6 +365,17 @@ class SubBass : DspStage {
         }
         var subTotalL = subEffL + quadEff
         var subTotalR = subEffR + quadEff
+        // Tablet-speaker 235 Hz de-muddy strictly on brickwalled low-crest streams or heavy cone excursion (0.00 dB at 82 Hz)
+        if (spkNext) {
+            val demudDriver = max(frame.sfDynLift, smoothStep(0.18, 0.40, excursionEnv) * 0.65)
+            if (demudDriver > 1e-4) {
+                val demudCut = DspTuning.L8_StreamAdapt.DEMUD_MAX_CUT * demudDriver * (1.0 - 0.55 * frame.musicPureScore)
+                val dmL = tabletDemudBand.processL(frame.sigL)
+                val dmR = tabletDemudBand.processR(frame.sigR)
+                subTotalL -= demudCut * dmL
+                subTotalR -= demudCut * dmR
+            }
+        }
 
         // Dedicated Sub-Bus Anti-IMD Limiter (catches massive sub peaks before they can intermodulate voices)
         if (isNextOrCustom) {

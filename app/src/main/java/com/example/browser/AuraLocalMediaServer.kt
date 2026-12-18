@@ -8,6 +8,8 @@ import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.InputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -26,6 +28,8 @@ data class LocalMediaEntry(
 class AuraLocalMediaServer(private val context: Context) {
 
     private val registry = ConcurrentHashMap<String, LocalMediaEntry>()
+    private val sessionToken: String = generateSessionToken()
+    private val sessionTokenBytes: ByteArray = sessionToken.toByteArray(Charsets.UTF_8)
 
     fun register(entry: LocalMediaEntry) {
         registry[entry.id] = entry
@@ -39,7 +43,12 @@ class AuraLocalMediaServer(private val context: Context) {
         registry.keys.retainAll(validIds)
     }
 
-    fun playerUrl(id: String): String = "$LOCAL_ORIGIN/player?id=$id"
+    fun playerUrl(id: String): String = "$LOCAL_ORIGIN/player?id=${Uri.encode(id)}&token=$sessionToken"
+
+    private fun isTokenValid(uri: Uri): Boolean {
+        val provided = uri.getQueryParameter("token") ?: return false
+        return MessageDigest.isEqual(provided.toByteArray(Charsets.UTF_8), sessionTokenBytes)
+    }
 
     fun handleRequest(request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url ?: return null
@@ -59,10 +68,16 @@ class AuraLocalMediaServer(private val context: Context) {
         val path = uri.path.orEmpty()
         return when {
             path == "/player" || path == "/" || path.isBlank() -> {
+                if (!isTokenValid(uri)) {
+                    return textResponse(403, "Forbidden", "Accès local non autorisé.")
+                }
                 val id = uri.getQueryParameter("id").orEmpty()
                 servePlayerHtml(id)
             }
             path.startsWith("/media/") -> {
+                if (!isTokenValid(uri)) {
+                    return textResponse(403, "Forbidden", "Accès au flux local non autorisé.")
+                }
                 val id = path.removePrefix("/media/").substringBefore('/')
                 serveLocalMediaStream(id, request)
             }
@@ -262,7 +277,8 @@ class AuraLocalMediaServer(private val context: Context) {
     }
 
     private fun corsHeaders(): LinkedHashMap<String, String> = LinkedHashMap<String, String>().apply {
-        put("Access-Control-Allow-Origin", "*")
+        put("Access-Control-Allow-Origin", LOCAL_ORIGIN)
+        put("Vary", "Origin")
         put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         put("Access-Control-Allow-Headers", "Range, Content-Type, Accept")
         put("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
@@ -282,7 +298,7 @@ class AuraLocalMediaServer(private val context: Context) {
 
     private fun buildCinemaPlayerHtml(entry: LocalMediaEntry): String {
         val safeTitle = escapeHtml(entry.title)
-        val mediaSrc = "$LOCAL_ORIGIN/media/${entry.id}"
+        val mediaSrc = "$LOCAL_ORIGIN/media/${Uri.encode(entry.id)}?token=$sessionToken"
         return """
 <!DOCTYPE html>
 <html lang="fr">
@@ -515,6 +531,18 @@ class AuraLocalMediaServer(private val context: Context) {
                 lower.endsWith(".avi") -> "video/x-msvideo"
                 else -> "video/mp4"
             }
+        }
+
+        private fun generateSessionToken(): String {
+            val bytes = ByteArray(16)
+            SecureRandom().nextBytes(bytes)
+            val sb = StringBuilder(32)
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                sb.append("0123456789abcdef"[v ushr 4])
+                sb.append("0123456789abcdef"[v and 0x0F])
+            }
+            return sb.toString()
         }
     }
 }

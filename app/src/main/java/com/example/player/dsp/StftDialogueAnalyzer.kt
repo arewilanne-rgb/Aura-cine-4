@@ -248,7 +248,15 @@ class StftDialogueAnalyzer {
         syllModEnv = 0.0
         outSigL = 0.0; outSigR = 0.0
         outRefAlignedL = 0.0; outRefAlignedR = 0.0
+        barkDuckLowMid = 0.0; barkDuckMid = 0.0; barkDuckHiMid = 0.0
     }
+
+    var barkDuckLowMid: Double = 0.0
+        private set
+    var barkDuckMid: Double = 0.0
+        private set
+    var barkDuckHiMid: Double = 0.0
+        private set
 
     fun pushSample(
         rawL: Double,
@@ -258,7 +266,23 @@ class StftDialogueAnalyzer {
         voiceSetting: Double,
         prevVocGateSmooth: Double,
         reducedCpuTier: Boolean,
+        sidechainOnly: Boolean = false,
     ) {
+        if (sidechainOnly) {
+            inRingL[inW] = rawL.toFloat()
+            inRingR[inW] = rawR.toFloat()
+            inW = (inW + 1) and vfNM
+            outSigL = rawL
+            outSigR = rawR
+            outRefAlignedL = rawL
+            outRefAlignedR = rawR
+            hopCnt++
+            if (hopCnt >= vfH) {
+                hopCnt = 0
+                processHop(effPlaneSep, effAmb, voiceSetting, prevVocGateSmooth, reducedCpuTier, skipSynthesis = true)
+            }
+            return
+        }
         outRefAlignedL = inRingL[inW].toDouble()
         outRefAlignedR = inRingR[inW].toDouble()
         inRingL[inW] = rawL.toFloat()
@@ -269,7 +293,7 @@ class StftDialogueAnalyzer {
         hopCnt++
         if (hopCnt >= vfH) {
             hopCnt = 0
-            processHop(effPlaneSep, effAmb, voiceSetting, prevVocGateSmooth, reducedCpuTier)
+            processHop(effPlaneSep, effAmb, voiceSetting, prevVocGateSmooth, reducedCpuTier, skipSynthesis = false)
         }
     }
 
@@ -279,6 +303,7 @@ class StftDialogueAnalyzer {
         voiceSetting: Double,
         prevVocGateSmooth: Double,
         reducedCpuTier: Boolean,
+        skipSynthesis: Boolean = false,
     ) {
         val n = vfN
         val h = vfH
@@ -288,11 +313,13 @@ class StftDialogueAnalyzer {
         val im = fftIm
         val o = inW
 
-        // Shift overlap-add accumulator by H samples
-        System.arraycopy(accL, h, accL, 0, h)
-        java.util.Arrays.fill(accL, h, n, 0.0)
-        System.arraycopy(accR, h, accR, 0, h)
-        java.util.Arrays.fill(accR, h, n, 0.0)
+        if (!skipSynthesis) {
+            // Shift overlap-add accumulator by H samples
+            System.arraycopy(accL, h, accL, 0, h)
+            java.util.Arrays.fill(accL, h, n, 0.0)
+            System.arraycopy(accR, h, accR, 0, h)
+            java.util.Arrays.fill(accR, h, n, 0.0)
+        }
 
         for (j in 0 until n) {
             val p = (o + j) and nm
@@ -560,7 +587,12 @@ class StftDialogueAnalyzer {
                 barkSum += barkDuck[b]
             }
             barkSideDuckAvg = (barkSum / 8.0).coerceIn(0.0, 1.0)
+            barkDuckLowMid = max(barkDuck[0], barkDuck[1]).coerceIn(0.0, 1.0)
+            barkDuckMid = max(max(barkDuck[2], barkDuck[3]), max(barkDuck[4], barkDuck[5])).coerceIn(0.0, 1.0)
+            barkDuckHiMid = max(barkDuck[6], barkDuck[7]).coerceIn(0.0, 1.0)
         }
+
+        if (skipSynthesis) return
 
         // Pass 2: Spectral re-synthesis — Side ducking strictly confined to 8 Bark bands (150 Hz–5 kHz)
         val l2 = DspTuning.L2_StftDialogue

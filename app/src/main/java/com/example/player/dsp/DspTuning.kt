@@ -75,6 +75,25 @@ object DspTuning {
     }
 
     /**
+     * [LOOP 1B] Next 11 Héritage Dynamic Parity Envelopes (Native <-> WebView).
+     * Strictly active ONLY on `AuraCalMode.NEXT` with built-in speakers (`!isExternalEffective`);
+     * strictly 0.0 on `V66`, `CURRENT`, `CUSTOM`, and headphones.
+     */
+    object L1b_Heritage {
+        const val REL_GAIN_DB = -6.0
+        const val REL_GAIN_LIN = 0.5011872336272722 // 10^(-6/20)
+        const val MOTION_ATK_MS = 35.0
+        const val MOTION_REL_MS = 220.0
+        const val DEPTH_ATK_MS = 65.0
+        const val DEPTH_REL_MS = 320.0
+        const val IMPACT_ATK_MS = 8.0
+        const val IMPACT_REL_MS = 160.0
+        const val MOTION_WIDTH_LIFT = 0.055
+        const val DEPTH_ROOM_LIFT = 0.060
+        const val IMPACT_PUNCH_LIFT = 0.14
+    }
+
+    /**
      * [LOOP 2] 3-Stream STFT Wiener Separation, F0/Harmonicity, Syllabic Mod & 8-Band Bark Ducking.
      * Coupling: Drives `stftVocGate` -> L1 vocal chest gate, L4 sub-bass ducking, L5 side unmasking,
      * and L6 BS.1770 vocal power compensation.
@@ -218,7 +237,7 @@ object DspTuning {
     }
 
     /**
-     * [LOOP 5] Side Plane, Surgical 340 Hz–3.2 kHz Dialogue Priority, FDN, Blauert Rear/Dome & Dual-Band XTC.
+     * [LOOP 5] Side Plane, Surgical 340 Hz–3.2 kHz Dialogue Priority, 8x8 FDN, Blauert Rear/Dome & Dual-Band XTC.
      * Coupling: Side width & XTC projection feed L7 mid/high LR4 headroom and can mask centered
      * speech (L1) if vocal-band unmasking or XTC vocal ducking is weakened.
      */
@@ -243,12 +262,18 @@ object DspTuning {
         const val DLG_PRIORITY_ROOM_DUCK = 0.09
 
         const val FDN_FB_CAP = 0.245
+        const val FDN_MOD_HZ = 0.35
+        const val FDN_MOD_DEPTH_MS = 0.25
         const val REAR_VOC_DUCK = 0.16
         const val DOME_VOC_DUCK = 0.20
         const val XTC_EFF_MIX_CAP = 0.74
         const val XTC_VOC_DUCK = 0.18
         const val XTC_BAND_SAT_KNEE = 0.78
         const val XTC_OUT_SAT_KNEE = 0.85
+        const val XTC_OFFAXIS_METERS = 0.14
+        const val XTC_OFFAXIS_FADE_MS = 400.0
+        const val BS2B_LP_HZ = 700.0
+        const val BS2B_BLEED_LIN = 0.28183829312644537 // -11 dB gentle crossfeed
         const val SIDE_BURST_BLOOM_SCALE = 0.85
         const val SIDE_BURST_VOC_DUCK = 0.85
     }
@@ -269,9 +294,9 @@ object DspTuning {
     }
 
     /**
-     * [LOOP 7] 3-Band LR4 Crest-Adaptive Headroom, Speaker Excursion Guard, Ear-Fatigue Shield & 4x True-Peak Limiter.
+     * [LOOP 7] 3-Band LR4 Crest-Adaptive Headroom, Speaker Excursion Guard, Long-Duration Ear-Fatigue Shield & 4x True-Peak Limiter.
      * Coupling: Final safety envelope protecting against intermodulation, cone bottoming (<44 Hz),
-     * 3.1 kHz glare fatigue, and inter-sample clipping (> -1.0 dBTP).
+     * 3.1/3.4 kHz glare & 5.0 kHz bite fatigue, cumulative dose overload, and inter-sample clipping (> -1.0 dBTP).
      */
     object L7_HeadroomAndFatigue {
         const val HEADROOM_PRE_GAIN = 0.85
@@ -282,20 +307,93 @@ object DspTuning {
         const val SOFT_LIMIT_HEAD = 0.095
         const val DC_BLOCKER_HZ = 5.3
 
+        // Program-dependent dual-time-constant True-Peak release
+        const val LIM_FAST_REL_MS = 20.0
+        const val LIM_SLOW_REL_MS = 250.0
+        const val LIM_HOLD_TRANSITION_MS = 15.0
+
         const val EXC_GUARD_LP_HZ = 44.0
         const val EXC_GUARD_MAX_TRIM = 0.65
         const val EXC_GUARD_LO = 0.18
         const val EXC_GUARD_HI = 0.38
 
+        // Speaker 3.1 kHz & Headphone 3.4 kHz fatigue shields
         const val FATIGUE_BAND_HZ = 3100.0
         const val FATIGUE_BAND_Q = 1.05
         const val FATIGUE_MAX_CUT = 0.35
         const val FATIGUE_DRIVER_LO = 0.165
         const val FATIGUE_DRIVER_HI = 0.32
+
+        const val FATIGUE_HP_BAND_HZ = 3400.0
+        const val FATIGUE_HP_BAND_Q = 1.10
+        const val FATIGUE_HP_MAX_CUT = 0.25 // ~-2.5 dB max
+        const val FATIGUE_HP_DRIVER_LO = 0.208 // +2.0 dB higher threshold than speakers
+        const val FATIGUE_HP_DRIVER_HI = 0.40
+
+        // Surgical 5.0 kHz "bite" guard (only on sustained harsh HF/mid ratio; preserves 9 ms brass transients & 3.2 kHz XTC)
+        const val BITE_GUARD_HZ = 5000.0
+        const val BITE_GUARD_Q = 2.00
+        const val BITE_MAX_CUT = 0.22 // ~-2.2 dB max
+        const val BITE_ATK_MS = 35.0
+        const val BITE_REL_MS = 160.0
+
+        // Stereo independent L/R 6.6 kHz headphone de-esser
+        const val DEESS_HP_HZ = 6600.0
+        const val DEESS_HP_Q = 2.10
+        const val DEESS_HP_MAX_CUT = 0.26
+
+        // Cumulative long-duration ear-fatigue dose integrator
+        const val DOSE_TAU_UP_S = 30.0
+        const val DOSE_TAU_DOWN_S = 18.0
+        const val DOSE_REF_LIN = 0.12589254117941673 // -18 dBFS equivalent sustained 2.2-5.8 kHz
+        const val DOSE_MAX_THRESH_SHIFT = 0.16 // Up to -1.5 dB lower fatigue threshold
+        const val DOSE_MAX_TILT_CUT = 0.13 // Up to -1.2 dB gentle >3 kHz shelf softening
+
         const val CALM_AIR_HZ = 10000.0
         const val CALM_AIR_Q = 0.85
         const val CALM_AIR_DB = 0.90
         const val CALM_AIR_MAX_MIX = 0.72
+    }
+
+    /**
+     * [LOOP 8] Real-Time Stream Quality Profiler (Next 11 Héritage & Sur-Mesure only; frozen < -42 dBFS, 0 latency).
+     * Mirrors WebView `TUNING.streamAdapt` so local/native and streaming videos receive consistent automatic polish.
+     */
+    object L8_StreamAdapt {
+        const val ACT_FLOOR_DB = -42.0
+        const val LUFS_TC_SEC = 3.6
+        const val FEAT_TC_SEC = 2.8
+        const val VOC_TC_SEC = 2.6
+        const val OBS_TC_SEC = 0.85
+        const val OUT_ATK_SEC = 0.45
+        const val OUT_REL_SEC = 0.90
+        const val RESET_REL_SEC = 0.14
+        const val LUFS_LO_DEAD = -20.5
+        const val LUFS_HI_DEAD = -15.0
+        const val LUFS_LO_FULL = -28.0
+        const val LUFS_HI_FULL = -9.5
+        const val MACRO_MAX_DB = 2.2
+        const val VOC_LIFT_MAX_DB = 2.2
+        const val HARSH_THR_DROP_MAX = 0.24
+        const val WIDTH_OPEN_MAX = 0.24
+        const val DYN_LIFT_MAX = 0.20
+        const val DEMUD_HZ = 235.0
+        const val DEMUD_Q = 1.15
+        const val DEMUD_MAX_CUT = 0.19
+    }
+
+    /**
+     * [LOOP 9] Automatic Pure-Music Morphing (`musicPureScore` in 0..1; Next 11 Héritage & Sur-Mesure only).
+     * Slow rise (1.20 s) prevents film score stingers from diluting dialogue focus; fast retreat (0.25 s)
+     * immediately restores cinema vocal priority on dry speech.
+     */
+    object L9_MusicPure {
+        const val RISE_TC_SEC = 1.20
+        const val FALL_TC_SEC = 0.25
+        const val BARK_DUCK_EASE = 0.70
+        const val MUD_CARVE_EASE = 0.60
+        const val HARM_EXCITER_EASE = 0.45
+        const val XTC_HI_EASE = 0.12
     }
 }
 

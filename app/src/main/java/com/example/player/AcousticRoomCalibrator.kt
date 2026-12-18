@@ -65,6 +65,10 @@ class AcousticRoomCalibrator {
         val confidencePct: Int = 0,
         val roomDescription: String = "",
         val roomEqBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+        val roomEqBandsLeftDb: List<Float> = roomEqBandsDb,
+        val roomEqBandsRightDb: List<Float> = roomEqBandsDb,
+        val lrGainTrimDb: Float = 0f,
+        val lrDelayMicros: Float = 0f,
         val errorMessage: String? = null,
     )
 
@@ -497,6 +501,32 @@ class AcousticRoomCalibrator {
                 sampleRate = sampleRate,
             )
 
+            // 5b. Independent L/R asymmetric Room Auto-EQ, gain trim (+/-2 dB), and micro-delay (+/-1.5 ms)
+            // Automatically falls back to symmetric EQ if per-channel SNR < 15 dB.
+            val asymAllowed = avgSnrDb >= 15.0 && stL.snrDb >= 15.0 && stR.snrDb >= 15.0
+            val roomEqLeft = if (asymAllowed) {
+                extractRoomEqBandsSingleChannel(irL, stL.peakIndex, chirp, sampleRate)
+            } else {
+                roomEqBands
+            }
+            val roomEqRight = if (asymAllowed) {
+                extractRoomEqBandsSingleChannel(irR, stR.peakIndex, chirp, sampleRate)
+            } else {
+                roomEqBands
+            }
+            val rawLrGainTrimDb = if (asymAllowed && stL.peakAbs > 1e-9 && stR.peakAbs > 1e-9) {
+                val diffDb = 20.0 * log10(stR.peakAbs / stL.peakAbs)
+                if (abs(diffDb) < 0.25) 0.0 else diffDb.coerceIn(-2.0, 2.0)
+            } else {
+                0.0
+            }
+            val rawLrDelayUs = if (asymAllowed) {
+                val rawUs = (lrDiffSamples * 1_000_000.0 / sampleRate)
+                if (abs(rawUs) < 25.0) 0.0 else rawUs.coerceIn(-1500.0, 1500.0)
+            } else {
+                0.0
+            }
+
             // 6. Confidence score from real SNR & L/R consistency
             val snrScore = ((avgSnrDb - MIN_VALID_SNR_DB) / 22.0).coerceIn(0.0, 1.0)
             val lrConsistency = 1.0 - (abs(stL.drrDb - stR.drrDb) / 14.0).coerceIn(0.0, 0.45)
@@ -513,6 +543,10 @@ class AcousticRoomCalibrator {
                 confidencePct = confidencePct,
                 roomDescription = roomDesc,
                 roomEqBandsDb = roomEqBands,
+                roomEqBandsLeftDb = roomEqLeft,
+                roomEqBandsRightDb = roomEqRight,
+                lrGainTrimDb = (kotlin.math.round(rawLrGainTrimDb * 10.0) / 10.0).toFloat(),
+                lrDelayMicros = (kotlin.math.round(rawLrDelayUs * 10.0) / 10.0).toFloat(),
             )
         }
 
@@ -612,6 +646,25 @@ class AcousticRoomCalibrator {
                 (kotlin.math.round(centered * 10.0) / 10.0).toFloat()
             }
         }
+
+        /**
+         * Single-channel 5-band Room Auto-EQ extraction for asymmetric Left/Right acoustic correction.
+         */
+        fun extractRoomEqBandsSingleChannel(
+            ir: FloatArray,
+            peakIdx: Int,
+            chirp: FloatArray,
+            sampleRate: Int = SAMPLE_RATE,
+        ): List<Float> = extractRoomEqBands(
+            irL = ir,
+            peakL = peakIdx,
+            irR = ir,
+            peakR = peakIdx,
+            irStereo = ir,
+            peakStereo = peakIdx,
+            chirp = chirp,
+            sampleRate = sampleRate,
+        )
     }
 
     @SuppressLint("MissingPermission")

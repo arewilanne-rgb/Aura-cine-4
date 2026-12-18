@@ -557,8 +557,54 @@ if (fs.existsSync(wav3Path)) {
   }
 }
 
+// 10. Automatic Pure-Music Morphing (MusicPure) + Fast Speech Retreat + Strict Isolation
+{
+  const fsM = 48000;
+  const Nmus = fsM * 5;
+  const Nmix = fsM * 6.5;
+  const musL = new Float32Array(Nmus), musR = new Float32Array(Nmus);
+  const swL = new Float32Array(Nmix), swR = new Float32Array(Nmix);
+  const randM = mkRng(707);
+  for (let i = 0; i < Nmix; i++) {
+    const t = i / fsM;
+    const [mL, mR] = synthMusicStereo(t, randM, 1.05, 1.0);
+    if (i < Nmus) {
+      musL[i] = mL * 0.55;
+      musR[i] = mR * 0.55;
+      swL[i] = mL * 0.55;
+      swR[i] = mR * 0.55;
+    } else {
+      const syl = Math.max(0, Math.sin(2 * Math.PI * 3.8 * t));
+      const v = synthVoice(t, 148, syl, { df: 16, fm: 0.7 }) * 0.45;
+      swL[i] = v;
+      swR[i] = v;
+    }
+  }
+  for (const t of TARGETS) {
+    const rMus = runWorklet(Cls, musL, musR, t.cfg);
+    const rSw = runWorklet(Cls, swL, swR, t.cfg);
+    const mpMus = rMus.proc.musicPureScore || 0;
+    const mpAfterSpeech = rSw.proc.musicPureScore || 0;
+    check(
+      `${t.label} 10.MusicPureRiseAndSpeechRetreat`,
+      mpMus > 0.40 && mpAfterSpeech < 0.20,
+      `musicScore=${mpMus.toFixed(3)} afterSpeech=${mpAfterSpeech.toFixed(3)}`
+    );
+  }
+  for (const iso of [
+    { name: "v66", cfg: { mode: "v66", heritage: false, streamAdapt: true, spk: 1 } },
+    { name: "current", cfg: { mode: "current", heritage: false, streamAdapt: true, spk: 1 } },
+    { name: "next10-noHeritage", cfg: { mode: "next", heritage: false, streamAdapt: true, spk: 1 } },
+  ]) {
+    const rIso = runWorklet(Cls, musL, musR, iso.cfg);
+    const mpIso = rIso.proc.musicPureScore || 0;
+    check(`Isolation 10.${iso.name}-MusicPure`, mpIso === 0, `musicScore=${mpIso}`);
+  }
+}
+
 console.log(`\nSummary: ${failures.length === 0 ? "ALL PASS" : failures.length + " FAILED"}`);
 if (ASSERT && failures.length > 0) {
   for (const f of failures) console.error("  - " + f);
   process.exit(1);
 }
+

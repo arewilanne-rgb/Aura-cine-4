@@ -94,6 +94,12 @@ class AuraNativeDspProcessor(
         val roomEqBandsDb: List<Float> = AuraSettings.DEFAULT_ROOM_EQ_BANDS,
         val roomEqEnabled: Boolean = false,
         val sceneRespiration: AuraSceneRespiration = AuraSceneRespiration.NATURAL,
+        val liveHeadActive: Boolean = false,
+        val liveFaceDetected: Boolean = true,
+        val roomEqBandsLeftDb: List<Float>? = null,
+        val roomEqBandsRightDb: List<Float>? = null,
+        val roomLrGainTrimDb: Float = 0f,
+        val roomLrDelayMicros: Float = 0f,
     ) {
         companion object {
             fun from(
@@ -148,6 +154,8 @@ class AuraNativeDspProcessor(
                     roomEqBandsDb = settings.roomEqBandsDb,
                     roomEqEnabled = settings.roomEqEnabled,
                     sceneRespiration = settings.sceneRespiration,
+                    liveHeadActive = useLivePose,
+                    liveFaceDetected = if (useLivePose) liveHeadPose.faceDetected else true,
                 )
             }
         }
@@ -223,6 +231,8 @@ class AuraNativeDspProcessor(
     private var wetWarmupFrames = 0
     private var flushFadeFrames = 480
     private var flushFadePos = 480
+    // Deterministic zero-alloc xorshift32 PRNG seed for 16-bit TPDF dithering (reset on flush/reset)
+    private var ditherSeed: Int = 0x6D2B79F5
 
     fun updateConfig(newConfig: DspConfig) {
         config = newConfig
@@ -285,7 +295,12 @@ class AuraNativeDspProcessor(
             calAmbClarity = cfg.calAmbClarity,
             deviceProfile = devProfile,
         )
-        chain.limiter.configureRoomEq(cfg.roomEqBandsDb)
+        chain.limiter.configureRoomEqAsymmetric(
+            leftBandsDb = cfg.roomEqBandsLeftDb ?: cfg.roomEqBandsDb,
+            rightBandsDb = cfg.roomEqBandsRightDb ?: cfg.roomEqBandsDb,
+            lrGainTrimDb = cfg.roomLrGainTrimDb,
+            lrDelayMicros = cfg.roomLrDelayMicros,
+        )
         val outCh = if (channelCount >= 2) 2 else 1
         return if (outCh == inputAudioFormat.channelCount && outEncoding == inputAudioFormat.encoding) {
             inputAudioFormat
@@ -303,6 +318,7 @@ class AuraNativeDspProcessor(
         flushFadePos = 0
         bypassPassthroughActive = false
         wetWarmupFrames = 0
+        ditherSeed = 0x6D2B79F5
     }
 
     override fun onReset() {
@@ -315,6 +331,7 @@ class AuraNativeDspProcessor(
         bypassPassthroughActive = false
         wetWarmupFrames = 0
         flushFadePos = flushFadeFrames
+        ditherSeed = 0x6D2B79F5
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -344,7 +361,12 @@ class AuraNativeDspProcessor(
             calAmbClarity = cfg.calAmbClarity,
             deviceProfile = devProfile,
         )
-        chain.limiter.configureRoomEq(cfg.roomEqBandsDb)
+        chain.limiter.configureRoomEqAsymmetric(
+            leftBandsDb = cfg.roomEqBandsLeftDb ?: cfg.roomEqBandsDb,
+            rightBandsDb = cfg.roomEqBandsRightDb ?: cfg.roomEqBandsDb,
+            lrGainTrimDb = cfg.roomLrGainTrimDb,
+            lrDelayMicros = cfg.roomLrDelayMicros,
+        )
 
         val inBytesPerSample = when (encoding) {
             C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_32BIT -> 4
@@ -379,7 +401,8 @@ class AuraNativeDspProcessor(
             bypassPassthroughActive = false
             chain.reset()
             wetSmooth = 0.0
-            wetWarmupFrames = chain.stft.vfN + chain.stft.vfH + chain.limiter.lookaheadSamples
+            // Pure-sidechain STFT has zero audio-path latency; warm up only the 2.0 ms limiter lookahead
+            wetWarmupFrames = chain.limiter.lookaheadSamples
         }
 
         val totalBytes = carryLen + remaining
@@ -612,6 +635,11 @@ class AuraNativeDspProcessor(
         f.impactBodyMs = bodyMs
         f.fdnPollLp = fdnPollLp
         f.sceneRespirationMode = if (isNextOrCustom) cfg.sceneRespiration.index else 0
+        f.liveHeadActive = cfg.liveHeadActive
+        f.liveFaceDetected = cfg.liveFaceDetected
+        f.liveHeadXMeters = hx
+        f.isStereoSpace = (cfg.space == AuraSpaceMode.STEREO)
+        f.immersionNorm = cfg.immersion.toDouble().coerceIn(0.0, 1.0)
 
         val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
         val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
@@ -715,10 +743,12 @@ class AuraNativeDspProcessor(
                 1 -> {
                     rawL = readSample(frameBuf, inEnc)
                     rawR = rawL
+                    f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
                 }
                 2 -> {
                     rawL = readSample(frameBuf, inEnc)
                     rawR = readSample(frameBuf, inEnc)
+                    f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
                 }
                 3 -> {
                     // 3.0 (FL, FR, FC)
@@ -728,6 +758,7 @@ class AuraNativeDspProcessor(
                     val c = 0.70710678 * fc
                     rawL = (fl + c) * 0.70710678
                     rawR = (fr + c) * 0.70710678
+                    f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
                 }
                 4 -> {
                     // 4.0 Quad (FL, FR, BL, BR)
@@ -737,6 +768,7 @@ class AuraNativeDspProcessor(
                     val br = readSample(frameBuf, inEnc)
                     rawL = (fl + 0.70710678 * bl) * 0.70710678
                     rawR = (fr + 0.70710678 * br) * 0.70710678
+                    f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
                 }
                 5 -> {
                     // 5.0 (FL, FR, FC, BL, BR)
@@ -748,9 +780,10 @@ class AuraNativeDspProcessor(
                     val c = 0.70710678 * fc
                     rawL = (fl + c + 0.70710678 * bl) * 0.62
                     rawR = (fr + c + 0.70710678 * br) * 0.62
+                    f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
                 }
                 6 -> {
-                    // ITU-R BS.775 5.1 (FL, FR, FC, LFE, BL/SL, BR/SR) -> Stereo with center vocal & LFE preservation
+                    // ITU-R BS.775 5.1 (FL, FR, FC, LFE, BL/SL, BR/SR) -> Stereo + discrete stems for NEXT/CUSTOM
                     val fl = readSample(frameBuf, inEnc)
                     val fr = readSample(frameBuf, inEnc)
                     val fc = readSample(frameBuf, inEnc)
@@ -760,6 +793,11 @@ class AuraNativeDspProcessor(
                     val cMix = 0.70710678 * fc + 0.50 * lfe
                     rawL = (fl + cMix + 0.70710678 * sl) * 0.58
                     rawR = (fr + cMix + 0.70710678 * sr) * 0.58
+                    f.hasDiscreteMultichannel = true
+                    f.fc = fc * 0.58
+                    f.lfe = lfe * 0.58
+                    f.surL = sl * 0.58
+                    f.surR = sr * 0.58
                 }
                 7 -> {
                     // 6.1 (FL, FR, FC, LFE, BC, SL, SR)
@@ -773,9 +811,14 @@ class AuraNativeDspProcessor(
                     val cMix = 0.70710678 * fc + 0.50 * lfe + 0.50 * bc
                     rawL = (fl + cMix + 0.70710678 * sl) * 0.55
                     rawR = (fr + cMix + 0.70710678 * sr) * 0.55
+                    f.hasDiscreteMultichannel = true
+                    f.fc = fc * 0.55
+                    f.lfe = lfe * 0.55
+                    f.surL = (sl + 0.5 * bc) * 0.55
+                    f.surR = (sr + 0.5 * bc) * 0.55
                 }
                 else -> {
-                    // ITU-R BS.775 7.1 (FL, FR, FC, LFE, BL, BR, SL, SR) -> Stereo
+                    // ITU-R BS.775 7.1 (FL, FR, FC, LFE, BL, BR, SL, SR) -> Stereo + discrete stems
                     val fl = readSample(frameBuf, inEnc)
                     val fr = readSample(frameBuf, inEnc)
                     val fc = readSample(frameBuf, inEnc)
@@ -787,6 +830,11 @@ class AuraNativeDspProcessor(
                     val cMix = 0.70710678 * fc + 0.50 * lfe
                     rawL = (fl + cMix + 0.58 * (sl + bl)) * 0.52
                     rawR = (fr + cMix + 0.58 * (sr + br)) * 0.52
+                    f.hasDiscreteMultichannel = true
+                    f.fc = fc * 0.52
+                    f.lfe = lfe * 0.52
+                    f.surL = (sl + 0.70710678 * bl) * 0.52
+                    f.surR = (sr + 0.70710678 * br) * 0.52
                 }
             }
 
@@ -837,8 +885,9 @@ class AuraNativeDspProcessor(
                 outBuf.putFloat(finL)
                 if (isStereoOut) outBuf.putFloat(finR)
             } else {
-                outBuf.putShort(floatToPcm16(finL))
-                if (isStereoOut) outBuf.putShort(floatToPcm16(finR))
+                val applyDither = wetSmooth > 1e-6 && isNextOrCustom
+                outBuf.putShort(floatToPcm16(finL, applyDither))
+                if (isStereoOut) outBuf.putShort(floatToPcm16(finR, applyDither))
             }
 
             telemetryCounter++
@@ -977,6 +1026,7 @@ class AuraNativeDspProcessor(
         val isFloatOut = outEncoding == C.ENCODING_PCM_FLOAT
         val isStereoOut = outCh == 2
         val f = chain.frame
+        f.hasDiscreteMultichannel = false; f.fc = 0.0; f.lfe = 0.0; f.surL = 0.0; f.surR = 0.0
         for (i in 0 until tailFrames) {
             chain.processSample(
                 rawL = 0.0,
@@ -992,8 +1042,9 @@ class AuraNativeDspProcessor(
                 outBuf.putFloat(finL)
                 if (isStereoOut) outBuf.putFloat(finR)
             } else {
-                outBuf.putShort(floatToPcm16(finL))
-                if (isStereoOut) outBuf.putShort(floatToPcm16(finR))
+                val applyDither = wetSmooth > 1e-6 && isNextOrCustom
+                outBuf.putShort(floatToPcm16(finL, applyDither))
+                if (isStereoOut) outBuf.putShort(floatToPcm16(finR, applyDither))
             }
         }
         outBuf.flip()
@@ -1012,9 +1063,29 @@ class AuraNativeDspProcessor(
         else -> buf.short.toDouble() / 32768.0
     }
 
-    internal fun floatToPcm16(x: Float): Short {
+    /** Zero-alloc triangular-PDF (+/-1.0 LSB) dither generator using xorshift32. */
+    private fun nextTpdfLsb(): Float {
+        var s = ditherSeed
+        s = s xor (s shl 13)
+        s = s xor (s ushr 17)
+        s = s xor (s shl 5)
+        val u1 = (s ushr 8) * (1.0f / 16777216.0f)
+        s = s xor (s shl 13)
+        s = s xor (s ushr 17)
+        s = s xor (s shl 5)
+        val u2 = (s ushr 8) * (1.0f / 16777216.0f)
+        ditherSeed = s
+        return u1 - u2
+    }
+
+    internal fun floatToPcm16(x: Float, applyDither: Boolean = false): Short {
         val clamped = x.coerceIn(-1f, 1f)
-        val scaled = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767)
+        val dithered = if (applyDither && kotlin.math.abs(clamped) >= 1e-7f) {
+            clamped * 32767f + nextTpdfLsb()
+        } else {
+            clamped * 32767f
+        }
+        val scaled = dithered.roundToInt().coerceIn(-32768, 32767)
         return scaled.toShort()
     }
 

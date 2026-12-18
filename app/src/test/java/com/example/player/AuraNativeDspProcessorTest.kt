@@ -641,8 +641,8 @@ class AuraNativeDspProcessorTest {
             denseMix,
         )
 
-        // Compare vocal SNR improvement (burst window vs music-only pause) between Next (STFT Wiener + lookahead latency) and Current (0-latency)
-        val nextLat = 1024 + 96
+        // Compare vocal SNR improvement (burst window vs music-only pause) between Next (pure-sidechain STFT + 2 ms lookahead) and Current (0-latency)
+        val nextLat = 96
         val burstStart = (sampleRate * 2 / 3) + 400
         val burstEnd = burstStart + (sampleRate / 10)
         val pauseStart = burstEnd + 800
@@ -1663,7 +1663,7 @@ class AuraNativeDspProcessorTest {
         val slowAttack = runProcessorFloat(base.copy(impactAttackMs = 10.0f, impactBodyMs = 75f), impactSignal)
         val fastAttack = runProcessorFloat(base.copy(impactAttackMs = 3.0f, impactBodyMs = 75f), impactSignal)
 
-        val nextLat = 1024 + 96
+        val nextLat = 96
         val tailStart = hitFrame + nextLat + (sampleRate * 0.045).toInt()
         val tailEnd = hitFrame + nextLat + (sampleRate * 0.115).toInt()
         val shortTailDb = rmsDb(shortBody, tailStart, tailEnd)
@@ -1923,8 +1923,8 @@ class AuraNativeDspProcessorTest {
 
         val latency = processor.totalLatencySamples
         assertTrue(
-            "Aura Next latency must equal STFT (1024) + 2 ms lookahead (96) = 1120 samples (got $latency)",
-            latency == 1024 + 96,
+            "Aura Next latency must equal pure-sidechain 2 ms lookahead (96 samples) (got $latency)",
+            latency == 96,
         )
 
         // 1. Settled Strict Reference window (after flush fade-in + latency, before toggleOff) must match exact delayed input to < -80 dB
@@ -2215,7 +2215,7 @@ class AuraNativeDspProcessorTest {
         p24.flush()
         org.junit.Assert.assertEquals(C.ENCODING_PCM_FLOAT, outFmt24.encoding)
         org.junit.Assert.assertEquals(2, outFmt24.channelCount)
-        org.junit.Assert.assertEquals(23_333L, p24.activeLatencyUs)
+        org.junit.Assert.assertEquals(2_000L, p24.activeLatencyUs)
 
         val frames24 = 2048
         val in24 = ByteBuffer.allocate(frames24 * 2 * 3).order(ByteOrder.nativeOrder())
