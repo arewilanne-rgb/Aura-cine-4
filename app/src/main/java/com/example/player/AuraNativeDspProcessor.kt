@@ -546,16 +546,17 @@ class AuraNativeDspProcessor(
         val distFactor = ((0.85 - dCl) / 0.50).coerceIn(0.0, 1.0)
         val xtcFc = xtcBaseFc + 950.0 * distFactor
         val xtcLpA = 1.0 - exp(-2.0 * PI * xtcFc / sampleRateHz)
-        // Band 1 cutoff (820 Hz) & Band 2 spherical head-shadow cross-path cutoff (2.45-2.85 kHz landscape / 2.15-2.55 kHz portrait)
-        val xtcLoLpA = 1.0 - exp(-2.0 * PI * 820.0 / sampleRateHz)
-        val xtcHiFc = (if (cfg.isLandscape) 2450.0 else 2150.0) + 400.0 * distFactor
+        val l5 = DspTuning.L5_SideAndSpatial
+        // Band 1 cutoff (880 Hz) & Band 2 spherical head-shadow cross-path cutoff (3.5-4.3 kHz landscape / 2.75-3.55 kHz portrait)
+        val xtcLoLpA = 1.0 - exp(-2.0 * PI * l5.XTC_LO_LP_HZ / sampleRateHz)
+        val xtcHiFc = (if (cfg.isLandscape) l5.XTC_HI_SHADOW_LANDSCAPE_HZ else l5.XTC_HI_SHADOW_PORTRAIT_HZ) + 450.0 * distFactor
         val xtcHiLpA = 1.0 - exp(-2.0 * PI * xtcHiFc / sampleRateHz)
         val xtcActive = isNextOrCustom && !isExternalEffective && cfg.space != AuraSpaceMode.STEREO
         val xtcMix = if (xtcActive) {
             val portraitGuard = if (cfg.isLandscape) 1.0 else 0.56
-            val rawXtc = (0.35 + 0.22 * cfg.immersion.toDouble()) * portraitGuard *
-                (if (cfg.space == AuraSpaceMode.AURA) 1.16 else 0.94) * (0.85 + 0.15 * tuneGainFactor)
-            rawXtc.coerceIn(0.0, 0.54)
+            val rawXtc = (0.38 + 0.24 * cfg.immersion.toDouble()) * portraitGuard *
+                (if (cfg.space == AuraSpaceMode.AURA) 1.16 else 0.96) * (0.80 + 0.20 * tuneGainFactor)
+            rawXtc.coerceIn(0.0, l5.XTC_RAW_MIX_CAP)
         } else {
             0.0
         }

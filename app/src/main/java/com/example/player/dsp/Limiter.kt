@@ -80,6 +80,11 @@ class Limiter : DspStage {
     private var excLpL = 0.0; private var excLpR = 0.0
     private var excAtk = 0.0026; private var excRel = 0.00022
     private var excEnv = 0.0
+    // Ratio-driven adaptive 1.95 kHz tablet de-box (speakers-only Next/Custom; 0.00 dB on calm dialogue/1 kHz/headphones)
+    private val deboxBand = StereoBiquad()
+    private val deboxBodyBand = StereoBiquad()
+    private var deboxAtk = 0.00046; private var deboxRel = 0.000087
+    private var deboxEnv = 0.0; private var deboxBodyEnv = 0.0; private var deboxCutSm = 0.0
 
     // BS.1770-4 K-Weighting filters (ref & processed — strictly ITU-R BS.1770-4 RBJ standard!)
     private val kwShelfRef = StereoBiquad()
@@ -240,6 +245,11 @@ class Limiter : DspStage {
         excLpA = 1.0 - exp(-2.0 * PI * l7.EXC_GUARD_LP_HZ / sampleRateHz)
         excAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
         excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
+        val l5 = DspTuning.L5_SideAndSpatial
+        deboxBand.setBandPass(sampleRateHz, l5.DEBOX_CENTER_HZ, l5.DEBOX_Q)
+        deboxBodyBand.setBandPass(sampleRateHz, l5.DEBOX_BODY_HZ, 0.70)
+        deboxAtk = 1.0 - exp(-1.0 / (sampleRateHz * l5.DEBOX_ATK_MS * 0.001))
+        deboxRel = 1.0 - exp(-1.0 / (sampleRateHz * l5.DEBOX_REL_MS * 0.001))
 
         kwShelfRef.setHighShelf(sampleRateHz, 1681.97, 0.7071, 4.0)
         kwHpfRef.setHighPass(sampleRateHz, 38.135, 0.5003)
@@ -309,6 +319,8 @@ class Limiter : DspStage {
         deessEnvL = 0.0; deessEnvR = 0.0; deessDuckL = 0.0; deessDuckR = 0.0
         fatigueDose = 0.0
         excLpL = 0.0; excLpR = 0.0; excEnv = 0.0
+        deboxBand.resetState(); deboxBodyBand.resetState()
+        deboxEnv = 0.0; deboxBodyEnv = 0.0; deboxCutSm = 0.0
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
         shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0
@@ -594,6 +606,25 @@ class Limiter : DspStage {
                     outL -= fatigueShieldSm * fL
                     outR -= fatigueShieldSm * fR
                 }
+                // Adaptive ratio-driven 1.95 kHz tablet de-box (opens on dense boxy crowd congestion, 0 dB on calm 1 kHz / 620 Hz)
+                val l5 = DspTuning.L5_SideAndSpatial
+                val dL = deboxBand.processL(outL)
+                val dR = deboxBand.processR(outR)
+                val dbL = deboxBodyBand.processL(outL)
+                val dbR = deboxBodyBand.processR(outR)
+                val dAbs = max(abs(0.5 * (dL + dR)), 0.72 * max(abs(dL), abs(dR)))
+                val dbAbs = max(abs(0.5 * (dbL + dbR)), 0.72 * max(abs(dbL), abs(dbR)))
+                deboxEnv += (if (dAbs > deboxEnv) deboxAtk else deboxRel) * (dAbs - deboxEnv)
+                deboxBodyEnv += (if (dbAbs > deboxBodyEnv) deboxAtk else deboxRel) * (dbAbs - deboxBodyEnv)
+                val deboxRatio = deboxEnv / (deboxBodyEnv + 0.006)
+                val deboxTgt = l5.DEBOX_MAX_CUT *
+                    smoothStep(l5.DEBOX_RATIO_LO, l5.DEBOX_RATIO_HI, deboxRatio) *
+                    smoothStep(0.035, 0.095, deboxEnv)
+                deboxCutSm += (if (deboxTgt > deboxCutSm) deboxAtk else deboxRel) * (deboxTgt - deboxCutSm)
+                if (deboxCutSm > 1e-4) {
+                    outL -= deboxCutSm * dL
+                    outR -= deboxCutSm * dR
+                }
                 // Silky >10 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
                 val airTgt = l7.CALM_AIR_MAX_MIX * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm)) * (1.0 - 0.65 * fatigueDose)
                 calmAirMixSm += fatigueFastRel * (airTgt - calmAirMixSm)
@@ -639,6 +670,7 @@ class Limiter : DspStage {
                 if (deessDuckR > 1e-4) outR -= deessDuckR * sR
 
                 excLpL *= 0.98; excLpR *= 0.98; excEnv *= 0.98
+                deboxEnv *= 0.98; deboxBodyEnv *= 0.98; deboxCutSm *= 0.98
                 fatigueFastEnv *= 0.98; fatigueSlowEnv *= 0.98; fatigueShieldSm *= 0.98
                 calmAirMixSm *= 0.98
             }
@@ -653,6 +685,7 @@ class Limiter : DspStage {
             }
         } else {
             excLpL *= 0.98; excLpR *= 0.98; excEnv *= 0.98
+            deboxEnv *= 0.98; deboxBodyEnv *= 0.98; deboxCutSm *= 0.98
             fatigueFastEnv *= 0.98; fatigueSlowEnv *= 0.98; fatigueShieldSm *= 0.98
             fatigueHpFastEnv *= 0.98; fatigueHpSlowEnv *= 0.98; fatigueHpShieldSm *= 0.98
             biteEnv *= 0.98; biteMidEnv *= 0.98; biteCutSm *= 0.98

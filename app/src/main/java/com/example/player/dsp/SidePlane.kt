@@ -38,7 +38,8 @@ class SidePlane : DspStage {
     private var sideTrFast = 0.0
     private var sideTrSlow = 0.0
     private var sideTrAtt = 0.0
-    private var midBandDuckAlpha = 0.0052
+    private var midBandDuckAtk = 0.0006
+    private var midBandDuckRel = 0.000074
     private var midBandDuckSm = 1.0
     private var configuredProfile: DeviceProfileSpec? = null
     var curSideClarityDb = Double.NaN
@@ -56,7 +57,8 @@ class SidePlane : DspStage {
         sideTrFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.013))
         sideTrSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.045))
         sideTrDec = exp(-1.0 / (sampleRateHz * 0.024))
-        midBandDuckAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
+        midBandDuckAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
+        midBandDuckRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.280))
         val l5 = DspTuning.L5_SideAndSpatial
         sideSubHp.setHighPass(sampleRateHz, l5.SIDE_SUB_HP_HZ, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, l5.SIDE_DOLBY_ENV_HZ, 0.75)
@@ -217,14 +219,15 @@ class SidePlane : DspStage {
                 .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase
             val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase
             val midBandDuckTgt = 1.0 - (baseMidDuck + barkSidechainDuck).coerceIn(0.0, 0.50)
-            midBandDuckSm += midBandDuckAlpha * (midBandDuckTgt - midBandDuckSm)
+            val duckAlpha = if (midBandDuckTgt < midBandDuckSm) midBandDuckAtk else midBandDuckRel
+            midBandDuckSm += duckAlpha * (midBandDuckTgt - midBandDuckSm)
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
             sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm + sideAirHigh) * sideMicroLift) * sfWidthMul
         } else {
             sideTrFast *= 0.98
             sideTrSlow *= 0.98
             sideTrAtt *= 0.98
-            midBandDuckSm += midBandDuckAlpha * (1.0 - midBandDuckSm)
+            midBandDuckSm += midBandDuckRel * (1.0 - midBandDuckSm)
         }
 
         frame.sideSpatial = sideSpatial

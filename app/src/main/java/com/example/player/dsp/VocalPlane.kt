@@ -30,16 +30,21 @@ class VocalPlane : DspStage {
     private val midGrainDcHp = MonoBiquad()
     private val midSibBand = MonoBiquad()
     private val midIntimateBreathBand = MonoBiquad()
+    private val midTensionGuard = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var speechAlpha = 0.0001
     private var slowAlpha = 0.00003
     private var fastSpeakerAlpha = 0.0008
     private var charLevelAlpha = 0.0006
+    private var charLevelAlphaNext = 0.00038
     private var grainAtk = 0.0018
     private var grainRel = 0.00023
     private var sibAtk = 0.008
     private var sibRel = 0.00055
+    private var sibRelNext = 0.00065
+    private var tensionAtk = 0.0012
+    private var tensionRel = 0.00015
 
     private var speechEnv = 0.0
     private var midEnvSlow = 0.0
@@ -49,6 +54,8 @@ class VocalPlane : DspStage {
     private var grainEnv = 0.0
     private var sibEnv = 0.0
     private var sibDuckSm = 0.0
+    private var tensionEnv = 0.0
+    private var tensionDuckSm = 0.0
     private var lastAppliedChestBoostDb = Double.NaN
     private var lastAppliedWarmthBoostDb = Double.NaN
     private var lastAppliedCharPresDb = 0.0
@@ -62,15 +69,19 @@ class VocalPlane : DspStage {
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
+        val l1 = DspTuning.L1_FloorAndVocal
         speechAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
         fastSpeakerAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         charLevelAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
+        charLevelAlphaNext = 1.0 - exp(-1.0 / (sampleRateHz * l1.CHAR_LEVEL_TAU_SEC_NEXT))
         grainAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
         grainRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.090))
         sibAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0025))
         sibRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.040))
-        val l1 = DspTuning.L1_FloorAndVocal
+        sibRelNext = 1.0 - exp(-1.0 / (sampleRateHz * l1.SIB_REL_SEC_NEXT))
+        tensionAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
+        tensionRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
         midSpeechBand.setBandPass(sampleRateHz, l1.SPEECH_BP_HZ, l1.SPEECH_BP_Q)
         midVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
         sideVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
@@ -78,6 +89,7 @@ class VocalPlane : DspStage {
         midGrainDcHp.setHighPass(sampleRateHz, l1.GRAIN_DC_HP_HZ, 0.7071)
         midSibBand.setBandPass(sampleRateHz, l1.SIB_BP_HZ, l1.SIB_BP_Q)
         midIntimateBreathBand.setBandPass(sampleRateHz, l1.INTIMATE_BREATH_HZ, l1.INTIMATE_BREATH_Q)
+        midTensionGuard.setBandPass(sampleRateHz, l1.HARSH_GUARD_HZ, l1.TENSION_GUARD_Q)
         reset()
     }
 
@@ -96,6 +108,7 @@ class VocalPlane : DspStage {
         midGrainDcHp.resetState()
         midSibBand.resetState()
         midIntimateBreathBand.resetState()
+        midTensionGuard.resetState()
         speechEnv = 0.0
         midEnvSlow = 0.0
         centerPurityEnv = 0.0
@@ -104,6 +117,8 @@ class VocalPlane : DspStage {
         grainEnv = 0.0
         sibEnv = 0.0
         sibDuckSm = 0.0
+        tensionEnv = 0.0
+        tensionDuckSm = 0.0
         lastAppliedChestBoostDb = Double.NaN
         lastAppliedWarmthBoostDb = Double.NaN
         lastAppliedCharPresDb = 0.0
@@ -131,22 +146,28 @@ class VocalPlane : DspStage {
         val baseChestGainDb = (prof.chestStaticRatio * voiceChestSpanDb + look.chestExtraDb)
             .coerceIn(-2.0, 6.4)
         val tgtV66ClarityDb = if (isNextOrCustom) {
-            (1.45 + 1.50 * voiceNorm + look.v66ClarityExtraDb * 0.55).coerceIn(-1.5, 4.4)
+            (1.50 + 0.70 * voiceNorm + look.v66ClarityExtraDb * 0.40).coerceIn(-1.5, l1.CLARITY_MAX_DB_NEXT)
         } else {
             0.0
         }
-        val effLookPresDb = if (isNextOrCustom) look.presExtraDb * 0.65 else look.presExtraDb
-        val tgtPresenceDb = ((1.8 + 3.2 * voiceNorm) * prof.presenceScale + effLookPresDb)
-            .coerceIn(-2.0, if (isNextOrCustom) 7.0 else 7.8)
+        val tgtPresenceDb = if (isNextOrCustom) {
+            ((2.15 + 1.12 * voiceNorm) * prof.presenceScale + look.presExtraDb * 0.45)
+                .coerceIn(-2.0, l1.PRESENCE_MAX_DB_NEXT)
+        } else {
+            ((1.8 + 3.2 * voiceNorm) * prof.presenceScale + look.presExtraDb)
+                .coerceIn(-2.0, 7.8)
+        }
         val tgtBreathDb = ((0.5 + 1.2 * voiceNorm) * effSigh * prof.breathModeScale + look.breathExtraDb)
             .coerceIn(-2.5, 4.4)
         val tgtHarshCutDb = look.harshCutDb
+        // Keep LookSpec.NEUTRAL frozen at 4600 Hz for V66/CURRENT; lift NEUTRAL/AUTO air to silky 6300 Hz on Next/Custom.
+        val tgtAirFreqHz = if (isNextOrCustom && look === LookSpec.NEUTRAL) 6300.0 else look.airFreqHz
 
         val v66ClarityDb = if (curV66ClarityDb.isNaN()) tgtV66ClarityDb else curV66ClarityDb + (tgtV66ClarityDb - curV66ClarityDb).coerceIn(-0.5, 0.5)
         val presenceGainDb = if (curPresenceDb.isNaN()) tgtPresenceDb else curPresenceDb + (tgtPresenceDb - curPresenceDb).coerceIn(-0.5, 0.5)
         val breathGainDb = if (curBreathDb.isNaN()) tgtBreathDb else curBreathDb + (tgtBreathDb - curBreathDb).coerceIn(-0.5, 0.5)
         val harshCutDb = if (curHarshCutDb.isNaN()) tgtHarshCutDb else curHarshCutDb + (tgtHarshCutDb - curHarshCutDb).coerceIn(-0.5, 0.5)
-        val airFreqHz = if (lastAirFreqHz.isNaN()) look.airFreqHz else lastAirFreqHz + (look.airFreqHz - lastAirFreqHz).coerceIn(-250.0, 250.0)
+        val airFreqHz = if (lastAirFreqHz.isNaN()) tgtAirFreqHz else lastAirFreqHz + (tgtAirFreqHz - lastAirFreqHz).coerceIn(-250.0, 250.0)
 
         curV66ClarityDb = v66ClarityDb
         curPresenceDb = presenceGainDb
@@ -157,13 +178,13 @@ class VocalPlane : DspStage {
             abs(presenceGainDb - tgtPresenceDb) > 1e-4 ||
             abs(breathGainDb - tgtBreathDb) > 1e-4 ||
             abs(harshCutDb - tgtHarshCutDb) > 1e-4 ||
-            abs(airFreqHz - look.airFreqHz) > 1.0
+            abs(airFreqHz - tgtAirFreqHz) > 1.0
 
         val chestApplied = if (lastAppliedChestBoostDb.isNaN()) baseChestGainDb else lastAppliedChestBoostDb + (baseChestGainDb - lastAppliedChestBoostDb).coerceIn(-0.5, 0.5)
         val warmthApplied = if (lastAppliedWarmthBoostDb.isNaN()) look.warmthExtraDb else lastAppliedWarmthBoostDb + (look.warmthExtraDb - lastAppliedWarmthBoostDb).coerceIn(-0.5, 0.5)
         if (isNextOrCustom) {
-            midVoiceChest.setPeakingAnalogMatched(fs, l1.CHEST_HZ, l1.CHEST_Q, chestApplied)
-            midVoiceWarmth.setPeakingAnalogMatched(fs, l1.WARMTH_HZ, l1.WARMTH_Q, warmthApplied)
+            midVoiceChest.setPeakingAnalogMatched(fs, l1.CHEST_HZ, l1.CHEST_Q_NEXT, chestApplied)
+            midVoiceWarmth.setPeakingAnalogMatched(fs, l1.WARMTH_HZ, l1.WARMTH_Q_NEXT, warmthApplied)
             midV66Clarity.setPeakingAnalogMatched(fs, l1.V66_CLARITY_HZ, l1.V66_CLARITY_Q, v66ClarityDb)
             midVoicePresence.setPeakingAnalogMatched(fs, l1.PRESENCE_HZ, l1.PRESENCE_Q, presenceGainDb)
             if (abs(lastAppliedCharPresDb) < 1e-4) {
@@ -258,31 +279,52 @@ class VocalPlane : DspStage {
         midOut = midBreathAir.process(midOut)
         midOut = midEmoHarshGuard.process(midOut)
 
+        // Soft dynamic 3.35 kHz vocal tension guard (Next/Custom only; 0 dB on calm speech & V66/CURRENT,
+        // eased under EMOTION's static -3.9 dB cut to respect Arbitrage #5 cumulative fatigue ceiling).
+        if (frame.isNextOrCustom) {
+            val tensSig = midTensionGuard.process(midOut)
+            val absTens = abs(tensSig)
+            tensionEnv += (if (absTens > tensionEnv) tensionAtk else tensionRel) * (absTens - tensionEnv)
+            val emoEase = 1.0 - 0.65 * (abs(frame.look.harshCutDb) / 3.9).coerceIn(0.0, 1.0)
+            val tensTgt = l1.TENSION_GUARD_MAX_CUT * emoEase * smoothStep(0.068, 0.145, tensionEnv) * smoothStep(0.15, 0.45, vocGate)
+            tensionDuckSm += (if (tensTgt > tensionDuckSm) tensionAtk else tensionRel) * (tensTgt - tensionDuckSm)
+            if (tensionDuckSm > 1e-4) midOut -= tensionDuckSm * tensSig
+        } else {
+            tensionEnv *= 0.98
+            tensionDuckSm *= 0.98
+        }
+
         // Aura Next speakers-only vocal realism (0-diff bypass on headphones & reference modes):
-        // 1) Level-invariant even-order triode micro-grain (160–550 Hz) -> rich throat/chest texture with 0 dB dynamic compression
-        // 2) Surgical 6.7 kHz vocal de-esser (-2.6 dB max on harsh "s/sh" only)
+        // 1) Level-invariant even-order triode micro-grain (160–550 Hz, 0.0 on Heritage & headphones)
+        // 2) Surgical 6.7 kHz vocal de-esser (0.38 ratio threshold, 32 ms fast release preserves post-consonant breath)
         // 3) Intimate 7.5–11.5 kHz breath air lift ducked smoothly during sibilance
         if (frame.isNextOrCustom && !frame.isExternalEffective) {
-            val grainSig = midGrainBp.process(mid)
-            val absG = abs(grainSig)
-            grainEnv += (if (absG > grainEnv) grainAtk else grainRel) * (absG - grainEnv)
-            val uGrain = (grainSig / (grainEnv + 1e-4)).coerceIn(-2.0, 2.0)
-            // Homogeneous degree-1 harmonic: preserves 100% of whisper-to-shout theater dynamics
-            val evenGrain = midGrainDcHp.process((uGrain * uGrain - 0.5) * 0.5 * grainEnv)
-            val grainFloor = smoothStep(0.0012, 0.0045, grainEnv)
+            val grainAdd = if (!frame.heritageActive) {
+                val grainSig = midGrainBp.process(mid)
+                val absG = abs(grainSig)
+                grainEnv += (if (absG > grainEnv) grainAtk else grainRel) * (absG - grainEnv)
+                val uGrain = (grainSig / (grainEnv + 1e-4)).coerceIn(-2.0, 2.0)
+                // Homogeneous degree-1 harmonic: preserves 100% of whisper-to-shout theater dynamics
+                val evenGrain = midGrainDcHp.process((uGrain * uGrain - 0.5) * 0.5 * grainEnv)
+                val grainFloor = smoothStep(0.0012, 0.0045, grainEnv)
+                l1.GRAIN_MIX * vocGate * grainFloor * evenGrain
+            } else {
+                grainEnv *= 0.98
+                0.0
+            }
 
             val sibSig = midSibBand.process(midOut)
             val absSib = abs(sibSig)
-            sibEnv += (if (absSib > sibEnv) sibAtk else sibRel) * (absSib - sibEnv)
+            sibEnv += (if (absSib > sibEnv) sibAtk else sibRelNext) * (absSib - sibEnv)
             val sibRatio = sibEnv / (midEnvSlow + 0.004)
-            val sibGate = smoothStep(0.32, 0.78, sibRatio) * smoothStep(0.003, 0.014, sibEnv) * vocGate
+            val sibGate = smoothStep(l1.SIB_RATIO_LO_NEXT, l1.SIB_RATIO_HI_NEXT, sibRatio) * smoothStep(0.003, 0.014, sibEnv) * vocGate
             val sibTgt = l1.SIB_DUCK_MAX * sibGate
-            sibDuckSm += (if (sibTgt > sibDuckSm) sibAtk else sibRel) * (sibTgt - sibDuckSm)
+            sibDuckSm += (if (sibTgt > sibDuckSm) sibAtk else sibRelNext) * (sibTgt - sibDuckSm)
 
             val breathSig = midIntimateBreathBand.process(midOut)
             val intimateBreath = l1.INTIMATE_BREATH_MIX * vocGate * (1.0 - 0.75 * sibGate) * breathSig
 
-            midOut = midOut + (l1.GRAIN_MIX * vocGate * grainFloor * evenGrain) - (sibDuckSm * sibSig) + intimateBreath
+            midOut = midOut + grainAdd - (sibDuckSm * sibSig) + intimateBreath
         } else {
             grainEnv *= 0.98
             sibEnv *= 0.98
@@ -304,7 +346,8 @@ class VocalPlane : DspStage {
         } else {
             1.0
         }
-        charLevelGainSm += charLevelAlpha * (targetCharGain - charLevelGainSm)
+        val activeCharAlpha = if (frame.isNextOrCustom) charLevelAlphaNext else charLevelAlpha
+        charLevelGainSm += activeCharAlpha * (targetCharGain - charLevelGainSm)
         frame.midOut = midOut * frame.midGainSm * charLevelGainSm
     }
 
@@ -329,12 +372,14 @@ class VocalPlane : DspStage {
         }
         val charPresDb = (frame.vBassDelta * l1.CHAR_PRES_SLOPE_DB * frame.vocGateSmooth + sfVoiceBoostDb)
             .coerceIn(-1.8, 2.8)
+        val activeChestQ = if (frame.isNextOrCustom) l1.CHEST_Q_NEXT else l1.CHEST_Q
+        val activeWarmthQ = if (frame.isNextOrCustom) l1.WARMTH_Q_NEXT else l1.WARMTH_Q
         if (lastAppliedChestBoostDb.isNaN() || abs(chestDb - lastAppliedChestBoostDb) > 0.05) {
-            midVoiceChest.setPeaking(sampleRateHz, l1.CHEST_HZ, l1.CHEST_Q, chestDb)
+            midVoiceChest.setPeaking(sampleRateHz, l1.CHEST_HZ, activeChestQ, chestDb)
             lastAppliedChestBoostDb = chestDb
         }
         if (lastAppliedWarmthBoostDb.isNaN() || abs(warmthDb - lastAppliedWarmthBoostDb) > 0.05) {
-            midVoiceWarmth.setPeaking(sampleRateHz, l1.WARMTH_HZ, l1.WARMTH_Q, warmthDb)
+            midVoiceWarmth.setPeaking(sampleRateHz, l1.WARMTH_HZ, activeWarmthQ, warmthDb)
             lastAppliedWarmthBoostDb = warmthDb
         }
         if (abs(charPresDb - lastAppliedCharPresDb) > 0.04) {

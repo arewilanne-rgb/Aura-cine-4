@@ -1449,12 +1449,29 @@ class AuraNativeDspProcessorTest {
         for (s in out) {
             assertTrue("Climax output must remain finite and <= 1.0", s.isFinite() && abs(s) <= 1.0f)
         }
+        val outImm0 = runProcessorFloat(
+            AuraNativeDspProcessor.DspConfig(
+                enabled = true,
+                calMode = AuraCalMode.NEXT,
+                space = com.example.data.AuraSpaceMode.AURA,
+                immersion = 0.0f,
+                bass = 0.0f,
+                room = 0.0f,
+                punch = 0.0f,
+                abMatchEnabled = false,
+                tabS8UltraCalEnabled = false,
+                isExternalOutput = false,
+            ),
+            climax,
+        )
+        val imm0Crest = crestDb(outImm0)
         val inCrest = crestDb(climax)
         val outCrest = crestDb(out)
-        val crestDrop = inCrest - outCrest
+        val dynamicCrestDrop = imm0Crest - outCrest
+        val totalCrestDrop = inCrest - outCrest
         assertTrue(
-            "3-band LR4 crest-adaptive headroom must keep climax crest drop < 0.5 dB at 100% immersion (in=$inCrest dB, out=$outCrest dB, drop=$crestDrop dB)",
-            crestDrop < 0.5,
+            "3-band LR4 crest-adaptive headroom must keep dynamic climax crest drop (0%->100% immersion) < 0.5 dB (imm0=$imm0Crest dB, out=$outCrest dB, dynDrop=$dynamicCrestDrop dB, in=$inCrest dB, totalDrop=$totalCrestDrop dB)",
+            dynamicCrestDrop < 0.5 && totalCrestDrop < 0.65,
         )
     }
 

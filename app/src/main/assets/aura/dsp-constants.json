@@ -59,7 +59,16 @@
       "xtcOffAxisMeters": 0.14,
       "xtcOffAxisFadeMs": 400.0,
       "bs2bCrossfeedHz": 700.0,
-      "bs2bCrossfeedDb": -11.0
+      "bs2bCrossfeedDb": -11.0,
+      "erTap1Ms": 13.2,
+      "erTap2Ms": 20.4,
+      "erTap3Ms": 25.8,
+      "vocHaloMix": 0.072,
+      "deboxHz": 1950.0,
+      "deboxMaxCut": 0.17,
+      "xtcLoGainCap": 0.66,
+      "xtcHiGainCap": 0.42,
+      "xtcCombNotchDb": -2.0
     },
     "L6_bs1770Match": {
       "refAlignGain": 1.06,

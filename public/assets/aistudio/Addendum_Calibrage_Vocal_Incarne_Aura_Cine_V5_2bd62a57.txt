@@ -1,0 +1,47 @@
+﻿================================================================================ ADDENDUM AU CAHIER DES CHARGES V5 — CALIBRAGE VOCAL PROCHE, CHAUD & INCARNÉ Complément direct à :
+* cahier-des-charges-aura-cine-v5-complet-10-sur-10.txt (Lots 1, 2, 5, 11)
+* lot12-et-erratum-arbitrage-aura-cine-v5.txt (Lot 12 & Arbitrages #1-#8) Objectif : Obtenir des voix proches, charnelles et émotionnelles sans jamais les rendre sèches, cliniques ou artificielles, tout en garantissant 0,00 dB de dérive sur v66 et Actuel. ================================================================================
+PÉRIMÈTRE & VERROU ANTI-RÉGRESSION
+* Strictement limité à calMode >= 2 (Aura Next, Heritage, Sur-Mesure).
+* Invariance absolue sur v66 et Actuel (drift <= 1e-5 sur dsp-impact-report.mjs --check).
+* Sur Heritage : conserver nextVoiceSpkMix === 0 (exigé par test-heritage.cjs) et zéro grain artificiel (GRAIN_MIX = 0).
+* Zéro allocation mémoire sur le fil audio ; +0 échantillon de latence.
+Fichiers cibles :
+* app/src/main/java/com/example/player/dsp/DspTuning.kt
+* app/src/main/java/com/example/player/dsp/DspStage.kt (LookSpec)
+* app/src/main/java/com/example/player/dsp/VocalPlane.kt
+* app/src/main/java/com/example/player/dsp/SidePlane.kt
+* app/src/main/java/com/example/player/dsp/Spatial.kt
+* app/src/main/assets/aura/03-worklet-immersion.js (parité WebView JS)
+LES 5 AJUSTEMENTS DSP CHIRURGICAUX
+1. DÉSATURER L'EMPILEMENT HAUT-MÉDIUM 1,8 - 2,35 kHz (VocalPlane.kt + JS)
+   * Problème corrigé : l'empilement en série de midV66Clarity (1 800 Hz, jusqu'à +4,4 dB) et midVoicePresence (2 350 Hz, jusqu'à +7,0 dB) durcit et assèche la voix dès qu'on monte la clarté.
+   * Calibrage (Next / Custom) :
+      * Plafonner midV66Clarity à +2,2 dB max.
+      * Plafonner midVoicePresence à +3,8 dB max.
+      * Élargir les filtres de corps CHEST_Q (175 Hz) et WARMTH_Q (330 Hz) de 1,05 à 0,90 pour une chaleur de poitrine plus ample et moins résonante.
+   * Compenser la lisibilité par le recul modéré de l'ambiance diffuse (midAmbRecess du Lot 12) plutôt que par une bosse nasale sur la voix.
+2. REMONTER LA FRÉQUENCE D'AIR EN MODE NEUTRAL (DspStage.kt + JS)
+   * Dans LookSpec.NEUTRAL (utilisé par Auto et Neutre) :
+      * Déplacer airFreqHz de 4 600 Hz à 6 300 Hz (aligné sur LookSpec.EMOTION). Couplé aux biquads Vicanek (Lot 2) et à INTIMATE_BREATH_HZ = 9 200 Hz, cela supprime le claquement sec des consonnes et ne restitue que le velouté du souffle humain.
+   * Garde anti-dureté douce permanente (y compris en Auto / Neutre) :
+      * Appliquer un creux dynamique très léger à 3 350 Hz (-0,8 à -1,5 dB uniquement lorsque l'intensité vocale monte sur un cri ou une tension), inclus dans le plafond anti-fatigue cumulé de l'Arbitrage #5.
+3. PRÉSERVER UN « HALO DE PIÈCE PROCHE » (Spatial.kt + JS, synergie Lot 12)
+   * Problème corrigé : midSeedMul = (1.0 - 0.92 * vocGate) * 0.08 coupe presque totalement les réflexions précoces autour du centre pendant un dialogue, créant un effet « cabine de doublage ».
+   * Calibrage (sans modifier les poids Velvet 68/32 de check-immersion.cjs) :
+      * Traîne longue FDN (> 30 ms) sur le Plan 1 (voix) : strictement 0 % (garantit la proximité immédiate).
+      * Micro-réflexions précoces (6 - 16 ms, amorties par passe-bas à 4 000 Hz) : maintenir un plancher discret midEarlyFloor de 0,12 à 0,18 (12 % - 18 %) autour du centre vocal, modulé par l'ambiance de la scène, pour ancrer la voix dans l'air réel du décor.
+4. MODÉRER LE DE-ESSER & PRÉSERVER LES MICRO-INFLEXIONS (VocalPlane.kt + JS)
+   * De-esser (midSibBand à 6 700 Hz) :
+      * Relever légèrement le seuil de déclenchement sibRatio à 0,38 afin de ne cibler que les sibilantes vraiment dures.
+      * Conserver un relâchement rapide (30 - 35 ms) pour ne jamais rogner le souffle d'une expiration émotionnelle juste après une consonne.
+   * Grain harmonique pair (GRAIN_MIX à 280 Hz sur HP uniquement) :
+      * Réduire de 0,036 à 0,020 (plage 0,018 - 0,024) pour étoffer les haut-parleurs de tablette sans colorer ; maintenir 0,0 au casque et sur Heritage.
+   * Enveloppe de relèvement des voix faibles (charLevelAlpha) :
+      * Ralentir la constante de 35 ms à 55 ms afin de suivre la phrase naturellement sans gommer les micro-tremblements d'une voix brisée.
+5. TRANSITION SOYEUSE FIN DE RÉPLIQUE -> MUSIQUE (SidePlane.kt + JS)
+   * Calibrer l'enveloppe du recul d'ambiance (dlgDuck) :
+      * Attaque rapide : ~35 ms (dégage instantanément la voix dès la première syllabe).
+      * Relâchement progressif : 220 - 320 ms (cible 280 ms) pour laisser la musique ou l'ambiance s'épanouir naturellement (swell) dans le silence qui suit la fin d'une phrase.
+CRITÈRES DE VALIDATION (BLOQUANTS)
+[ ] node scripts/dsp-impact-report.mjs --check : 0 dérive sur v66 / Actuel. [ ] node scripts/test-heritage.cjs : nextVoiceSpkMix === 0 et parité OK. [ ] node scripts/check-immersion.cjs : ratio Velvet 68/32 préservé. [ ] ./gradlew testDebugUnitTest + node scripts/test-web-dsp.mjs = 100 % PASS. [ ] Contrôle écoute : chuchotement intime rond avec air de pièce (zéro effet cabine), cri émotionnel sans acidité à 2-4 kHz, swell musical fluide en ~280 ms en fin de réplique.

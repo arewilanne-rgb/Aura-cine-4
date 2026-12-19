@@ -115,6 +115,13 @@ class HeritageParityTest {
         assertTrue("biteGuardHz must be 5000.0", json.contains("\"biteGuardHz\": 5000.0"))
         assertTrue("fatigueHpHz must be 3400.0", json.contains("\"fatigueHpHz\": 3400.0"))
         assertTrue("bs2bCrossfeedHz must be 700.0", json.contains("\"bs2bCrossfeedHz\": 700.0"))
+        assertTrue("erTap1Ms must be 13.2", json.contains("\"erTap1Ms\": 13.2"))
+        assertTrue("vocHaloMix must be 0.072", json.contains("\"vocHaloMix\": 0.072"))
+        assertTrue("deboxHz must be 1950.0", json.contains("\"deboxHz\": 1950.0"))
+        assertTrue("deboxMaxCut must be 0.17", json.contains("\"deboxMaxCut\": 0.17"))
+        assertTrue("xtcLoGainCap must be 0.66", json.contains("\"xtcLoGainCap\": 0.66"))
+        assertTrue("xtcHiGainCap must be 0.42", json.contains("\"xtcHiGainCap\": 0.42"))
+        assertTrue("xtcCombNotchDb must be -2.0", json.contains("\"xtcCombNotchDb\": -2.0"))
 
         assertEquals(-6.0, DspTuning.L1b_Heritage.REL_GAIN_DB, 1e-9)
         assertEquals(20.0, DspTuning.L7_HeadroomAndFatigue.LIM_FAST_REL_MS, 1e-9)
@@ -122,6 +129,13 @@ class HeritageParityTest {
         assertEquals(5000.0, DspTuning.L7_HeadroomAndFatigue.BITE_GUARD_HZ, 1e-9)
         assertEquals(3400.0, DspTuning.L7_HeadroomAndFatigue.FATIGUE_HP_BAND_HZ, 1e-9)
         assertEquals(700.0, DspTuning.L5_SideAndSpatial.BS2B_LP_HZ, 1e-9)
+        assertEquals(13.2, DspTuning.L5_SideAndSpatial.ER_TAP1_SEC * 1000.0, 1e-9)
+        assertEquals(0.072, DspTuning.L5_SideAndSpatial.VOC_HALO_MIX, 1e-9)
+        assertEquals(1950.0, DspTuning.L5_SideAndSpatial.DEBOX_CENTER_HZ, 1e-9)
+        assertEquals(0.17, DspTuning.L5_SideAndSpatial.DEBOX_MAX_CUT, 1e-9)
+        assertEquals(0.66, DspTuning.L5_SideAndSpatial.XTC_LO_GAIN_CAP, 1e-9)
+        assertEquals(0.42, DspTuning.L5_SideAndSpatial.XTC_HI_GAIN_CAP, 1e-9)
+        assertEquals(-2.0, DspTuning.L5_SideAndSpatial.XTC_COMB_NOTCH_DB, 1e-9)
     }
 
     @Test
@@ -685,5 +699,111 @@ class HeritageParityTest {
             b82NextDb >= b82CurDb - 0.8,
         )
     }
-}
 
+    @Test
+    fun haasEarlyReflectionsAndLinearVocalHaloProjectWithoutMonoXtc() {
+        val sp = com.example.player.dsp.Spatial()
+        sp.prepare(sampleRate.toDouble())
+        sp.updateGeometry(spkHalfMeters = 0.159, distMeters = 0.58)
+        val tap1Ms = sp.tapL1 * 1000.0 / sampleRate
+        val tap3Ms = sp.tapL3 * 1000.0 / sampleRate
+        assertTrue("Haas ER tapL1 at 0.58 m must be >= 12 ms (got $tap1Ms ms)", tap1Ms >= 12.0)
+        assertTrue("Haas ER tapL3 at 0.58 m must stay <= 28 ms (got $tap3Ms ms)", tap3Ms <= 28.0)
+
+        fun runHaloCase(isNext: Boolean, external: Boolean, sideAmp: Double): Triple<Double, Double, Double> {
+            sp.reset()
+            val f = com.example.player.dsp.DspFrame().apply {
+                isNextOrCustom = isNext
+                isExternalEffective = external
+                roomMixSm = 0.25
+                autoRoomMul = 1.0
+                dlgPriorityMul = 1.0
+                vocGateSmooth = 0.90
+                xtcMixSm = if (isNext && !external) 0.65 else 0.0
+                xtcCpuFade = 1.0
+                xtcHiCpuFade = 1.0
+                xtcTapF = 6.5
+                xtcLoLpA = 0.11
+                xtcHiLpA = 0.37
+                widthGainSm = 1.0
+            }
+            var maxHaloSym = 0.0
+            var maxHaloDiff = 0.0
+            var maxMonoXtc = 0.0
+            for (n in 0 until 4800) {
+                val m = 0.22 * sin(2.0 * PI * 900.0 * n / sampleRate)
+                val s = sideAmp * sin(2.0 * PI * 520.0 * n / sampleRate)
+                f.mid = m
+                f.midOut = m
+                f.side = s
+                f.sideOut = s
+                sp.process(f)
+                if (n > 1500) {
+                    maxHaloSym = maxOf(maxHaloSym, abs(f.rL + f.rR))
+                    maxHaloDiff = maxOf(maxHaloDiff, abs(f.rL - f.rR))
+                }
+                if (sideAmp == 0.0) {
+                    maxMonoXtc = maxOf(maxMonoXtc, abs(f.xtcAddL), abs(f.xtcAddR))
+                }
+            }
+            return Triple(maxHaloSym, maxHaloDiff, maxMonoXtc)
+        }
+
+        val (monoSym, monoDiff, monoXtc) = runHaloCase(isNext = true, external = false, sideAmp = 0.0)
+        assertTrue("Pure mono voice on NEXT speakers must emit symmetric depth cue (got $monoSym)", monoSym > 0.0005)
+        assertEquals("Pure mono voice on NEXT speakers must stay strictly symmetric L==R", 0.0, monoDiff, 1e-6)
+        assertEquals("Centered mono voice must produce exact 0.0 XTC", 0.0, monoXtc, 0.0)
+
+        val (_, stereoDiff, _) = runHaloCase(isNext = true, external = false, sideAmp = 0.004)
+        assertTrue("Stereo scene on NEXT speakers must emit decorrelated L/R halo (got $stereoDiff)", stereoDiff > 0.0005)
+
+        val (hpSym, hpDiff, _) = runHaloCase(isNext = true, external = true, sideAmp = 0.0)
+        assertTrue("Headphones must have zero linear vocal halo leak (sym=$hpSym, diff=$hpDiff)", hpSym < 1e-6 && hpDiff < 1e-6)
+    }
+
+    @Test
+    fun tabletDeboxTamesDense1950HzCongestionWithoutTouchingCalm1kHz() {
+        val frames = sampleRate * 2
+        fun makeTone(freqHz: Double, amp: Double): FloatArray {
+            val buf = FloatArray(frames * 2)
+            for (n in 0 until frames) {
+                val s = (amp * sin(2.0 * PI * freqHz * n / sampleRate)).toFloat()
+                buf[n * 2] = s; buf[n * 2 + 1] = s
+            }
+            return buf
+        }
+        val nextSpk = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            isExternalOutput = false,
+            isLandscape = true,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+        )
+        fun normalizedGainDb(freqHz: Double, amp: Double): Double {
+            val inDb = 20.0 * log10(amp / kotlin.math.sqrt(2.0))
+            val outDb = rmsDb(runFloatStereo(nextSpk, makeTone(freqHz, amp)), frames / 2, frames)
+            return outDb - inDb
+        }
+
+        val gain1950Loud = normalizedGainDb(1950.0, 0.34)
+        val gain1950Soft = normalizedGainDb(1950.0, 0.02)
+        assertTrue(
+            "Adaptive 1.95 kHz tablet de-box must attenuate loud vs soft 1.95 kHz on NEXT speakers (loud=$gain1950Loud dB, soft=$gain1950Soft dB)",
+            gain1950Loud < gain1950Soft - 0.5,
+        )
+
+        val gain1000Loud = normalizedGainDb(1000.0, 0.18)
+        val gain1000Soft = normalizedGainDb(1000.0, 0.02)
+        assertTrue(
+            "Calm 1 kHz signal must stay untouched by de-box (loud=$gain1000Loud dB, soft=$gain1000Soft dB)",
+            gain1000Loud >= gain1000Soft - 0.25,
+        )
+
+        val gain620Loud = normalizedGainDb(620.0, 0.22)
+        val gain620Soft = normalizedGainDb(620.0, 0.02)
+        assertTrue(
+            "620 Hz body tone must stay untouched by de-box (loud=$gain620Loud dB, soft=$gain620Soft dB)",
+            gain620Loud >= gain620Soft - 0.25,
+        )
+    }
+}
