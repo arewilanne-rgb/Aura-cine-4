@@ -507,6 +507,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     nextSettings = state.settings.copy(sceneRespiration = mode)
                     settingsToSave = nextSettings
                 }
+                "nightMode" -> {
+                    val want = detail == "1" || detail.equals("true", ignoreCase = true)
+                    nextSettings = state.settings.copy(nightMode = want)
+                    settingsToSave = nextSettings
+                }
                 "cal" -> {
                     runCatching {
                         val obj = org.json.JSONObject(detail)
@@ -813,6 +818,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun setDeviceProfile(profile: AuraDeviceProfile) = updateSettings { it.copy(deviceProfile = profile) }
     fun toggleCinema(cinema: Boolean) = updateSettings { it.copy(cinema = cinema) }
     fun toggleLoudness(loud: Boolean) = updateSettings { it.copy(loud = loud) }
+    fun toggleNightMode(nightMode: Boolean) = updateSettings { it.copy(nightMode = nightMode) }
     fun toggleReliefStrong(enabled: Boolean) = updateSettings { it.copy(reliefStrong = enabled) }
     fun toggleDolbyEnv(enabled: Boolean) = updateSettings { it.copy(dolbyEnv = enabled) }
     fun toggleDolbyFit(enabled: Boolean) = updateSettings { it.copy(dolbyFit = enabled) }

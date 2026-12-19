@@ -686,6 +686,7 @@ fun AuraBrowserScreen(
             onDistChange = viewModel::setDist,
             onToggleCinema = viewModel::toggleCinema,
             onToggleLoudness = viewModel::toggleLoudness,
+            onToggleNightMode = viewModel::toggleNightMode,
             onToggleReliefStrong = viewModel::toggleReliefStrong,
             onToggleDolbyEnv = viewModel::toggleDolbyEnv,
             onToggleDolbyFit = viewModel::toggleDolbyFit,

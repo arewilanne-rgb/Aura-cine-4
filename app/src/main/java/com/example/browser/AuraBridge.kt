@@ -336,6 +336,7 @@ class AuraBridge(
             put("impactBodyMs", s.impactBodyMs.toDouble())
             put("deviceProfile", s.deviceProfile.wireValue)
             put("loud", s.loud)
+            put("nightMode", s.nightMode)
             put("reliefStrong", s.reliefStrong)
             put("dolbyEnv", s.dolbyEnv)
             put("dolbyFit", s.dolbyFit)

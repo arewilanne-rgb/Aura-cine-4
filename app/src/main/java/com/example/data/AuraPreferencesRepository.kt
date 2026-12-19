@@ -39,6 +39,7 @@ class AuraPreferencesRepository(private val context: Context) {
         val IMPACT_BODY_MS = floatPreferencesKey("impact_body_ms")
         val DEVICE_PROFILE = stringPreferencesKey("device_profile")
         val LOUD = booleanPreferencesKey("loud")
+        val NIGHT_MODE = booleanPreferencesKey("night_mode")
         val RELIEF_STRONG = booleanPreferencesKey("relief_strong")
         val DOLBY_ENV = booleanPreferencesKey("dolby_env")
         val DOLBY_FIT = booleanPreferencesKey("dolby_fit")
@@ -92,6 +93,7 @@ class AuraPreferencesRepository(private val context: Context) {
             impactBodyMs = (prefs[Keys.IMPACT_BODY_MS] ?: 75.0f).coerceIn(40.0f, 120.0f),
             deviceProfile = AuraDeviceProfile.fromWire(prefs[Keys.DEVICE_PROFILE]),
             loud = prefs[Keys.LOUD] ?: true,
+            nightMode = prefs[Keys.NIGHT_MODE] ?: false,
             reliefStrong = prefs[Keys.RELIEF_STRONG] ?: false,
             dolbyEnv = prefs[Keys.DOLBY_ENV] ?: true,
             dolbyFit = prefs[Keys.DOLBY_FIT] ?: true,
@@ -156,6 +158,7 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.IMPACT_BODY_MS] = settings.impactBodyMs
             prefs[Keys.DEVICE_PROFILE] = settings.deviceProfile.wireValue
             prefs[Keys.LOUD] = settings.loud
+            prefs[Keys.NIGHT_MODE] = settings.nightMode
             prefs[Keys.RELIEF_STRONG] = settings.reliefStrong
             prefs[Keys.DOLBY_ENV] = settings.dolbyEnv
             prefs[Keys.DOLBY_FIT] = settings.dolbyFit

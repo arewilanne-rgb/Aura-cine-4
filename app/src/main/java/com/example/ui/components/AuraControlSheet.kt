@@ -130,6 +130,7 @@ fun AuraControlSheet(
     onDistChange: (Float) -> Unit,
     onToggleCinema: (Boolean) -> Unit,
     onToggleLoudness: (Boolean) -> Unit,
+    onToggleNightMode: (Boolean) -> Unit,
     onToggleReliefStrong: (Boolean) -> Unit,
     onToggleDolbyEnv: (Boolean) -> Unit,
     onToggleDolbyFit: (Boolean) -> Unit,
@@ -529,6 +530,13 @@ fun AuraControlSheet(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                TogglePill(
+                    label = stringResource(R.string.toggle_night_mode),
+                    checked = settings.nightMode,
+                    onCheckedChange = onToggleNightMode,
+                    testTag = "toggle_night_mode",
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 AuraSliderRow(
                     label = stringResource(R.string.slider_punch),

@@ -141,6 +141,8 @@ function runWorklet({
   s8uCal = true,
   landscape = true,
   lookMode = 0,
+  volNorm = 0.6,
+  nightMode = false,
   ctrlFn = null,
 }) {
   const Cls = loadWorkletClass();
@@ -162,6 +164,7 @@ function runWorklet({
       dist: 0.55,
       dolbyAssist: 1,
       hudOpen: true,
+      nightMode,
     },
   });
 
@@ -176,7 +179,7 @@ function runWorklet({
     subBody: new Float32Array([0.24]),
     speakerMode: new Float32Array([speakerMode]),
     dolby20: new Float32Array([0]),
-    volNorm: new Float32Array([0.6]),
+    volNorm: new Float32Array([volNorm]),
     lookMode: new Float32Array([lookMode]),
   };
 
@@ -1939,6 +1942,125 @@ test("35. Startup 2x catch-up guard, continuous musical bass under dialogue, and
     sideRatioDb > -2.5 && isFinite(sideRatioDb),
     `Expected lateral percussive SFX to stay articulated during active dialogue (sideRatio=${sideRatioDb.toFixed(2)} dB)`
   );
+});
+
+// ---------------------------------------------------------------------------
+// Test 36: Low-volume 15-25% ISO 226 lift, Night Mode, zero idle aheadDelay, designTone cache
+// ---------------------------------------------------------------------------
+test("36. Low-volume 15-25% lift, Night Mode, zero idle aheadDelay, designTone cache & v66/Actuel invariance", () => {
+  const graphSrc = moduleSources[3];
+  const shieldSrc = moduleSources[4];
+
+  // A) Startup & lip-sync optimizations present
+  assert.ok(
+    graphSrc.includes("aheadDelay.delayTime.value = 0") &&
+      graphSrc.includes("onAheadChange") &&
+      graphSrc.includes("designToneCache") &&
+      graphSrc.includes("eqFitPrepCache"),
+    "Expected zero-idle aheadDelay, onAheadChange callback, and designTone/eqFit caches in 04-audio-graph.js"
+  );
+  assert.ok(
+    graphSrc.includes("el.paused ? 1000 : 450"),
+    "Expected faster 450 ms bootTimer when playing in 04-audio-graph.js"
+  );
+  assert.ok(
+    shieldSrc.includes("nightBtn") &&
+      shieldSrc.includes("lowVolMarginScale") &&
+      shieldSrc.includes('bridge.report("nightMode"'),
+    "Expected nightBtn HUD wiring and lowVolMarginScale postMarginDb relaxation in 05-hud-and-shield.js"
+  );
+
+  // B) Complex scene at low volume (volNorm=0.20) vs high volume (volNorm=0.80) in NEXT speakers
+  const { L, R } = makeStereoComplex(1.0);
+  const start = Math.floor(FS * 0.5);
+  const end = L.length;
+  const bandEnergyDb = (oL, oR, fn, sIdx = start, eIdx = end) => {
+    let acc = 0;
+    for (let i = sIdx; i < eIdx; i++) {
+      const v = fn(oL[i], oR[i]);
+      acc += v * v;
+    }
+    return 10 * Math.log10(acc / (eIdx - sIdx) + 1e-12);
+  };
+  const goertzelDb = (oL, oR, fHz, side = false) => {
+    let c = 0, s = 0;
+    for (let i = start; i < end; i++) {
+      const x = side ? 0.5 * (oL[i] - oR[i]) : 0.5 * (oL[i] + oR[i]);
+      const a = (2 * Math.PI * fHz * i) / FS;
+      c += x * Math.cos(a);
+      s += x * Math.sin(a);
+    }
+    return 20 * Math.log10((2 * Math.hypot(c, s)) / (end - start) + 1e-12);
+  };
+
+  const resLow = runWorklet({ inL: L, inR: R, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, volNorm: 0.20 });
+  const resHigh = runWorklet({ inL: L, inR: R, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, volNorm: 0.80 });
+  const lowTot = bandEnergyDb(resLow.outL, resLow.outR, (l, r) => 0.5 * (l + r));
+  const highTot = bandEnergyDb(resHigh.outL, resHigh.outR, (l, r) => 0.5 * (l + r));
+  const low95 = goertzelDb(resLow.outL, resLow.outR, 95);
+  const high95 = goertzelDb(resHigh.outL, resHigh.outR, 95);
+  const low210 = goertzelDb(resLow.outL, resLow.outR, 210);
+  const high210 = goertzelDb(resHigh.outL, resHigh.outR, 210);
+  const lowAir = goertzelDb(resLow.outL, resLow.outR, 3200, true);
+  const highAir = goertzelDb(resHigh.outL, resHigh.outR, 3200, true);
+
+  assert.ok(
+    low95 > high95 + 0.3 && low210 > high210 + 0.2 && lowAir > highAir + 0.2 && lowTot > highTot + 0.1,
+    `Expected low-volume (0.20) NEXT lift across bass/chest/air (95Hz: ${(low95 - high95).toFixed(2)} dB, 210Hz: ${(low210 - high210).toFixed(2)} dB, 3.2kHz side: ${(lowAir - highAir).toFixed(2)} dB, tot: ${(lowTot - highTot).toFixed(2)} dB)`
+  );
+
+  // C) v66 Pur and Actuel strictly invariant under nightMode=true vs false
+  for (const mode of ["v66", "current"]) {
+    const a = runWorklet({ inL: L, inR: R, calMode: mode, speakerMode: 1, abMatch: false, s8uCal: true, volNorm: 0.20, nightMode: false });
+    const b = runWorklet({ inL: L, inR: R, calMode: mode, speakerMode: 1, abMatch: false, s8uCal: true, volNorm: 0.20, nightMode: true });
+    let maxDiff = 0;
+    for (let i = 0; i < end; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs(a.outL[i] - b.outL[i]), Math.abs(a.outR[i] - b.outR[i]));
+    }
+    assert.strictEqual(maxDiff, 0, `Expected ${mode} to be bit-exact invariant under nightMode (maxDiff=${maxDiff})`);
+  }
+
+  // D) Night Mode in NEXT lifts quiet modulated dialogue and tames loud peaks while respecting -1.0 dBTP
+  const nQ = Math.floor(FS * 1.5);
+  const nL = FS;
+  const qL = new Float32Array(nQ);
+  const qR = new Float32Array(nQ);
+  const loudL = new Float32Array(nL);
+  const loudR = new Float32Array(nL);
+  for (let i = 0; i < nQ; i++) {
+    const t = i / FS;
+    const syll = 0.25 + 0.75 * Math.pow(0.5 * (1 + Math.sin(2 * Math.PI * 4.2 * t)), 2);
+    const sp = syll * (0.48 * Math.sin(2 * Math.PI * 210 * t) + 0.42 * Math.sin(2 * Math.PI * 620 * t) + 0.36 * Math.sin(2 * Math.PI * 1480 * t) + 0.22 * Math.sin(2 * Math.PI * 2400 * t));
+    qL[i] = qR[i] = 0.045 * sp;
+  }
+  for (let i = 0; i < nL; i++) {
+    const t = i / FS;
+    const v = 0.55 * Math.sin(2 * Math.PI * 220 * t) + 0.45 * Math.sin(2 * Math.PI * 1450 * t);
+    loudL[i] = loudR[i] = 0.65 * v;
+  }
+  const qOff = runWorklet({ inL: qL, inR: qR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, nightMode: false });
+  const qOn = runWorklet({ inL: qL, inR: qR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, nightMode: true });
+  const lOff = runWorklet({ inL: loudL, inR: loudR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, nightMode: false });
+  const lOn = runWorklet({ inL: loudL, inR: loudR, calMode: "next", speakerMode: 1, abMatch: false, s8uCal: true, nightMode: true });
+  const qGainDb = bandEnergyDb(qOn.outL, qOn.outR, (l, r) => 0.5 * (l + r), Math.floor(FS * 0.75), nQ) -
+    bandEnergyDb(qOff.outL, qOff.outR, (l, r) => 0.5 * (l + r), Math.floor(FS * 0.75), nQ);
+  const lGainDb = bandEnergyDb(lOn.outL, lOn.outR, (l, r) => 0.5 * (l + r), start, nL) -
+    bandEnergyDb(lOff.outL, lOff.outR, (l, r) => 0.5 * (l + r), start, nL);
+  let maxPeak = 0;
+  for (let i = 0; i < nL; i++) {
+    maxPeak = Math.max(maxPeak, Math.abs(lOn.outL[i]), Math.abs(lOn.outR[i]));
+  }
+  assert.ok(
+    qGainDb > 0.1 && lGainDb < -0.1 && maxPeak <= 0.892,
+    `Expected Night Mode to lift quiet speech (${qGainDb.toFixed(2)} dB), tame loud (${lGainDb.toFixed(2)} dB), peak=${maxPeak.toFixed(4)}`
+  );
+
+  // E) Pure mono stays strictly zero-leak at low volume + Night Mode
+  let monoSideMax = 0;
+  for (let i = 0; i < nQ; i++) {
+    monoSideMax = Math.max(monoSideMax, Math.abs(qOn.outL[i] - qOn.outR[i]));
+  }
+  assert.ok(monoSideMax < 1e-6, `Expected zero mono stereo leak with Night Mode (maxSide=${monoSideMax})`);
 });
 
 console.log(`\nCompleted: ${passed} tests passed.\n`);

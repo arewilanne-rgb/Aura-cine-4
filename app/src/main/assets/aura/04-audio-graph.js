@@ -569,10 +569,11 @@
   // baissé de D dB, il faut G(f) = Lp(f, 70 - D) - Lp(f, 70) + D pour garder l'équilibre entendu
   // au volume fort (0 à 1 kHz). Les 6 dB du haut du volume ne sont pas compensés.
   var LOUD_P = 70;
-  function loudCurve(volDb) {
+  function loudCurve(volDb, refPhon) {
+    var baseP = (isFinite(refPhon) && refPhon > 40) ? refPhon : LOUD_P;
     var D = Math.min(45, Math.max(0, -volDb - 6));
     if (!(D >= 0.5)) return null;
-    var a = isoLp(LOUD_P - D), b = isoLp(LOUD_P);
+    var a = isoLp(baseP - D), b = isoLp(baseP);
     return a.map(function (v, i) { return v - b[i] + D; });
   }
 
@@ -620,7 +621,12 @@
   function eqResponse(g, sr) {
     return EQ_GRID.map(function (f) { var s = 0; for (var k = 0; k < g.length; k++) if (g[k]) s += biquadDb(EQ_BANDS[k], g[k], f, sr); return s; });
   }
-  function fitEq(target, sr) {
+  var eqFitPrepCache = {};
+  var designToneCache = Object.create(null);
+  var designToneCacheKeys = [];
+  function getEqFitPrep(sr) {
+    var key = String(Math.round(sr));
+    if (eqFitPrepCache[key]) return eqFitPrepCache[key];
     var nb = EQ_BANDS.length, ng = EQ_GRID.length, lam = 0.05;
     var w = EQ_GRID.map(function (f) { return f < 120 || f > 15000 ? 0.3 : 1; });
     var J = EQ_BANDS.map(function (b) { return EQ_GRID.map(function (f) { return biquadDb(b, 1, f, sr); }); });
@@ -629,6 +635,13 @@
       M.push([]);
       for (var b = 0; b < nb; b++) { var s = 0; for (var i = 0; i < ng; i++) s += w[i] * J[a][i] * J[b][i]; M[a].push(s + (a === b ? lam : 0)); }
     }
+    var prep = { nb: nb, ng: ng, w: w, J: J, M: M };
+    eqFitPrepCache[key] = prep;
+    return prep;
+  }
+  function fitEq(target, sr) {
+    var prep = getEqFitPrep(sr);
+    var nb = prep.nb, ng = prep.ng, w = prep.w, J = prep.J, M = prep.M;
     var g = []; for (var z = 0; z < nb; z++) g.push(0);
     for (var it = 0; it < 5; it++) {
       var R = eqResponse(g, sr), rhs = [];
@@ -639,20 +652,30 @@
     return g;
   }
   // Courbe voulue : son plein à bas volume + correction de ton écoute (test « Mon écoute »), puis
-  // gains des filtres et renfort du grave virtuel.
-  function designTone(s, sr) {
-    var spk = !s.external, G = s.loud === false ? null : loudCurve(+s.vol || 0);
+  // gains des filtres et renfort du grave virtuel. Mise en cache par (sr, mode, volume arrondi 1 dB, écoute).
+  function designTone(s, sr, calModeOverride) {
+    var spk = !s.external;
+    var volDb = +s.vol || 0;
+    var isRefMode = calModeOverride === "v66" || calModeOverride === "current";
+    var isNextTone = !isRefMode;
     var h = spk && s.hear && s.hear.f && s.hear.g && s.hear.f.length === s.hear.g.length && s.hear.f.length > 1 ? s.hear : null;
-    // Haut-parleurs : rien sous 120 Hz (ils ne le jouent pas : le grave virtuel prend le relais) ;
-    // au casque, jusqu'à 40 Hz. Le petit creux de 2-5 kHz de la norme est ignoré : la présence des
-    // voix est gardée.
+    var hKey = h ? (h.f.join(",") + ":" + h.g.join(",")) : "";
+    var cacheKey = Math.round(sr) + "|" + (spk ? 1 : 0) + "|" + (s.loud === false ? 0 : 1) + "|" + (isNextTone ? 1 : 0) + "|" + Math.round(volDb) + "|" + hKey;
+    if (designToneCache[cacheKey]) return designToneCache[cacheKey];
+    var refPhon = (isNextTone && spk) ? 66 : LOUD_P;
+    var G = s.loud === false ? null : loudCurve(volDb, refPhon);
+    // Haut-parleurs : rien sous le point de coupure utile (le grave virtuel prend le relais) ;
+    // en Next/Sur-Mesure à bas volume (15-25 %), assise 130 Hz et air doux mieux préservés.
     function loudAt(f) {
       if (!G) return 0;
       var g = Math.max(0, atLog(ISO_F, G, f));
+      if (spk && isNextTone) {
+        g *= f < 1000 ? (0.90 * ramp(f, 80, 130)) : 0.72;
+        return Math.min(g, f < 1000 ? 9.0 : 4.8);
+      }
       g *= f < 1000 ? (spk ? 0.8 * ramp(f, 90, 150) : 0.7 * ramp(f, 30, 45)) : (spk ? 0.58 : 0.75);
       return Math.min(g, f < 1000 ? (spk ? 8 : 10) : (spk ? 3.5 : 4.8));
     }
-    function voiceAt(f) { if (!spk || !G) return 0; var v = Math.max(0, Math.min(1, s.voice || 0)), u1 = Math.log2(Math.max(f, 1) / 850), u2 = Math.log2(Math.max(f, 1) / 2400); return v * (1.4 * Math.exp(-0.5 * u1 * u1) + 2.2 * Math.exp(-0.5 * u2 * u2)); }
     function hearAt(f) { return h ? atLog(h.f, h.g, f) * ramp(f, h.f[0] / 1.6, h.f[0]) * (1 - ramp(f, 14000, 18000)) : 0; }
     var target = EQ_GRID.map(function (f) { return Math.max(-10, Math.min(10, loudAt(f) + hearAt(f))); });
     // surplus d'énergie (au-dessus de 150 Hz) sur un spectre de film : rose, et plus pauvre au-dessus de 2 kHz
@@ -660,15 +683,21 @@
     for (var i = 0; i < EQ_GRID.length; i++) if (EQ_GRID[i] >= 150 && EQ_GRID[i] <= 16000) {
       var wf = EQ_GRID[i] > 2000 ? 2000 / EQ_GRID[i] : 1; e += wf * Math.pow(10, R[i] / 10); n += wf;
     }
-    // Le grave des haut-parleurs est rendu par ses harmoniques (grave virtuel) : à bas volume on les
-    // remonte un peu plus que l'égaliseur ne le fait déjà à 200 Hz (au plus +3 dB).
-    var vb = G && spk ? Math.min(3, Math.max(0, 0.4 * (atLog(ISO_F, G, 80) - atLog(ISO_F, G, 200)))) : 0;
+    var vbScale = (isNextTone && spk) ? 0.55 : 0.4;
+    var vbCap = (isNextTone && spk) ? 4.2 : 3.0;
+    var vb = G && spk ? Math.min(vbCap, Math.max(0, vbScale * (atLog(ISO_F, G, 80) - atLog(ISO_F, G, 200)))) : 0;
     function fmt(v) { return (v < -0.05 ? "−" : "+") + Math.abs(v).toFixed(1).replace(".", ","); }
-    var txt = (spk ? "HiFi · haut-parleurs" : "HiFi · sortie externe") + " · volume " + fmt(+s.vol || 0) + " dB · son plein : " +
+    var txt = (spk ? "HiFi · haut-parleurs" : "HiFi · sortie externe") + " · volume " + fmt(volDb) + " dB · son plein : " +
       (G ? "grave " + fmt(loudAt(spk ? 200 : 100)) + " dB, aigu " + fmt(loudAt(12500)) + " dB" + (vb > 0.05 ? ", grave virtuel " + fmt(vb) + " dB" : "")
          : (s.loud === false ? "coupé" : "inutile à ce volume")) +
       " · écoute perso : " + (h ? "oui" : (spk ? "non" : "non (casque)"));
-    return { g: g, pdb: 10 * Math.log10(e / n), vb: vb, txt: txt, target: target, resp: R };
+    var res = { g: g, pdb: 10 * Math.log10(e / n), vb: vb, txt: txt, target: target, resp: R };
+    if (designToneCacheKeys.length >= 64) {
+      delete designToneCache[designToneCacheKeys.shift()];
+    }
+    designToneCacheKeys.push(cacheKey);
+    designToneCache[cacheKey] = res;
+    return res;
   }
 
   // Variante simple si les modules sont interdits : centre renforcé, côtés baissés dans la zone des voix.
@@ -1899,7 +1928,7 @@ pico.instantiate_detection_memory = function(size)
     var v = null; try { v = window.localStorage.getItem("auracine.render"); } catch (e) {}
     return ["auto","speakers","headphones","reference"].indexOf(v) >= 0 ? v : "speakers";
   }
-  function installMotionControl(video, ac, source, programme, setSolo, envelopeMix, motionBus, aheadFrames) {
+  function installMotionControl(video, ac, source, programme, setSolo, envelopeMix, motionBus, aheadFrames, onAheadChange) {
     var preference = motionPreferences.get(video);
     if (!preference) {
       preference = {mixed: traverseeDefault(), solo: false, render: renderDefault()};
@@ -2488,6 +2517,7 @@ pico.instantiate_detection_memory = function(size)
       preference.solo = preference.mixed = false;
       rendering = "off";
       setSolo(false);
+      if (onAheadChange) onAheadChange(false);
       status("Traversée indisponible sur ce lecteur");
       updateTrackingControl();
     }
@@ -2499,6 +2529,7 @@ pico.instantiate_detection_memory = function(size)
         if (closed || !visible || !(preference.solo || preference.mixed)) return;
         if (!ok) { fail(); return; }
         try {
+          if (onAheadChange) onAheadChange(true);
           holdHead(); node = new AudioWorkletNode(ac, "stereo-motion", { numberOfInputs: 1, numberOfOutputs: envelopeMix ? (motionBus ? 3 : 2) : 1, outputChannelCount: envelopeMix ? (motionBus ? [2, 1, 6] : [2, 1]) : [2], channelCount: 2, channelCountMode:"explicit", channelInterpretation:"speakers", processorOptions: {correctionOnly:true, lookahead:aheadFrames} });
           node.onprocessorerror = fail;
           var reasons = {
@@ -2732,6 +2763,7 @@ pico.instantiate_detection_memory = function(size)
         else if (preference.solo) { preference.solo = false; preference.mixed = true; }
         else preference.mixed = !preference.mixed;
         try { window.localStorage.setItem("auracine.traversee", preference.mixed || preference.solo ? "1" : "0"); } catch (e) {}
+        if (onAheadChange) onAheadChange(preference.mixed || preference.solo);
         updateTrackingControl();
       },
       select: function (selected) {
@@ -2829,9 +2861,9 @@ pico.instantiate_detection_memory = function(size)
         }
       });
       programme = gain(ac, 1);
-      // Utiliser le même retard pour le programme et pour la correction de la Traversée.
+      // Retard d'anticipation nul tant que la Traversée vidéo est éteinte (-6 ms de latence lip-sync réelle).
       var aheadDelay = ac.createDelay(0.05);
-      aheadDelay.delayTime.value = aheadLat;
+      aheadDelay.delayTime.value = 0;
       source.connect(aheadDelay); aheadDelay.connect(programme);
       soloOut = gain(ac, 0);
       soloOut.channelCount = 2;
@@ -2839,7 +2871,9 @@ pico.instantiate_detection_memory = function(size)
       soloOut.channelInterpretation = "speakers";
       programme.connect(soloOut);
       soloOut.connect(ac.destination);
-      motion = installMotionControl(el, ac, source, programme, setSolo, envelopeControl, motionBus, aheadFrames);
+      motion = installMotionControl(el, ac, source, programme, setSolo, envelopeControl, motionBus, aheadFrames, function (needAhead) {
+        glide(ac, aheadDelay.delayTime, needAhead ? aheadLat : 0, 0.04);
+      });
     }
     function routeBranch(branch, attached) {
       if (!branch || branch.attached === attached) return;
@@ -3113,11 +3147,12 @@ pico.instantiate_detection_memory = function(size)
     } else {
       // Laisse le passThrough direct sans clic ni saut de latence pendant la fin du chargement des worklets (une seule transition propre).
       loading = true;
+      var bootLimitMs = el.paused ? 1000 : 450;
       var bootTimer = setTimeout(function () {
         if (closed || current) return;
         loading = false;
         bootInitialBranch(workletsLoaded);
-      }, 1500);
+      }, bootLimitMs);
       loadWorklets().then(function (ok) {
         clearTimeout(bootTimer);
         loading = false;
@@ -3550,6 +3585,9 @@ pico.instantiate_detection_memory = function(size)
     }
     if (panel.respBtn) {
       panel.respBtn.hidden = !showPro;
+    }
+    if (panel.nightBtn) {
+      panel.nightBtn.hidden = !showPro;
     }
     if (panel.voiceBassWrap) {
       panel.voiceBassWrap.hidden = !showPro;

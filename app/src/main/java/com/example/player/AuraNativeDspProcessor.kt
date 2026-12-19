@@ -63,6 +63,7 @@ class AuraNativeDspProcessor(
         val room: Float = 0.50f,
         val cinema: Boolean = false,
         val loud: Boolean = true,
+        val nightMode: Boolean = false,
         val heightSound: Boolean = true,
         val calVoiceBody: Float = 1.00f,
         val calSighDetail: Float = 1.00f,
@@ -123,6 +124,7 @@ class AuraNativeDspProcessor(
                     room = settings.room,
                     cinema = settings.cinema,
                     loud = settings.loud,
+                    nightMode = settings.nightMode,
                     heightSound = settings.heightSound,
                     calVoiceBody = settings.calVoiceBody,
                     calSighDetail = settings.calSighDetail,
@@ -501,8 +503,15 @@ class AuraNativeDspProcessor(
         } else {
             0.0
         }
+        val deepLowVolNative = if (isNextOrCustom && !isExternalEffective && cfg.loud) {
+            (((-18f - cfg.volumeDb) / 14f).coerceIn(0f, 1f)).toDouble()
+        } else {
+            0.0
+        }
         val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact * lk.subMul *
-            (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0)
+            (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0) *
+            (1.0 + 0.22 * deepLowVolNative) *
+            (if (isNextOrCustom && cfg.nightMode) 0.90 else 1.0)
         val punchScale = (0.08 + 0.26 * cfg.punch.toDouble()) * effSubImpact * lk.punchMul * tuneBurstFactor
         val midGain = if (isNextOrCustom) modeProfile.midBaseGain * lk.midMul else modeProfile.midBaseGain
         val fdnPollLp = 1.0 - exp(-2.0 * PI * lk.fdnCutHz / sampleRateHz)

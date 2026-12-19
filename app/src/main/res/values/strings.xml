@@ -231,4 +231,5 @@
     <string name="studio_drawer_video_web_title">Image &amp; Navigateur</string>
     <string name="studio_drawer_expand">Déplier la section</string>
     <string name="studio_drawer_collapse">Replier la section</string>
+    <string name="toggle_night_mode">Nuit douce (voix calmes, pics apaisés)</string>
 </resources>

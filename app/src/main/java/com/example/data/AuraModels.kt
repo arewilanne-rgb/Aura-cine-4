@@ -130,6 +130,7 @@ data class AuraSettings(
     val impactBodyMs: Float = 75.0f, // 40..120 ms low-end impact tail body
     val deviceProfile: AuraDeviceProfile = AuraDeviceProfile.AUTO,
     val loud: Boolean = true,
+    val nightMode: Boolean = false,
     val reliefStrong: Boolean = false,
     val dolbyEnv: Boolean = true,
     val dolbyFit: Boolean = true,
