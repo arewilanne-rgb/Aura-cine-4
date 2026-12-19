@@ -45,6 +45,8 @@ class SubBass : DspStage {
     private var subLimRel = 0.0005
     private var excAtk = 0.0026; private var excRel = 0.00022
     private var bassSenseAtk = 0.0017; private var bassSenseRel = 0.00025
+    private var postImpactHoldDecay = 0.9998
+    private var subBreathAtk = 0.0009; private var subBreathRel = 0.0035
 
     private var fastEnv = 0.0
     private var medEnv = 0.0
@@ -55,6 +57,8 @@ class SubBass : DspStage {
     private var hfFrontHold = 0.0
     private var impactAtkEnv = 0.0
     private var impactBodyEnv = 0.0
+    private var postImpactPeak = 0.0
+    private var subBreathDuck = 0.0
     private var subArticFast = 0.0
     private var subArticSlow = 0.0
     private var subArticEnv = 0.0
@@ -119,6 +123,9 @@ class SubBass : DspStage {
         excRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.095))
         bassSenseAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
         bassSenseRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.085))
+        postImpactHoldDecay = exp(-1.0 / (sampleRateHz * l4.POST_IMPACT_BREATH_MS * 0.001))
+        subBreathAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.022))
+        subBreathRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
 
         cachedAttackMs = -1.0
         cachedBodyMs = -1.0
@@ -144,6 +151,7 @@ class SubBass : DspStage {
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
+        postImpactPeak = 0.0; subBreathDuck = 0.0
         subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0
         excursionEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
         subLimGain = 1.0
@@ -353,7 +361,22 @@ class SubBass : DspStage {
         } else {
             0.0
         }
-        val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim + impactTransientExtra
+        // Post-impact sub breathing (~130 ms recovery window on Next/Custom speakers; 0 on steady music/double-bass/new hits)
+        if (spkNext) {
+            val decayedPeak = postImpactPeak * postImpactHoldDecay
+            postImpactPeak = if (impactBodyEnv > decayedPeak) impactBodyEnv else decayedPeak
+            val hasRecentImpact = smoothStep(0.18, 0.55, postImpactPeak)
+            val lullDrop = smoothStep(0.15, 0.65, 1.0 - impactBodyEnv / (postImpactPeak + 1e-4))
+            val noNewHit = 1.0 - smoothStep(0.08, 0.25, impactAtkEnv)
+            val musProt = (1.0 - 0.85 * doubleBassW) * (1.0 - 0.80 * frame.musicPureScore)
+            val breathTgt = l4.POST_IMPACT_BREATH_DEPTH * hasRecentImpact * lullDrop * noNewHit * musProt
+            subBreathDuck += (if (breathTgt > subBreathDuck) subBreathAtk else subBreathRel) * (breathTgt - subBreathDuck)
+        } else {
+            postImpactPeak *= 0.98
+            subBreathDuck *= 0.98
+        }
+        val crescSubMul = if (isNextOrCustom) (1.0 + 0.06 * frame.sceneCrescendo) else 1.0
+        val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim * (1.0 - subBreathDuck) * crescSubMul + impactTransientExtra
         val subEffL = subCleanL * subDriveMul
         val subEffR = subCleanR * subDriveMul
         var quadEff = quadHarm

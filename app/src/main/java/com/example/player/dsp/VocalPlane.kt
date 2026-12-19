@@ -45,11 +45,17 @@ class VocalPlane : DspStage {
     private var sibRelNext = 0.00065
     private var tensionAtk = 0.0012
     private var tensionRel = 0.00015
+    private var sceneArcAlpha = 0.0000083
+    private var sceneFastAlpha = 0.000035
 
     private var speechEnv = 0.0
     private var midEnvSlow = 0.0
     private var centerPurityEnv = 0.0
     private var autoMusicEnv = 0.0
+    private var sceneEnergySlow = 0.0
+    private var sceneEnergyFast = 0.0
+    private var sceneIntimacy = 0.0
+    private var sceneCrescendo = 0.0
     private var charLevelGainSm = 1.0
     private var grainEnv = 0.0
     private var sibEnv = 0.0
@@ -82,6 +88,8 @@ class VocalPlane : DspStage {
         sibRelNext = 1.0 - exp(-1.0 / (sampleRateHz * l1.SIB_REL_SEC_NEXT))
         tensionAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
         tensionRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
+        sceneArcAlpha = 1.0 - exp(-1.0 / (sampleRateHz * l1.SCENE_ARC_TC_SEC))
+        sceneFastAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.600))
         midSpeechBand.setBandPass(sampleRateHz, l1.SPEECH_BP_HZ, l1.SPEECH_BP_Q)
         midVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
         sideVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
@@ -113,6 +121,10 @@ class VocalPlane : DspStage {
         midEnvSlow = 0.0
         centerPurityEnv = 0.0
         autoMusicEnv = 0.0
+        sceneEnergySlow = 0.0
+        sceneEnergyFast = 0.0
+        sceneIntimacy = 0.0
+        sceneCrescendo = 0.0
         charLevelGainSm = 1.0
         grainEnv = 0.0
         sibEnv = 0.0
@@ -268,6 +280,32 @@ class VocalPlane : DspStage {
         frame.autoRoomMul = if (frame.isAutoLook) 1.0 + 0.10 * autoMusicEnv else 1.0
         frame.autoPunchMul = if (frame.isAutoLook) 1.0 + 0.12 * (1.0 - vocGate) else 1.0
 
+        // Slow 2.5 s narrative scene arc (Next/Custom only; 0.0 on V66/CURRENT):
+        // smoothly distinguishes intimate dialogue from orchestral/action crescendo without pumping.
+        if (frame.isNextOrCustom) {
+            val sceneInst = absMidVoc + absSide
+            sceneEnergyFast += sceneFastAlpha * (sceneInst - sceneEnergyFast)
+            sceneEnergySlow += sceneArcAlpha * (sceneInst - sceneEnergySlow)
+            val instIntimacy = vocGate *
+                smoothStep(0.002, 0.015, midEnvSlow) *
+                (1.0 - smoothStep(0.055, 0.16, midEnvSlow)) *
+                (1.0 - smoothStep(0.18, 0.45, 1.0 - centerPurityEnv))
+            val instCresc = smoothStep(1.12, 1.55, sceneEnergyFast / (sceneEnergySlow + 0.006)) *
+                smoothStep(0.015, 0.075, sceneEnergyFast) *
+                (1.0 - 0.75 * vocGate)
+            sceneIntimacy += sceneArcAlpha * (instIntimacy - sceneIntimacy)
+            sceneCrescendo += sceneArcAlpha * (instCresc - sceneCrescendo)
+            frame.sceneIntimacy = sceneIntimacy
+            frame.sceneCrescendo = sceneCrescendo
+        } else {
+            sceneEnergySlow *= 0.995
+            sceneEnergyFast *= 0.995
+            sceneIntimacy *= 0.995
+            sceneCrescendo *= 0.995
+            frame.sceneIntimacy = 0.0
+            frame.sceneCrescendo = 0.0
+        }
+
         // 100%-series Center Plane vocal shaping
         var midOut = midVoiceChest.process(mid)
         midOut = midVoiceWarmth.process(midOut)
@@ -307,7 +345,10 @@ class VocalPlane : DspStage {
                 // Homogeneous degree-1 harmonic: preserves 100% of whisper-to-shout theater dynamics
                 val evenGrain = midGrainDcHp.process((uGrain * uGrain - 0.5) * 0.5 * grainEnv)
                 val grainFloor = smoothStep(0.0012, 0.0045, grainEnv)
-                l1.GRAIN_MIX * vocGate * grainFloor * evenGrain
+                val grainDynScale = l1.GRAIN_WHISPER_SCALE -
+                    (l1.GRAIN_WHISPER_SCALE - l1.GRAIN_SHOUT_SCALE) *
+                    smoothStep(l1.GRAIN_ENV_LO, l1.GRAIN_ENV_HI, grainEnv)
+                l1.GRAIN_MIX * grainDynScale * vocGate * grainFloor * evenGrain
             } else {
                 grainEnv *= 0.98
                 0.0

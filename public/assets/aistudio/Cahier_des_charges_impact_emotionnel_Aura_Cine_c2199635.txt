@@ -1,0 +1,162 @@
+================================================================================
+CAHIER DES CHARGES — IMPACT ÉMOTIONNEL IMMERSIF (AuraCiné)
+À transmettre à une autre IA de développement. Date : 19/12/2026.
+================================================================================
+
+1. CONTEXTE
+-----------
+AuraCiné est une application Android (Kotlin / Jetpack Compose / Media3 ExoPlayer)
+pour Samsung Galaxy Tab S8 Ultra : navigateur intégré (WebView) + lecteur natif,
+avec un moteur de traitement audio « Ciné HiFi / Traversée stéréo ».
+Le moteur existe en DEUX implémentations qui doivent rester en parité :
+  - Natif Kotlin : app/src/main/java/com/example/player/AuraNativeDspProcessor.kt
+    + package app/src/main/java/com/example/player/dsp/ (DspChain, VocalPlane,
+    SidePlane, SubBass, Spatial, Limiter, StftDialogueAnalyzer, DspTuning, ...)
+  - WebView JS : app/src/main/assets/aura/01..05-*.js (worklets), constantes
+    partagées dans app/src/main/assets/aura/dsp-constants.json
+
+Dépôt : https://github.com/arewilanne-rgb/Aura-cine-4
+Branche à utiliser comme base : latest-apk (commit du 19/12/2026,
+« ci: publish debug APK to GitHub Releases »).
+
+Objectif artistique de l'utilisateur : un rendu fort, spectaculaire et
+émotionnel. Des basses ou une voix appuyées sont acceptables tant qu'il n'y a
+aucune fatigue d'écoute. Appareil principal : haut-parleurs internes de la
+Tab S8 Ultra (tablette sur support) ; le casque est secondaire.
+
+2. CONTRAINTES ABSOLUES (ne jamais les casser)
+----------------------------------------------
+C1. Les modes v66 (Pur) et Actuel doivent rester strictement invariants
+    (dérive <= 1e-5). Toute modification se limite à calMode >= 2
+    (Aura Next, Heritage, Sur-Mesure / Custom).
+C2. Zéro allocation mémoire sur le fil audio ; +0 échantillon de latence.
+C3. Parité Kotlin / JS : toute modification DSP doit être faite dans les deux.
+C4. Heritage : nextVoiceSpkMix === 0 et GRAIN_MIX = 0 (exigé par
+    scripts/test-heritage.cjs).
+C5. Velvet 68/32 (réflexions précoces / traîne) préservé (check-immersion.cjs).
+C6. Pas de fatigue : plafonds de clarté (+2,2 dB) et de présence (+3,8 dB) en
+    Next/Custom, creux dynamique de tension à 3,35 kHz — ne pas les relever.
+    Ne pas monter le niveau global de plus de 1 à 2 dB.
+C7. Ne jamais modifier les profils V66 / CURRENT (empreintes dorées vérifiées
+    par scripts/dsp-impact-report.mjs --check).
+C8. Les constantes vont dans DspTuning.kt (const val) et dsp-constants.json,
+    regroupées par boucle de couplage (L1..L7, voir docs/DSP-MAINTENANCE-MATRIX.md).
+
+3. ÉTAT MESURÉ (19/12/2026)
+---------------------------
+Les tests Node (moteur WebView) passent tous sur la branche latest-apk :
+  - node scripts/dsp-impact-report.mjs --check : 16 réussis, 0 échec,
+    V66 et CURRENT invariants (dérive 0,00).
+  - node scripts/test-heritage.cjs : OK (44,1 / 48 / 96 kHz).
+  - node scripts/check-immersion.cjs : 3/3 (Velvet 68,0 / 32,0 %).
+  - node scripts/test-web-dsp.mjs : 35/35.
+  - node scripts/check-real-wavs.mjs : 13/13 (3 enregistrements réels).
+Le moteur natif Kotlin n'a pas pu être compilé ni testé dans l'environnement
+d'analyse (pas d'Android SDK). Les tests Gradle (./gradlew testDebugUnitTest)
+sont donc à exécuter par l'IA ou le développeur qui prend ce cahier.
+
+Points faibles mesurés sur les enregistrements réels (check-real-wavs.mjs) :
+  - Personnalisé 3, mode Next : chute de crête de 5,5 dB sur le passage
+    équilibré 0-22 s (seuil du test : 6 dB) -> l'immersion est rognée aux
+    moments les plus forts.
+  - Gain sharing (minShHi) tombe à 0,28-0,33 sur les passages dynamiques de
+    Personnalisé 3 et à 0,50-0,62 en custom+Emotion sur Personnalisé 1 / 2.
+    Le renfort d'immersion se fait donc largement écraser par le limiteur final.
+  - Le gain A/B BS.1770 de compensation est d'environ -4,6 à -5,8 dB en Next.
+
+4. AMÉLIORATIONS DEMANDÉES (par ordre de priorité)
+--------------------------------------------------
+
+4.1 LIBÉRER L'IMMERSION SOUS LE LIMITEUR (priorité 1)
+  Problème : le gain sharing (computeGainShare / Limiter) réduit trop le renfort
+  sur les climax.
+  À faire :
+  a) Diagnostiquer pourquoi minShHi tombe à ~0,28 sur Personnalisé 3
+     (quelle bande, quel étage ajoute trop, quel plafond est atteint).
+  b) Budget de headroom par bande (grave / médium / aigu) : un climax chargé en
+     grave ne doit pas priver les aigus (air, largeur) de marge. S'appuyer sur
+     le séparateur LR4 3 bandes existant (LinkwitzRiley4BandSplitter).
+  c) « Bonus de climax » : quand voix + musique + impact montent ensemble,
+     autoriser +1 à +2 dB de crête sur 300-800 ms, puis retour progressif
+     (sans pompage, sans clic).
+  Cible mesurable : chute de crête (crestDrop) en Next <= 3,5 dB sur le passage
+  équilibré de Personnalisé 3 et minShHi >= 0,55 sur les passages dynamiques,
+  sans dépasser pk 0,895 ni soft-clip > 0,02 %.
+
+4.2 ARC ÉMOTIONNEL DE LA SCÈNE (priorité 2)
+  Aujourd'hui les « looks » (Emotion, Action, Auto...) sont statiques.
+  Ajouter un suivi lent de l'arc de la scène à partir de signaux déjà calculés
+  (énergie lente, largeur stéréo, harmonicité / speechProb, musicPureScore) :
+  - Intimité (voix faible, peu d'énergie) : plus de proximité, d'air et de
+    chaleur, moins d'ambiance latérale.
+  - Montée (crescendo) : ouverture progressive de la largeur et du grave sur
+    2 à 4 s (pas de saut).
+  - Relâchement (fin de réplique ou d'impact) : bref « souffle » de réverbération
+    sur 200-400 ms.
+  Contraintes : lissage obligatoire, zéro allocation, uniquement Next/Custom.
+
+4.3 VOIX PLUS CHARNELLE SANS FATIGUE (priorité 3)
+  - Ne PAS relever la présence 2-3 kHz (c'est ce que l'addendum de calibrage
+    vocal corrige).
+  - Grain pair faible dépendant de l'intensité (plus présent en chuchotement
+    qu'en cri), avec 0,0 au casque et sur Heritage.
+  - Compression parallèle très douce (~1,2:1) limitée à la bande 150-500 Hz pour
+    tenir les voix faibles sans écraser la dynamique globale.
+
+4.4 GRAVE ET IMPACTS : LE CORPS PLUS QUE LE NIVEAU (priorité 4)
+  - Préréglages attaque/corps par look (ex. Action : attaque 5 ms / corps 90 ms ;
+    Emotion : attaque 8 ms / corps 60 ms), via impactAttackMs (3-10) et
+    impactBodyMs (40-120) déjà existants.
+  - « Respiration » après un gros impact : le grave se retire 100-150 ms puis
+    revient, pour le coup de poing suivi d'espace.
+  - Conserver le veto anti-riser et le vérificateur > 2 kHz.
+
+4.5 ESPACE : MOUVEMENT ET PROFONDEUR (priorité 5)
+  - Très lente dérive de l'ambiance (< 0,05 Hz) pour de la vie sans effet audible.
+  - Réflexions précoces dépendantes de la scène (plus de profondeur en extérieur,
+    plus serré en intérieur), sans toucher aux poids Velvet 68/32.
+  - Casque : extériorisation HRIR progressive en début de lecture puis stable.
+  - Garder le halo de pièce proche (midEarlyFloor 0,12-0,18) et la traîne FDN > 30 ms
+    à 0 % sur le plan voix.
+
+4.6 MÉTRIQUES DE « PLAISIR » DANS LES TESTS (priorité 6)
+  Ajouter à scripts/check-real-wavs.mjs (et si possible aux tests Kotlin) :
+  - rapport voix / ambiance pendant les dialogues ;
+  - montée de la largeur stéréo pendant les crescendos ;
+  - contraste de loudness à court terme entre scènes calmes et fortes.
+  Chaque amélioration doit prouver un gain sur ces métriques SANS dégrader les
+  garde-fous existants (saturation, crête, dérive v66/Actuel).
+
+5. À NE PAS FAIRE
+-----------------
+- Ne pas remplacer AuraNativeDspProcessor.kt ni le DSP par un fichier complet
+  « optimisé » : cela écraserait l'architecture modulaire actuelle.
+- Ne pas augmenter la présence 2-3 kHz ni le niveau global.
+- Ne pas ajouter de dépendance ni d'allocation sur le fil audio.
+- Ne pas committer de WAV volumineux ni d'extraits de films dans Git
+  (le WAV de 22 Mo et la capture présents sur latest-apk devraient être sortis
+  du dépôt ou passés en Git LFS).
+
+6. VALIDATION OBLIGATOIRE AVANT LIVRAISON
+-----------------------------------------
+Exécuter, tout doit être au vert :
+  node scripts/dsp-impact-report.mjs --check
+  node scripts/test-heritage.cjs
+  node scripts/check-immersion.cjs
+  node scripts/test-web-dsp.mjs
+  node scripts/check-real-wavs.mjs
+  ./gradlew testDebugUnitTest
+Puis comparer avant / après (même sortie de check-real-wavs.mjs) et rapporter :
+crestDrop, minShHi, pk, soft-clip et gain A/B pour chaque enregistrement et chaque
+mode (v66, next, custom+Emotion, custom+Action).
+Écoute finale sur la Tab S8 Ultra : chuchotement intime rond avec air de pièce
+(pas d'effet cabine), cri émotionnel sans dureté, impact avec corps et respiration,
+dialogue sous musique net, aucune fatigue après 20 minutes.
+
+7. LIVRABLES ATTENDUS
+---------------------
+- Patchs Kotlin et JS en parité, constantes dans DspTuning.kt et dsp-constants.json.
+- Tests ajoutés ou mis à jour (Kotlin et Node).
+- Tableau avant / après des mesures du point 6.
+- Court journal des choix (constantes ajoutées, raisons, risques).
+================================================================================

@@ -591,9 +591,11 @@ class AuraNativeDspProcessor(
             0.0
         }
 
-        // Update split impact timing envelopes
-        val atkMs = cfg.impactAttackMs.toDouble().coerceIn(3.0, 10.0)
-        val bodyMs = cfg.impactBodyMs.toDouble().coerceIn(40.0, 120.0)
+        // Update split impact timing envelopes (per-Look defaults on Next/Custom when user hasn't customized sliders)
+        val rawAtk = cfg.impactAttackMs.toDouble()
+        val rawBody = cfg.impactBodyMs.toDouble()
+        val atkMs = (if (isNextOrCustom && kotlin.math.abs(rawAtk - 6.0) < 0.05) lk.defaultImpactAttackMs else rawAtk).coerceIn(3.0, 10.0)
+        val bodyMs = (if (isNextOrCustom && kotlin.math.abs(rawBody - 75.0) < 0.5) lk.defaultImpactBodyMs else rawBody).coerceIn(40.0, 120.0)
         chain.subBass.updateImpactTimes(atkMs, bodyMs)
 
         // Populate block-level invariants on DspFrame

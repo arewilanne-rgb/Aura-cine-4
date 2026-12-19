@@ -123,6 +123,10 @@ function runSlice(WorkletClass, wav, startSec, durSec, mode, lookMode, balanceLR
 
   let inSq = 0, outSq = 0, inPk = 0, outPk = 0, softCnt = 0, totS = 0;
   let minShHi = 1, dlgActive = 0, maxDlg = 0, blocks = 0;
+  let vocMidSq = 0, vocSideSq = 0, vocBlocks = 0;
+  const winRmsDb = [], winWidthDb = [];
+  let accPwr = 0, accMid = 0, accSide = 0, accCnt = 0;
+  const winBlocks = 37; // ~99 ms short-term perceptual window @ 48 kHz
   const inL = new Float32Array(128), inR = new Float32Array(128);
   const outL = new Float32Array(128), outR = new Float32Array(128);
   const warmup = Math.floor(wav.sr * 1.0);
@@ -134,11 +138,17 @@ function runSlice(WorkletClass, wav, startSec, durSec, mode, lookMode, balanceLR
     }
     proc.process([[inL, inR]], [[outL, outR]], params);
     if (i >= warmup) {
+      let blkMid = 0, blkSide = 0, blkOut = 0;
       for (let k = 0; k < 128; k++) {
         const il = inL[k], ir = inR[k], ol = outL[k], or_ = outR[k];
         assert.ok(Number.isFinite(ol) && Number.isFinite(or_), `Non-finite output sample in ${mode}`);
         inSq += il * il + ir * ir;
-        outSq += ol * ol + or_ * or_;
+        const o2 = ol * ol + or_ * or_;
+        outSq += o2;
+        blkOut += o2;
+        const m = 0.5 * (ol + or_), sd = 0.5 * (ol - or_);
+        blkMid += m * m;
+        blkSide += sd * sd;
         const ip = Math.max(Math.abs(il), Math.abs(ir));
         const op = Math.max(Math.abs(ol), Math.abs(or_));
         if (ip > inPk) inPk = ip;
@@ -150,12 +160,44 @@ function runSlice(WorkletClass, wav, startSec, durSec, mode, lookMode, balanceLR
       if (proc.shareHi < minShHi) minShHi = proc.shareHi;
       if (proc.dlgConf > maxDlg) maxDlg = proc.dlgConf;
       if (proc.dlgConf > 0.20) dlgActive++;
+      if (proc.dlgConf > 0.15) {
+        vocMidSq += blkMid;
+        vocSideSq += blkSide;
+        vocBlocks++;
+      }
+      accPwr += blkOut;
+      accMid += blkMid;
+      accSide += blkSide;
+      accCnt++;
+      if (accCnt >= winBlocks) {
+        const wRmsDb = 10 * Math.log10(accPwr / (accCnt * 256) + 1e-12);
+        if (wRmsDb > -48) {
+          winRmsDb.push(wRmsDb);
+          winWidthDb.push(10 * Math.log10((accSide + 1e-12) / (accMid + 1e-12)));
+        }
+        accPwr = 0; accMid = 0; accSide = 0; accCnt = 0;
+      }
     }
   }
   const inRms = Math.sqrt(inSq / (totS * 2));
   const outRms = Math.sqrt(outSq / (totS * 2));
   const inCrest = 20 * Math.log10((inPk + 1e-9) / (inRms + 1e-9));
   const outCrest = 20 * Math.log10((outPk + 1e-9) / (outRms + 1e-9));
+  let dynContrastDb = 0, crescWidthDb = 0;
+  if (winRmsDb.length >= 4) {
+    const order = winRmsDb.map((v, idx) => ({ v, w: winWidthDb[idx] })).sort((a, b) => a.v - b.v);
+    const p10 = order[Math.floor(order.length * 0.10)].v;
+    const p90 = order[Math.min(order.length - 1, Math.floor(order.length * 0.90))].v;
+    dynContrastDb = p90 - p10;
+    const q = Math.max(1, Math.floor(order.length * 0.25));
+    let calmW = 0, loudW = 0;
+    for (let j = 0; j < q; j++) {
+      calmW += order[j].w;
+      loudW += order[order.length - 1 - j].w;
+    }
+    crescWidthDb = (loudW - calmW) / q;
+  }
+  const vocAmbDb = vocBlocks > 0 ? 10 * Math.log10((vocMidSq + 1e-12) / (vocSideSq + 1e-12)) : null;
   return {
     dRms: 20 * Math.log10((outRms + 1e-9) / (inRms + 1e-9)),
     crestDrop: inCrest - outCrest,
@@ -165,6 +207,9 @@ function runSlice(WorkletClass, wav, startSec, durSec, mode, lookMode, balanceLR
     dlgPct: (dlgActive / Math.max(1, blocks)) * 100,
     maxDlg,
     abDb: proc.abGainDb || 0,
+    vocAmbDb,
+    crescWidthDb,
+    dynContrastDb,
   };
 }
 
@@ -191,15 +236,16 @@ for (const c of CASES) {
   console.log(`\n[WAV] ${c.label}`);
   for (const m of MODES) {
     const r = runSlice(WorkletClass, wav, c.start, c.dur, m.mode, m.look, false);
+    const vocStr = r.vocAmbDb === null ? "  n/a" : `${r.vocAmbDb.toFixed(1).padStart(5)}`;
     console.log(
-      `  ${m.name.padEnd(9)} dRms=${r.dRms.toFixed(2).padStart(5)} dB | crestDrop=${r.crestDrop.toFixed(2).padStart(5)} dB | pk=${r.outPk.toFixed(4)} | soft=${r.softPct.toFixed(3)}% | minShHi=${r.minShHi.toFixed(2)} | ab=${r.abDb.toFixed(2)} dB`
+      `  ${m.name.padEnd(9)} dRms=${r.dRms.toFixed(2).padStart(5)} dB | crestDrop=${r.crestDrop.toFixed(2).padStart(5)} dB | pk=${r.outPk.toFixed(4)} | soft=${r.softPct.toFixed(3)}% | minShHi=${r.minShHi.toFixed(2)} | ab=${r.abDb.toFixed(2)} dB | dyn=${r.dynContrastDb.toFixed(1)} dB | crescW=${r.crescWidthDb.toFixed(1)} dB | vocAmb=${vocStr} dB`
     );
     assert.ok(r.outPk <= 0.895, `${c.label} ${m.name}: output peak ${r.outPk.toFixed(4)} exceeds 0.895`);
     assert.ok(r.softPct <= 0.02, `${c.label} ${m.name}: soft-clip ${r.softPct.toFixed(3)}% exceeds 0.02%`);
     if (m.mode === "next" || m.mode === "custom") {
       assert.ok(r.dRms <= 6.0, `${c.label} ${m.name}: loudness runaway dRms=${r.dRms.toFixed(2)} dB > 6.0 dB`);
       assert.ok(r.crestDrop <= 3.0, `${c.label} ${m.name}: crest collapse ${r.crestDrop.toFixed(2)} dB > 3.0 dB`);
-      assert.ok(r.minShHi >= 0.22, `${c.label} ${m.name}: spatial collapse minShHi=${r.minShHi.toFixed(2)} < 0.22`);
+      assert.ok(r.minShHi >= 0.45, `${c.label} ${m.name}: spatial collapse minShHi=${r.minShHi.toFixed(2)} < 0.45`);
     }
     passed++;
   }
@@ -208,12 +254,14 @@ for (const c of CASES) {
 // Balanced-channel real speech & cinema mix check on Personnalis_3 (removes room-mic L/R +13 dB offset)
 const wav3 = readWav("public/assets/aistudio/Personnalis__3_81a41ee3.wav");
 const balNext = runSlice(WorkletClass, wav3, 0, 22, "next", 0, true);
+const balVocStr = balNext.vocAmbDb === null ? "n/a" : `${balNext.vocAmbDb.toFixed(1)} dB`;
 console.log(
-  `\n[WAV Balanced] Personnalis_3 (0-22s, L/R balanced) next: dRms=${balNext.dRms.toFixed(2)} dB | crestDrop=${balNext.crestDrop.toFixed(2)} dB | pk=${balNext.outPk.toFixed(4)} | soft=${balNext.softPct.toFixed(3)}% | minShHi=${balNext.minShHi.toFixed(2)} | dlgPct=${balNext.dlgPct.toFixed(1)}% (max=${balNext.maxDlg.toFixed(3)})`
+  `\n[WAV Balanced] Personnalis_3 (0-22s, L/R balanced) next: dRms=${balNext.dRms.toFixed(2)} dB | crestDrop=${balNext.crestDrop.toFixed(2)} dB | pk=${balNext.outPk.toFixed(4)} | soft=${balNext.softPct.toFixed(3)}% | minShHi=${balNext.minShHi.toFixed(2)} | dlgPct=${balNext.dlgPct.toFixed(1)}% (max=${balNext.maxDlg.toFixed(3)}) | dyn=${balNext.dynContrastDb.toFixed(1)} dB | crescW=${balNext.crescWidthDb.toFixed(1)} dB | vocAmb=${balVocStr}`
 );
 assert.ok(balNext.outPk <= 0.895, `Balanced P3 peak ${balNext.outPk.toFixed(4)} > 0.895`);
 assert.ok(balNext.softPct <= 0.02, `Balanced P3 soft-clip ${balNext.softPct.toFixed(3)}% > 0.02%`);
-assert.ok(balNext.minShHi >= 0.22, `Balanced P3 spatial headroom ${balNext.minShHi.toFixed(2)} < 0.22`);
+assert.ok(balNext.minShHi >= 0.45, `Balanced P3 spatial headroom ${balNext.minShHi.toFixed(2)} < 0.45`);
+assert.ok(balNext.crestDrop <= 3.5, `Balanced P3 crest collapse ${balNext.crestDrop.toFixed(2)} dB > 3.5 dB`);
 passed++;
 
 console.log(`\nAll ${passed} real-WAV checks passed.`);

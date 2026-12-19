@@ -11,7 +11,10 @@
       "v66ClarityHz": 1800.0,
       "presenceHz": 2350.0,
       "harshGuardHz": 3350.0,
-      "sibBpHz": 6700.0
+      "sibBpHz": 6700.0,
+      "grainMixBase": 0.020,
+      "grainWhisperBoost": 1.25,
+      "grainShoutScale": 0.55
     },
     "L1b_heritage": {
       "releaseGainDb": -6.0,
@@ -47,7 +50,9 @@
       "quadHarmBpHz": 96.0,
       "quadHarmBrickwallHz": 142.0,
       "tabletDemudHz": 235.0,
-      "tabletDemudMaxCut": 0.19
+      "tabletDemudMaxCut": 0.19,
+      "postImpactBreathMs": 130.0,
+      "postImpactBreathDepth": 0.34
     },
     "L5_sideAndSpatial": {
       "sideSubHpHz": 195.0,
@@ -68,7 +73,10 @@
       "deboxMaxCut": 0.17,
       "xtcLoGainCap": 0.66,
       "xtcHiGainCap": 0.42,
-      "xtcCombNotchDb": -2.0
+      "xtcCombNotchDb": -2.0,
+      "ambDriftHz": 0.035,
+      "ambDriftDepth": 0.03,
+      "sceneArcTcSec": 2.5
     },
     "L6_bs1770Match": {
       "refAlignGain": 1.06,
@@ -93,7 +101,9 @@
       "doseTauUpSec": 30.0,
       "doseTauDownSec": 18.0,
       "doseMaxThreshShiftDb": -1.5,
-      "doseMaxTiltDb": -1.2
+      "doseMaxTiltDb": -1.2,
+      "hiBusDynCeilMax": 1.65,
+      "climaxHeadroomBonus": 0.07
     },
     "L8_streamAdapt": {
       "actFloorDb": -42.0,

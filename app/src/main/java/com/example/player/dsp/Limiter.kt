@@ -115,6 +115,9 @@ class Limiter : DspStage {
     private var lowTrimSm = 1.0
     private var crestGuardSm = 1.0
     private var bbShareSm = 1.0
+    private var climaxBonusSm = 0.0
+    private var climaxAtkAlpha = 0.00026
+    private var climaxRelAlpha = 0.000046
 
     // DC blocker (exact 5.3 Hz cutoff across all sample rates: exp(-2*PI*5.3/fs)) & 2.0 ms predictive lookahead 4x True-Peak limiter (-1.0 dBTP)
     var dcPole: Double = exp(-2.0 * PI * 5.3 / 48000.0)
@@ -259,6 +262,8 @@ class Limiter : DspStage {
         shareAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0005))
         shareRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.032))
         crestRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.140))
+        climaxAtkAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.080))
+        climaxRelAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.450))
         finLimRelFast = 1.0 - exp(-1.0 / (sampleRateHz * l7.LIM_FAST_REL_MS * 0.001))
         finLimRelSlow = 1.0 - exp(-1.0 / (sampleRateHz * l7.LIM_SLOW_REL_MS * 0.001))
         limHoldTransitionSamples = (sampleRateHz * l7.LIM_HOLD_TRANSITION_MS * 0.001).coerceAtLeast(16.0)
@@ -324,6 +329,7 @@ class Limiter : DspStage {
         kwShelfRef.resetState(); kwHpfRef.resetState()
         kwShelfProc.resetState(); kwHpfProc.resetState()
         shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0
+        climaxBonusSm = 0.0
         dcPrevInL = 0.0; dcPrevOutL = 0.0; dcPrevInR = 0.0; dcPrevOutR = 0.0
         finLimGain = 1.0; finLimHoldGain = 1.0; limGrHoldSamples = 0.0
         laBufL.fill(0.0); laBufR.fill(0.0); laRefL.fill(0.0); laRefR.fill(0.0)
@@ -448,9 +454,13 @@ class Limiter : DspStage {
             // Scale per-band headroom ceiling inversely with original source crest factor and align to -1.0 dBTP:
             val baseCeil = (TRUE_PEAK_CEIL * 0.985) / frame.abGainLinSm.coerceAtLeast(0.5)
             val dynMargin = smoothStep(11.0, 16.5, frame.inCrestDbLive)
+            val climaxMarginPre = smoothStep(16.8, 18.8, frame.inCrestDbLive)
+            val climaxTgt = max(smoothStep(1.05, 1.35, frame.impactBoost), frame.sceneCrescendo)
+            climaxBonusSm += (if (climaxTgt > climaxBonusSm) climaxAtkAlpha else climaxRelAlpha) * (climaxTgt - climaxBonusSm)
+            val climaxBandEase = 1.0 + l7.CLIMAX_HEADROOM_BONUS * climaxBonusSm * (1.0 - climaxMarginPre)
             val ceilLow = baseCeil * (0.82 - 0.16 * dynMargin)
-            val ceilMid = baseCeil * (0.90 - 0.12 * dynMargin)
-            val ceilHigh = baseCeil * (0.86 - 0.12 * dynMargin)
+            val ceilMid = baseCeil * (0.90 - 0.12 * dynMargin) * climaxBandEase
+            val ceilHigh = baseCeil * (0.86 - 0.12 * dynMargin) * climaxBandEase
 
             val tgtLow = computeGainShare(dirLr4.lowL, dirLr4.lowR, addLr4.lowL, addLr4.lowR, ceilLow)
             val tgtMid = computeGainShare(dirLr4.midL, dirLr4.midR, addLr4.midL, addLr4.midR, ceilMid)
@@ -493,7 +503,7 @@ class Limiter : DspStage {
             outL = (dirL + bbShareSm * candAddL) * frame.lookOutGainLinSm
             outR = (dirR + bbShareSm * candAddR) * frame.lookOutGainLinSm
         } else {
-            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0
+            shareLowSm = 1.0; shareMidSm = 1.0; shareHighSm = 1.0; lowTrimSm = 1.0; crestGuardSm = 1.0; bbShareSm = 1.0; climaxBonusSm = 0.0
             outL = (dirL + addL) * frame.lookOutGainLinSm
             outR = (dirR + addR) * frame.lookOutGainLinSm
         }

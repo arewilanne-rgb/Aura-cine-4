@@ -141,6 +141,11 @@ class Spatial : DspStage {
     private var respEnvA = 0.0005
     private var respSideEnv = 0.0
     private var respMidEnv = 1e-6
+    // Ultra-slow 0.035 Hz diffuse ambience micro-drift & 2.5 s scene-coupled ER depth (Next/Custom only)
+    private var ambDriftPhase = 0.0
+    private var ambDriftInc = 2.0 * PI * 0.035 / 48000.0
+    private var erArcAlpha = 0.0000083
+    private var erDepthModSm = 1.0
 
     companion object {
         private const val INV_SQRT_8 = 0.35355339059327373
@@ -237,6 +242,8 @@ class Spatial : DspStage {
         respAtk = 1.0 - exp(-1.0 / (fs * 0.140))
         respRel = 1.0 - exp(-1.0 / (fs * 0.520))
         respEnvA = 1.0 - exp(-1.0 / (fs * 0.045))
+        ambDriftInc = 2.0 * PI * l5.AMB_DRIFT_HZ / fs
+        erArcAlpha = 1.0 - exp(-1.0 / (fs * DspTuning.L1_FloorAndVocal.SCENE_ARC_TC_SEC))
 
         reset()
     }
@@ -277,6 +284,7 @@ class Spatial : DspStage {
         xtcOffAxisFade = 1.0
         bs2bLpState = 0.0; bs2bFadeSm = 0.0
         sceneResp = 0.0; respSideEnv = 0.0; respMidEnv = 1e-6
+        ambDriftPhase = 0.0; erDepthModSm = 1.0
         snapGeometryTaps()
     }
 
@@ -422,12 +430,19 @@ class Spatial : DspStage {
         reflBufL[reflWriteIdx] = reflInL
         reflBufR[reflWriteIdx] = reflInR
 
-        curTapL1 += geomTapAlpha * (tapL1 - curTapL1)
-        curTapL2 += geomTapAlpha * (tapL2 - curTapL2)
-        curTapL3 += geomTapAlpha * (tapL3 - curTapL3)
-        curTapR1 += geomTapAlpha * (tapR1 - curTapR1)
-        curTapR2 += geomTapAlpha * (tapR2 - curTapR2)
-        curTapR3 += geomTapAlpha * (tapR3 - curTapR3)
+        val erDepthTgt = if (isNextOrCustom) {
+            (1.0 + l5.ER_SCENE_DEPTH_SPAN * (frame.sceneCrescendo - frame.sceneIntimacy)).coerceIn(0.90, 1.10)
+        } else {
+            1.0
+        }
+        erDepthModSm += erArcAlpha * (erDepthTgt - erDepthModSm)
+        val maxErTapD = (reflBufL.size - 8).toDouble()
+        curTapL1 += geomTapAlpha * ((tapL1 * erDepthModSm).coerceIn(16.0, maxErTapD) - curTapL1)
+        curTapL2 += geomTapAlpha * ((tapL2 * erDepthModSm).coerceIn(32.0, maxErTapD) - curTapL2)
+        curTapL3 += geomTapAlpha * ((tapL3 * erDepthModSm).coerceIn(64.0, maxErTapD) - curTapL3)
+        curTapR1 += geomTapAlpha * ((tapR1 * erDepthModSm).coerceIn(16.0, maxErTapD) - curTapR1)
+        curTapR2 += geomTapAlpha * ((tapR2 * erDepthModSm).coerceIn(32.0, maxErTapD) - curTapR2)
+        curTapR3 += geomTapAlpha * ((tapR3 * erDepthModSm).coerceIn(64.0, maxErTapD) - curTapR3)
         curLegacyTapL1 += geomTapAlpha * (legacyTapL1 - curLegacyTapL1)
         curLegacyTapL2 += geomTapAlpha * (legacyTapL2 - curLegacyTapL2)
         curLegacyTapL3 += geomTapAlpha * (legacyTapL3 - curLegacyTapL3)
@@ -517,7 +532,8 @@ class Spatial : DspStage {
         // 4. Modulated 8x8 Sylvester-Hadamard Orthogonal Micro-FDN + 1-pole input diffuser (Next/Custom only)
         var rL: Double
         var rR: Double
-        val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul * heritageRoomMul
+        val arcRoomMul = if (isNextOrCustom) (1.0 + 0.09 * frame.sceneCrescendo - 0.10 * frame.sceneIntimacy) else 1.0
+        val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul * heritageRoomMul * arcRoomMul
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
             // 1-pole Schroeder all-pass input diffuser (g = 0.45) smooths transients before FDN injection
@@ -588,6 +604,15 @@ class Spatial : DspStage {
             rR = earlyRefR * effRoomMix * dlgPriorityMul
         }
         fdnW = (fdnW + 1) and fdnMask
+
+        // Ultra-slow 0.035 Hz (+/-3%) organic ambience drift on diffuse stereo field only (0.0 on mono & V66/CURRENT)
+        if (isNextOrCustom) {
+            ambDriftPhase += ambDriftInc
+            if (ambDriftPhase >= 2.0 * PI) ambDriftPhase -= 2.0 * PI
+            val driftAmt = l5.AMB_DRIFT_DEPTH * sin(ambDriftPhase) * sidePresent
+            rL *= (1.0 + driftAmt)
+            rR *= (1.0 - driftAmt)
+        }
 
         // 4b. Linear figure-ground vocal halo (speakers-only, outside XTC -> exact 0.0 mono XTC, 0 headphone leak)
         // Strictly symmetric on pure digital mono (sidePresent == 0); smoothly decorrelated L/R on any real stereo scene.
@@ -725,7 +750,8 @@ class Spatial : DspStage {
         xtcW = (xtcW + 1) and xtcMask
 
         // 6. Width, Gentle BS2B Headphone Crossfeed & 3-Profile 64-Tap Short Binaural HRIR Engine
-        val effWidthGain = frame.widthGainSm * frame.autoWidthMul * respWidthMul * heritageWidthMul
+        val arcWidthMul = if (isNextOrCustom) (1.0 + 0.07 * frame.sceneCrescendo - 0.04 * frame.sceneIntimacy) else 1.0
+        val effWidthGain = frame.widthGainSm * frame.autoWidthMul * respWidthMul * heritageWidthMul * arcWidthMul
         val widthKeep = if (effWidthGain < 1.0) effWidthGain else 1.0
         var sideBase = if (isNextOrCustom) {
             (frame.side + (sideOut - frame.sideSpatial)) * widthKeep

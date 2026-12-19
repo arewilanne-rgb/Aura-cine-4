@@ -39,6 +39,8 @@ class LookSpec(
     val quadDevHp: Double,
     val stereoRoomFloor: Double,
     val label: String?,
+    val defaultImpactAttackMs: Double = 6.0,
+    val defaultImpactBodyMs: Double = 75.0,
 ) {
     companion object {
         val NEUTRAL = LookSpec(
@@ -48,6 +50,7 @@ class LookSpec(
             widthMul = 1.0, roomMul = 1.0, subMul = 1.0, punchMul = 1.0, midMul = 1.0,
             outLevelDb = 0.0, fdnCutHz = 3400.0, fdnFb = 0.145,
             quadCap = 1.38, quadDevSpk = 0.44, quadDevHp = 0.13, stereoRoomFloor = 0.0, label = null,
+            defaultImpactAttackMs = 6.0, defaultImpactBodyMs = 75.0,
         )
         val FANTASY = LookSpec(
             chestExtraDb = 0.6, warmthExtraDb = 0.7, v66ClarityExtraDb = 1.0, presExtraDb = 1.4,
@@ -56,6 +59,7 @@ class LookSpec(
             widthMul = 1.16, roomMul = 1.38, subMul = 1.12, punchMul = 1.24, midMul = 1.05,
             outLevelDb = 0.0, fdnCutHz = 3600.0, fdnFb = 0.165,
             quadCap = 1.42, quadDevSpk = 0.46, quadDevHp = 0.16, stereoRoomFloor = 0.025, label = "Fantasy",
+            defaultImpactAttackMs = 6.5, defaultImpactBodyMs = 95.0,
         )
         val ACTION = LookSpec(
             chestExtraDb = 0.6, warmthExtraDb = -0.3, v66ClarityExtraDb = 1.2, presExtraDb = 2.0,
@@ -64,6 +68,7 @@ class LookSpec(
             widthMul = 1.10, roomMul = 0.58, subMul = 1.24, punchMul = 1.68, midMul = 1.07,
             outLevelDb = 0.0, fdnCutHz = 3100.0, fdnFb = 0.125,
             quadCap = 1.50, quadDevSpk = 0.52, quadDevHp = 0.18, stereoRoomFloor = 0.0, label = "Action",
+            defaultImpactAttackMs = 5.0, defaultImpactBodyMs = 90.0,
         )
         val EMOTION = LookSpec(
             chestExtraDb = 1.5, warmthExtraDb = 0.75, v66ClarityExtraDb = 1.45, presExtraDb = 1.45,
@@ -72,6 +77,7 @@ class LookSpec(
             widthMul = 1.27, roomMul = 1.50, subMul = 1.20, punchMul = 1.44, midMul = 1.10,
             outLevelDb = 0.0, fdnCutHz = 2650.0, fdnFb = 0.175,
             quadCap = 1.48, quadDevSpk = 0.48, quadDevHp = 0.19, stereoRoomFloor = 0.04, label = "Émotion",
+            defaultImpactAttackMs = 8.0, defaultImpactBodyMs = 60.0,
         )
         val VOICE = LookSpec(
             chestExtraDb = 1.3, warmthExtraDb = 0.8, v66ClarityExtraDb = 1.5, presExtraDb = 2.5,
@@ -80,6 +86,7 @@ class LookSpec(
             widthMul = 0.70, roomMul = 0.22, subMul = 0.42, punchMul = 0.45, midMul = 1.11,
             outLevelDb = -1.6, fdnCutHz = 2400.0, fdnFb = 0.09,
             quadCap = 0.85, quadDevSpk = 0.20, quadDevHp = 0.07, stereoRoomFloor = 0.0, label = "Voix/Nuit",
+            defaultImpactAttackMs = 8.5, defaultImpactBodyMs = 50.0,
         )
         val CONCERT = LookSpec(
             chestExtraDb = 0.8, warmthExtraDb = 0.5, v66ClarityExtraDb = 0.6, presExtraDb = 0.9,
@@ -88,6 +95,7 @@ class LookSpec(
             widthMul = 1.22, roomMul = 1.44, subMul = 1.08, punchMul = 1.06, midMul = 1.03,
             outLevelDb = 0.0, fdnCutHz = 3500.0, fdnFb = 0.165,
             quadCap = 1.40, quadDevSpk = 0.44, quadDevHp = 0.15, stereoRoomFloor = 0.03, label = "Concert",
+            defaultImpactAttackMs = 7.0, defaultImpactBodyMs = 70.0,
         )
 
         fun forLook(look: AuraSoundLook): LookSpec = when (look) {
@@ -408,6 +416,9 @@ class DspFrame {
     var autoWidthMul: Double = 1.0
     var autoRoomMul: Double = 1.0
     var autoPunchMul: Double = 1.0
+    // Slow emotional scene arc (Next/Custom only; 0.0 on V66/CURRENT)
+    var sceneIntimacy: Double = 0.0
+    var sceneCrescendo: Double = 0.0
     var midOut: Double = 0.0
 
     // Inter-stage state written by SidePlane

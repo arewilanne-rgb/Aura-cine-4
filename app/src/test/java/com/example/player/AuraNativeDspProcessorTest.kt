@@ -3151,6 +3151,127 @@ class AuraNativeDspProcessorTest {
             thdPct < 2.0 && maxSample <= 0.91f && proc.lastTruePeakDb <= -0.90f,
         )
     }
+
+    @Test
+    fun emotionalImpactArcPerLookImpactAndIntensityGrainPreserveInvariants() {
+        // 1. Per-Look default impact timing presets: ACTION (5.0 / 90 ms) vs EMOTION (8.0 / 60 ms) vs NEUTRAL (6.0 / 75 ms)
+        val actSpec = com.example.player.dsp.LookSpec.forLook(com.example.data.AuraSoundLook.ACTION)
+        val emoSpec = com.example.player.dsp.LookSpec.forLook(com.example.data.AuraSoundLook.EMOTION)
+        val neuSpec = com.example.player.dsp.LookSpec.forLook(com.example.data.AuraSoundLook.NONE)
+        assertTrue(
+            "ACTION must use tighter attack & fuller body than EMOTION (act=${actSpec.defaultImpactAttackMs}/${actSpec.defaultImpactBodyMs}, emo=${emoSpec.defaultImpactAttackMs}/${emoSpec.defaultImpactBodyMs})",
+            actSpec.defaultImpactAttackMs < neuSpec.defaultImpactAttackMs &&
+                actSpec.defaultImpactBodyMs > neuSpec.defaultImpactBodyMs &&
+                emoSpec.defaultImpactAttackMs > neuSpec.defaultImpactAttackMs &&
+                emoSpec.defaultImpactBodyMs < neuSpec.defaultImpactBodyMs,
+        )
+
+        // 2. Slow narrative scene arc (VocalPlane): quiet centered speech -> sceneIntimacy > 0; wide crescendo -> sceneCrescendo > 0; V66 -> 0.0
+        val vocal = com.example.player.dsp.VocalPlane().apply {
+            prepare(sampleRate.toDouble())
+            recomputeFilters(AuraCalMode.NEXT, neuSpec, 0.65, 1.0)
+        }
+        val frame = com.example.player.dsp.DspFrame().apply {
+            calMode = AuraCalMode.NEXT
+            isNextOrCustom = true
+            look = neuSpec
+            midGainSm = 1.0
+            stftHarmonicity = 0.60
+            stftCoherence = 0.85
+            stftVocGate = 0.85
+        }
+        val intFrames = sampleRate * 2
+        for (n in 0 until intFrames) {
+            val t = n.toDouble() / sampleRate
+            frame.mid = 0.025 * (sin(2.0 * PI * 220.0 * t) + 0.7 * sin(2.0 * PI * 680.0 * t))
+            frame.side = 0.001 * sin(2.0 * PI * 400.0 * t)
+            vocal.process(frame)
+        }
+        val peakIntimacy = frame.sceneIntimacy
+        assertTrue("Quiet centered dialogue must raise slow sceneIntimacy (got $peakIntimacy)", peakIntimacy > 0.15)
+
+        // Wide orchestral crescendo without voice
+        frame.stftVocGate = 0.0
+        val crescFrames = sampleRate * 2
+        for (n in 0 until crescFrames) {
+            val t = n.toDouble() / sampleRate
+            val ramp = 0.02 + 0.22 * (n.toDouble() / crescFrames)
+            frame.mid = ramp * 0.45 * sin(2.0 * PI * 320.0 * t)
+            frame.side = ramp * 0.85 * sin(2.0 * PI * 940.0 * t)
+            vocal.process(frame)
+        }
+        val peakCresc = frame.sceneCrescendo
+        assertTrue("Wide orchestral swell must raise slow sceneCrescendo (got $peakCresc)", peakCresc > 0.10)
+
+        // V66 must keep sceneIntimacy and sceneCrescendo strictly 0.0
+        val v66Vocal = com.example.player.dsp.VocalPlane().apply {
+            prepare(sampleRate.toDouble())
+            recomputeFilters(AuraCalMode.V66, neuSpec, 0.65, 0.78)
+        }
+        val v66Frame = com.example.player.dsp.DspFrame().apply {
+            calMode = AuraCalMode.V66
+            isV66 = true
+            isNextOrCustom = false
+            look = neuSpec
+            midGainSm = 1.0
+        }
+        for (n in 0 until 4096) {
+            val t = n.toDouble() / sampleRate
+            v66Frame.mid = 0.12 * sin(2.0 * PI * 440.0 * t)
+            v66Frame.side = 0.10 * sin(2.0 * PI * 720.0 * t)
+            v66Vocal.process(v66Frame)
+        }
+        org.junit.Assert.assertEquals(0.0, v66Frame.sceneIntimacy, 1e-12)
+        org.junit.Assert.assertEquals(0.0, v66Frame.sceneCrescendo, 1e-12)
+
+        // 3. Intensity-dependent vocal grain: whisper adds proportionally more even-order warmth than loud shout,
+        //    and Heritage / headphones produce strictly 0 grain delta.
+        fun measure2ndHarmonicRatio(amp: Double, heritage: Boolean, external: Boolean): Double {
+            val vp = com.example.player.dsp.VocalPlane().apply {
+                prepare(sampleRate.toDouble())
+                recomputeFilters(AuraCalMode.NEXT, neuSpec, 0.60, 1.0)
+            }
+            val fr = com.example.player.dsp.DspFrame().apply {
+                calMode = AuraCalMode.NEXT
+                isNextOrCustom = true
+                isExternalEffective = external
+                heritageActive = heritage
+                look = neuSpec
+                midGainSm = 1.0
+                stftHarmonicity = 0.75
+                stftCoherence = 0.90
+                stftVocGate = 0.95
+            }
+            val total = sampleRate
+            val start = sampleRate / 2
+            var c1 = 0.0; var s1 = 0.0; var c2 = 0.0; var s2 = 0.0
+            for (n in 0 until total) {
+                val t = n.toDouble() / sampleRate
+                fr.mid = amp * sin(2.0 * PI * 280.0 * t)
+                fr.side = 0.0
+                vp.process(fr)
+                if (n >= start) {
+                    val y = fr.midOut
+                    val a1 = 2.0 * PI * 280.0 * n / sampleRate
+                    val a2 = 2.0 * PI * 560.0 * n / sampleRate
+                    c1 += y * cos(a1); s1 += y * sin(a1)
+                    c2 += y * cos(a2); s2 += y * sin(a2)
+                }
+            }
+            val f1 = sqrt(c1 * c1 + s1 * s1)
+            val f2 = sqrt(c2 * c2 + s2 * s2)
+            return f2 / (f1 + 1e-12)
+        }
+
+        val whisperH2 = measure2ndHarmonicRatio(amp = 0.020, heritage = false, external = false)
+        val shoutH2 = measure2ndHarmonicRatio(amp = 0.240, heritage = false, external = false)
+        val heritageH2 = measure2ndHarmonicRatio(amp = 0.020, heritage = true, external = false)
+        val headphoneH2 = measure2ndHarmonicRatio(amp = 0.020, heritage = false, external = true)
+        assertTrue(
+            "Whisper grain H2 ratio ($whisperH2) must exceed loud shout H2 ratio ($shoutH2), while Heritage ($heritageH2) and headphones ($headphoneH2) stay zero",
+            whisperH2 > shoutH2 * 1.35 && heritageH2 < 1e-5 && headphoneH2 < 1e-5,
+        )
+    }
 }
 
 

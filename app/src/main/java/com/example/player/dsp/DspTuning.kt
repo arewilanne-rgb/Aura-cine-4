@@ -63,6 +63,11 @@ object DspTuning {
         const val GRAIN_BP_HZ = 280.0
         const val GRAIN_DC_HP_HZ = 120.0
         const val GRAIN_MIX = 0.020
+        const val GRAIN_WHISPER_SCALE = 1.25
+        const val GRAIN_SHOUT_SCALE = 0.55
+        const val GRAIN_ENV_LO = 0.025
+        const val GRAIN_ENV_HI = 0.140
+        const val SCENE_ARC_TC_SEC = 2.50
         const val SIB_BP_HZ = 6700.0
         const val SIB_BP_Q = 2.10
         const val SIB_DUCK_MAX = 0.26
@@ -244,6 +249,8 @@ object DspTuning {
         const val SPK_SUB_RUMBLE_TRIM = 0.25
         const val SUB_LIM_BASE_CEIL = 0.60
         const val SUB_LIM_ARTIC_CEIL = 0.20
+        const val POST_IMPACT_BREATH_MS = 130.0
+        const val POST_IMPACT_BREATH_DEPTH = 0.34
     }
 
     /**
@@ -274,6 +281,9 @@ object DspTuning {
         const val FDN_FB_CAP = 0.245
         const val FDN_MOD_HZ = 0.35
         const val FDN_MOD_DEPTH_MS = 0.25
+        const val AMB_DRIFT_HZ = 0.035
+        const val AMB_DRIFT_DEPTH = 0.03
+        const val ER_SCENE_DEPTH_SPAN = 0.08
         const val REAR_VOC_DUCK = 0.16
         const val DOME_VOC_DUCK = 0.20
         const val ER_TAP1_SEC = 0.0132
@@ -348,10 +358,11 @@ object DspTuning {
         const val SOFT_LIMIT_HEAD = 0.095
         const val DC_BLOCKER_HZ = 5.3
 
-        // Program-dependent dual-time-constant True-Peak release
+        // Program-dependent dual-time-constant True-Peak release & climax internal headroom ease
         const val LIM_FAST_REL_MS = 20.0
         const val LIM_SLOW_REL_MS = 250.0
         const val LIM_HOLD_TRANSITION_MS = 15.0
+        const val CLIMAX_HEADROOM_BONUS = 0.07
 
         const val EXC_GUARD_LP_HZ = 44.0
         const val EXC_GUARD_MAX_TRIM = 0.65
