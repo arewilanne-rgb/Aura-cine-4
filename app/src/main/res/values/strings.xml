@@ -224,6 +224,8 @@
     <string name="home_resume_title">Reprendre la lecture</string>
     <string name="home_resume_cta">Reprendre</string>
     <string name="home_portals_hint">Lecture cinéma plein écran</string>
+    <string name="studio_drawer_pro_title">Mode Pro &amp; Calibration</string>
+    <string name="studio_drawer_pro_summary">Calibration, scène, Labo A/B, image &amp; navigateur</string>
     <string name="studio_drawer_scene_title">Réglages fins &amp; Scène</string>
     <string name="studio_drawer_lab_title">Labo Audio &amp; A/B Pro</string>
     <string name="studio_drawer_video_web_title">Image &amp; Navigateur</string>

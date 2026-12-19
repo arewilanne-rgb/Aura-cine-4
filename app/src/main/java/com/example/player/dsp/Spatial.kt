@@ -471,7 +471,7 @@ class Spatial : DspStage {
         val earlyRefL: Double
         val earlyRefR: Double
         if (spkNext) {
-            // Natural room air-absorption damping (~5.4 kHz) + unit-magnitude asymmetric all-pass lateral micro-diffusion
+            // Natural room air-absorption damping (~5.2 kHz) + unit-magnitude asymmetric all-pass lateral micro-diffusion
             // (zero comb-dip on direct Side, zero mono leak, wide off-screen halo)
             erAirLpL += erAirLpA * (rawEarlyL - erAirLpL)
             erAirLpR += erAirLpA * (rawEarlyR - erAirLpR)

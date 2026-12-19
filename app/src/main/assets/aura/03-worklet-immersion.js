@@ -138,7 +138,7 @@ this.aFatFA=pS(.025);this.aFatFR=pS(.140);this.aFatSA=pS(1.600);this.aFatSR=pS(.
 this.biteEnv=0;this.biteMidEnv=0;this.biteCutSm=0;this.aBiteAtk=pS(.035);this.aBiteRel=pS(.160);
 this.deboxEnv=0;this.deboxBodyEnv=0;this.deboxCutSm=0;this.aDeboxAtk=pS(.045);this.aDeboxRel=pS(.240);
 this.fatDose=0;this.aDoseUp=pS(30.0);this.aDoseDn=pS(18.0);this.doseLpL=0;this.doseLpR=0;this.doseLpA=pHz(3000);
-this.erAirLpL=0;this.erAirLpR=0;this.erAirLpA=pHz(4000);
+this.erAirLpL=0;this.erAirLpR=0;this.erAirLpA=pHz(5200);
 // Déphaseurs 90° exacts (v66/Actuel fixe + Hilbert large-bande 8e ordre 35-105 Hz @ 90°±1,5° pour Aura Next)
 this.apB1=mkAp(46);this.apB1X=0;this.apB1Y=0;
 this.apB2=mkAp(74);this.apB2X=0;this.apB2Y=0;
@@ -1469,11 +1469,11 @@ const hRawL=hSym+hSide*(hTapL-hSym);
 const hRawR=hSym+hSide*(-hTapR-hSym);
 this.vocHaloLpL+=this.vocHaloLpA*(hRawL-this.vocHaloLpL);
 this.vocHaloLpR+=this.vocHaloLpA*(hRawR-this.vocHaloLpR);
-const hGain=.072*(.35+.65*(this.vocStrictGate||0))*tailProtGlobal*Math.min(1,this.gRear*2.4);
+const hGain=.095*(.35+.65*(this.vocStrictGate||0))*tailProtGlobal*Math.min(1,this.gRear*2.4);
 const mTapL=this.vocHaloBuf[(this.vocHaloW-this.midEarlyTapL)&this.vocHaloMask];
 const mTapR=this.vocHaloBuf[(this.vocHaloW-this.midEarlyTapR)&this.vocHaloMask];
 const rNorm=Math.min(1,this.gRear*1.6);
-const mFloor=.12+.06*rNorm;
+const mFloor=.16+.08*rNorm;
 const mDG=mFloor*.48*(.45+.55*(this.vocStrictGate||0))*hSide*rNorm;
 haloSigL=hGain*this.vocHaloLpL+mDG*(.60*mTapL+.40*mTapR);
 haloSigR=hGain*this.vocHaloLpR+mDG*(.40*mTapL+.60*mTapR);

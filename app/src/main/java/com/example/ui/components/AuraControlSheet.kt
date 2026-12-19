@@ -155,6 +155,7 @@ fun AuraControlSheet(
     val settings = uiState.settings
     val telemetry = uiState.telemetry
 
+    var proDrawerOpen by remember { mutableStateOf(false) }
     var sceneDrawerOpen by remember { mutableStateOf(false) }
     var labDrawerOpen by remember { mutableStateOf(false) }
     var videoWebDrawerOpen by remember { mutableStateOf(false) }
@@ -467,7 +468,24 @@ fun AuraControlSheet(
                 testTag = "slider_bass",
             )
 
-            // 6. Auto-Calibration & Live Head Tracking Card
+            // 6. Collapsible Master Drawer — Mode Pro & Calibration (replié par défaut en Mode simple)
+            val proSummary = buildString {
+                append(activeModeLabel)
+                append(" · ")
+                append(stringResource(R.string.studio_drawer_pro_summary))
+                if (uiState.detectedStreams.isNotEmpty()) {
+                    append(" · ${uiState.detectedStreams.size} flux")
+                }
+            }
+            StudioCollapsibleDrawer(
+                title = stringResource(R.string.studio_drawer_pro_title),
+                subtitle = proSummary,
+                icon = Icons.Filled.Tune,
+                expanded = proDrawerOpen,
+                onToggle = { proDrawerOpen = !proDrawerOpen },
+                testTag = "studio_drawer_pro",
+            ) {
+            // Auto-Calibration & Live Head Tracking Card
             AuraCalibrationWizardCard(
                 settings = settings,
                 isExternalOutput = telemetry.isExternalOutput,
@@ -1009,6 +1027,7 @@ fun AuraControlSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

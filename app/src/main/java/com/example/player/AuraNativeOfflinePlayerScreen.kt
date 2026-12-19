@@ -237,9 +237,9 @@ fun AuraNativeOfflinePlayerScreen(
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(500_000)
-                    .setMaxPcmBufferDurationUs(1_000_000)
-                    .setPcmBufferMultiplicationFactor(4)
+                    .setMinPcmBufferDurationUs(180_000)
+                    .setMaxPcmBufferDurationUs(320_000)
+                    .setPcmBufferMultiplicationFactor(2)
                     .build()
                 val baseSink = DefaultAudioSink.Builder(ctx)
                     .setEnableFloatOutput(true)
@@ -300,7 +300,7 @@ fun AuraNativeOfflinePlayerScreen(
             .build()
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 2_500)
+            .setBufferDurationsMs(15_000, 50_000, 1_000, 1_800)
             .build()
 
         ExoPlayer.Builder(context, renderersFactory)

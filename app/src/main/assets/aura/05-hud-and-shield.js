@@ -92,6 +92,14 @@
         quickToggleAB();
       });
       abQuickBtn.title = "Basculer instantanément A/B à sonie perçue égale (BS.1770)";
+      var proBtn = pillButton("Pro ▾", function () {
+        trackingProOpen = !trackingProOpen;
+        try { window.sessionStorage.setItem("auracine.trackingProOpen", trackingProOpen ? "1" : "0"); }
+        catch (e) {}
+        refreshTrackingBadge();
+      });
+      proBtn.title = "Afficher ou masquer les réglages Pro (Suivi, Respiration, Caractère Voix)";
+      proBtn.setAttribute("aria-expanded", String(!!trackingProOpen));
       var headTrackBtn = pillButton("◎ Suivi", function () {
         var next = !settings.liveHeadTrack;
         settings.liveHeadTrack = next;
@@ -183,6 +191,7 @@
         host: host,
         bar: bar,
         abQuickBtn: abQuickBtn,
+        proBtn: proBtn,
         headTrackBtn: headTrackBtn,
         respBtn: respBtn,
         switch: trackingSwitch,
@@ -1085,7 +1094,8 @@
         clearTimeout(wt);
         runOpen();
       };
-      var wt = setTimeout(finish, 1000);
+      var waitLimitMs = el.paused ? 1000 : 350;
+      var wt = setTimeout(finish, waitLimitMs);
       Promise.resolve(workletReady).then(finish, finish);
     };
     // Évite le rattrapage ×2 WebView : ne jamais capturer createMediaElementSource tant que l'AudioContext est suspendu.
@@ -1748,6 +1758,10 @@
 
   var lastVideoSrc = typeof WeakMap === "function" ? new WeakMap() : null;
   var idleSuspendTicks = 0;
+  var hiddenSuspendTicks = 0;
+  var cachedDomVids = [];
+  var cachedDomAuds = [];
+  var lastMediaScanAt = 0;
   // Gouverneur adaptatif cpuQualityTier (2: Plein, 1: Eco-1 12 taps, 0: Eco-0 8 taps + FDN off)
   // Hystérésis double seuil + maintien anti-oscillation : jamais de toucher aux voix, latence ou limiteur.
   var cpuGov = {
@@ -1826,7 +1840,8 @@
     if ((cpuGov.tier === 2 && (mild || heavy)) || (cpuGov.tier === 1 && heavy)) {
       cpuGov.downTicks++;
       cpuGov.upTicks = 0;
-      if (cpuGov.downTicks >= 6) {
+      var neededDown = heavy ? 2 : 4;
+      if (cpuGov.downTicks >= neededDown) {
         nextTier = Math.max(0, cpuGov.tier - 1);
         cpuGov.downTicks = 0;
         cpuGov.cooldownTicks = 8;
@@ -1851,17 +1866,33 @@
     }
   }
   setInterval(function () {
-    // Éco-batterie : en arrière-plan sans lecture active, suspend le moteur audio et évite tout scan DOM inutile
+    // Éco-batterie : en arrière-plan sans lecture active, suspend le moteur audio après courte grâce (évite les rattrapages ×2 sur bascule rapide)
+    var nowTick = performance.now();
+    var boundActive = chains.length > 0 && hasActiveBoundMedia();
+    var needScan = !boundActive || (nowTick - lastMediaScanAt >= 2000) || cachedDomVids.length === 0;
+    var vids, auds;
+    if (needScan) {
+      vids = collectMediaElements("video");
+      auds = collectMediaElements("audio");
+      cachedDomVids = vids;
+      cachedDomAuds = auds;
+      lastMediaScanAt = nowTick;
+    } else {
+      vids = cachedDomVids;
+      auds = cachedDomAuds;
+    }
     var anyPlaying = false;
-    var vids = collectMediaElements("video");
-    var auds = collectMediaElements("audio");
     for (var pv = 0; pv < vids.length; pv++) { if (!vids[pv].paused && !vids[pv].ended) { anyPlaying = true; break; } }
     if (!anyPlaying) { for (var pa = 0; pa < auds.length; pa++) { if (!auds[pa].paused && !auds[pa].ended) { anyPlaying = true; break; } } }
     activePlaybackFlag = anyPlaying;
     if (document.hidden && !anyPlaying && !settings.test) {
-      if (ctx && ctx.state === "running") ctx.suspend().catch(function () {});
+      hiddenSuspendTicks++;
+      if (hiddenSuspendTicks >= 4 && ctx && ctx.state === "running") {
+        ctx.suspend().catch(function () {});
+      }
       return;
     }
+    hiddenSuspendTicks = 0;
     readSettings();
     if (!isLocalOfflinePage) {
       applyAdBlockCss(settings.adBlock !== false);

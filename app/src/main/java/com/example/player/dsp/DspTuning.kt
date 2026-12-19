@@ -289,12 +289,12 @@ object DspTuning {
         const val ER_TAP1_SEC = 0.0132
         const val ER_TAP2_SEC = 0.0204
         const val ER_TAP3_SEC = 0.0258
-        const val ER_AIR_LP_HZ = 4000.0
-        const val MID_EARLY_FLOOR_MIN = 0.12
-        const val MID_EARLY_FLOOR_MAX = 0.18
+        const val ER_AIR_LP_HZ = 5200.0
+        const val MID_EARLY_FLOOR_MIN = 0.16
+        const val MID_EARLY_FLOOR_MAX = 0.24
         const val MID_EARLY_TAP_L_SEC = 0.0068
         const val MID_EARLY_TAP_R_SEC = 0.0114
-        const val VOC_HALO_MIX = 0.072
+        const val VOC_HALO_MIX = 0.095
         const val VOC_HALO_HP_HZ = 280.0
         const val VOC_HALO_LP_HZ = 2900.0
         const val VOC_HALO_TAP_L_SEC = 0.0158

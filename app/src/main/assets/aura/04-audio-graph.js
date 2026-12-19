@@ -11,7 +11,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "playback" }); }
+    try { ctx = new AC({ latencyHint: "interactive" }); }
     catch (e) { ctx = new AC(); }
     if (ctx && typeof ctx.addEventListener === "function") {
       ctx.addEventListener("statechange", function () {
@@ -2807,6 +2807,7 @@ pico.instantiate_detection_memory = function(size)
     var solo = false, normalConnected = true, soloRamp = null;
     var envelopeUnavailable = false;
     if (ac.state === "running" && !el.paused && el.currentTime > 0.05) {
+      syncState = null;
       var tAttach = ac.currentTime;
       normalOut.gain.setValueAtTime(0, tAttach);
       normalOut.gain.linearRampToValueAtTime(1, tAttach + 0.018);
@@ -3166,6 +3167,7 @@ pico.instantiate_detection_memory = function(size)
   }
   var trackingBadgeEntry = null, motionBadgeEntry = null, trackingBadge = null;
   var trackingPanelCollapsed = false;
+  var trackingProOpen = false;
   var trackingJournal = [], recordingTracking = false, trackingRecordingEntry = null;
   const motionCueLabels = {trajectory:"Trajectoire continue",visual:"Guidage par l’image", "visuel rapide":"Guidage rapide",
     impact:"Impact synchronisé", "impact-center":"Impact centré", "impact-local":"Impact localisé", "impact-gesture":"Bruit de geste synchronisé",
@@ -3513,11 +3515,15 @@ pico.instantiate_detection_memory = function(size)
     try { downloadTrackingFile(json,"application/json","auracine-suivi.json"); } catch (error) {}
     showTrackingExport(json);
   }
-  try { trackingPanelCollapsed = window.sessionStorage.getItem("auracine.trackingPanelCollapsed") === "1"; }
+  try {
+    trackingPanelCollapsed = window.sessionStorage.getItem("auracine.trackingPanelCollapsed") === "1";
+    trackingProOpen = window.sessionStorage.getItem("auracine.trackingProOpen") === "1";
+  }
   catch (e) {}
   function refreshTrackingBadge() {
     if (!trackingBadge) return;
     var collapsed = trackingPanelCollapsed;
+    var showPro = !collapsed && trackingProOpen;
     var toggleLabel = collapsed ? "Afficher la pilule Traversée audio" : "Réduire la pilule Traversée audio";
     trackingBadge.collapse.textContent = collapsed ? "‹" : "›";
     trackingBadge.collapse.title = toggleLabel;
@@ -3534,14 +3540,19 @@ pico.instantiate_detection_memory = function(size)
     if (panel.abQuickBtn) {
       panel.abQuickBtn.hidden = collapsed;
     }
+    if (panel.proBtn) {
+      panel.proBtn.hidden = collapsed;
+      panel.proBtn.textContent = trackingProOpen ? "Pro ▴" : "Pro ▾";
+      panel.proBtn.setAttribute("aria-expanded", String(trackingProOpen));
+    }
     if (panel.headTrackBtn) {
-      panel.headTrackBtn.hidden = collapsed || !!settings.external;
+      panel.headTrackBtn.hidden = !showPro || !!settings.external;
     }
     if (panel.respBtn) {
-      panel.respBtn.hidden = collapsed;
+      panel.respBtn.hidden = !showPro;
     }
     if (panel.voiceBassWrap) {
-      panel.voiceBassWrap.hidden = collapsed;
+      panel.voiceBassWrap.hidden = !showPro;
     }
     if (panel.syncCalUi) {
       panel.syncCalUi();
