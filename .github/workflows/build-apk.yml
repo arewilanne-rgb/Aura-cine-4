@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Récupérer le code
@@ -83,10 +85,20 @@ jobs:
           "$BT/apksigner" verify --verbose --min-sdk-version 24 "$APK"
           ls -lh "$APK"
 
-      - name: Publier l'APK en Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 0
-          if-no-files-found: error
+      - name: Publier l'APK dans GitHub Releases (sans quota Artifacts)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-apk"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --target "$GITHUB_SHA" --notes "Dernier APK Debug ($SHORT_SHA)"
+          else
+            gh release create "$TAG" "$APK" \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Dernier APK Debug" \
+              --notes "Dernier APK Debug ($SHORT_SHA)"
+          fi
