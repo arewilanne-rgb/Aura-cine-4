@@ -33,6 +33,9 @@ class SubBass : DspStage {
     private val impactHfHpf = MonoBiquad()
     private val subInfraLp = MonoBiquad()
     private val tabletDemudBand = StereoBiquad()
+    // [BOOST+ Piste 2] Psychoacoustic Cinema Punch (65-130 Hz transient body + 130-240 Hz even-harmonic peak)
+    private val cinemaPunchBp = MonoBiquad()
+    private val cinemaPunchH2Bp = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -47,6 +50,9 @@ class SubBass : DspStage {
     private var bassSenseAtk = 0.0017; private var bassSenseRel = 0.00025
     private var postImpactHoldDecay = 0.9998
     private var subBreathAtk = 0.0009; private var subBreathRel = 0.0035
+    private var cpAtk = 0.008; private var cpDec = 0.9996
+    private var cpSigAtk = 0.005; private var cpSigRel = 0.0004
+    private var cinemaPunchEnv = 0.0; private var cpSigEnv = 0.0
 
     private var fastEnv = 0.0
     private var medEnv = 0.0
@@ -79,6 +85,8 @@ class SubBass : DspStage {
         private set
     var lastHarmBackoff: Double = 1.0
         private set
+    var lastCinemaPunchEnv: Double = 0.0
+        private set
 
     override fun prepare(sampleRateHz: Double) {
         this.sampleRateHz = sampleRateHz
@@ -102,6 +110,12 @@ class SubBass : DspStage {
         // < 48 Hz infrasonic excursion monitor for small tablet speakers
         subInfraLp.setLowPass(sampleRateHz, l4.SUB_INFRA_LP_HZ, 0.7071)
         tabletDemudBand.setBandPass(sampleRateHz, DspTuning.L8_StreamAdapt.DEMUD_HZ, DspTuning.L8_StreamAdapt.DEMUD_Q)
+        cinemaPunchBp.setBandPass(sampleRateHz, l4.CINEMA_PUNCH_BP_HZ, l4.CINEMA_PUNCH_BP_Q)
+        cinemaPunchH2Bp.setBandPass(sampleRateHz, l4.CINEMA_PUNCH_H2_BP_HZ, l4.CINEMA_PUNCH_H2_BP_Q)
+        cpAtk = 1.0 - exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_ATK_MS * 0.001))
+        cpDec = exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_DECAY_MS * 0.001))
+        cpSigAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
+        cpSigRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.050))
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -148,6 +162,9 @@ class SubBass : DspStage {
         impactHfHpf.resetState()
         subInfraLp.resetState()
         tabletDemudBand.resetState()
+        cinemaPunchBp.resetState()
+        cinemaPunchH2Bp.resetState()
+        cinemaPunchEnv = 0.0; cpSigEnv = 0.0; lastCinemaPunchEnv = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
@@ -388,6 +405,40 @@ class SubBass : DspStage {
         }
         var subTotalL = subEffL + quadEff
         var subTotalR = subEffR + quadEff
+        // [BOOST+ Piste 2] Psychoacoustic Cinema Punch (40-70 ms around 65-130 Hz + H2 peak on real anti-riser impacts, 0 <40 Hz excursion)
+        if (isNextOrCustom) {
+            val cpBp = cinemaPunchBp.process(frame.mid)
+            val nightScale = if (frame.nightModeActive) 0.35 else 1.0
+            val cpTrig = smoothStep(0.18, 0.60, impactSurge) *
+                riserVeto * hfFrontGate * (1.0 - l4.CINEMA_PUNCH_DLG_DUCK * vocGate) * nightScale * frame.quietFloorGate
+            cinemaPunchEnv = if (cpTrig > cinemaPunchEnv) {
+                cinemaPunchEnv + cpAtk * (cpTrig - cinemaPunchEnv)
+            } else {
+                cinemaPunchEnv * cpDec
+            }
+            lastCinemaPunchEnv = cinemaPunchEnv
+            if (cinemaPunchEnv > 1e-4) {
+                val absCp = abs(cpBp)
+                cpSigEnv += (if (absCp > cpSigEnv) cpSigAtk else cpSigRel) * (absCp - cpSigEnv)
+                val uCp = (cpBp / (cpSigEnv + 1e-4)).coerceIn(-2.0, 2.0)
+                val cpH2 = cinemaPunchH2Bp.process((uCp * uCp - 0.5) * 0.5 * cpSigEnv)
+                val cpScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.45) *
+                    (frame.punchScale / 0.20).coerceIn(0.45, 1.50) *
+                    (if (!frame.isExternalEffective) 1.0 else l4.CINEMA_PUNCH_HP_SCALE)
+                val cpSig = cinemaPunchEnv * (l4.CINEMA_PUNCH_FUND_MIX * cpBp + l4.CINEMA_PUNCH_H2_MIX * cpH2) * cpScale
+                subTotalL += cpSig
+                subTotalR += cpSig
+            } else {
+                cpSigEnv *= 0.96
+                cinemaPunchH2Bp.process(0.0)
+            }
+            subTotalL *= frame.quietFloorGate
+            subTotalR *= frame.quietFloorGate
+        } else {
+            cinemaPunchEnv = 0.0
+            cpSigEnv = 0.0
+            lastCinemaPunchEnv = 0.0
+        }
         // Tablet-speaker 235 Hz de-muddy strictly on brickwalled low-crest streams or heavy cone excursion (0.00 dB at 82 Hz)
         if (spkNext) {
             val demudDriver = max(frame.sfDynLift, smoothStep(0.18, 0.40, excursionEnv) * 0.65)

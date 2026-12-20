@@ -58,6 +58,20 @@ class StftDialogueAnalyzer {
     private val eBarkBg = DoubleArray(8)
     val barkDuck = DoubleArray(8)
 
+    // [LOOP 10] On-Device AI 4-Stem Separator (16-band level-invariant feature buffers, zero-alloc)
+    val neuralSeparator = NeuralStemSeparator()
+    private var nsBinBand = IntArray(256) { -1 }
+    private val nsBandE = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandInPhNum = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsPrevBandE = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandEF = FloatArray(AuraStemNetWeights.BANDS)
+    private val nsFeatures = FloatArray(AuraStemNetWeights.IN_DIM)
+    private var nsEnvFast = 0.0
+    private var nsEnvSlow = 0.0
+    private var nsEnvFastA = 0.40
+    private var nsEnvSlowA = 0.08
+    private var nsHasPrevBand = false
+
     // Precomputed F0 candidates spanning human speech (90 Hz .. 340 Hz)
     private val f0CandidatesHz = doubleArrayOf(
         92.0, 104.0, 117.0, 131.0, 147.0, 165.0, 185.0, 208.0,
@@ -86,6 +100,10 @@ class StftDialogueAnalyzer {
         private set
 
     var stftSyllabicMod: Double = 0.0
+        private set
+    var orchSpectralComplex: Double = 0.0
+        private set
+    var nsBroadbandGate: Double = 0.0
         private set
 
     private var prevSpeakerF0Hz = 0.0
@@ -148,6 +166,7 @@ class StftDialogueAnalyzer {
             stftBarkHi = IntArray(h) { -1 }
             stftBarkWLo = DoubleArray(h)
             stftBarkWHi = DoubleArray(h)
+            nsBinBand = IntArray(h) { -1 }
         }
 
         var bits = 0
@@ -166,10 +185,20 @@ class StftDialogueAnalyzer {
         val hopS = h / fs
         // 8 Bark bands spanning strictly 150 Hz – 5 kHz with raised-cosine inter-band transitions
         val bMids = doubleArrayOf(210.0, 355.0, 570.0, 900.0, 1425.0, 2200.0, 3175.0, 4350.0)
+        val nsEdges = AuraStemNetWeights.BAND_EDGES_HZ
         for (k in 0 until h) {
             fftCos[k] = cos(2.0 * PI * k / n)
             fftSin[k] = sin(2.0 * PI * k / n)
             val f = k * binHz
+            nsBinBand[k] = -1
+            if (k > 0) {
+                for (nb in 0 until AuraStemNetWeights.BANDS) {
+                    if (f >= nsEdges[nb] && f < nsEdges[nb + 1]) {
+                        nsBinBand[k] = nb
+                        break
+                    }
+                }
+            }
             stftWVoc[k] = when {
                 k == 0 -> 0.0
                 f < 240.0 -> 0.0
@@ -222,6 +251,9 @@ class StftDialogueAnalyzer {
         aSyllSlow = 1.0 - exp(-hopS / 0.120)
         aSyllModAtk = 1.0 - exp(-hopS / 0.085)
         aSyllModRel = 1.0 - exp(-hopS / 0.110)
+        nsEnvFastA = 1.0 - exp(-hopS / 0.010)
+        nsEnvSlowA = 1.0 - exp(-hopS / 0.120)
+        neuralSeparator.prepare(hopS)
         reset()
     }
 
@@ -232,6 +264,10 @@ class StftDialogueAnalyzer {
         stftPll.fill(0.0); stftPrr.fill(0.0); stftPlrRe.fill(0.0); stftPlrIm.fill(0.0)
         stftPmc.fill(0.0); stftFlC.fill(1.0); stftSpC.fill(0.0); stftSpCs.fill(0.0)
         eBarkC.fill(0.0); eBarkBg.fill(0.0); barkDuck.fill(0.0)
+        nsBandE.fill(0.0); nsBandInPhNum.fill(0.0); nsPrevBandE.fill(0.0)
+        nsBandEF.fill(0f); nsFeatures.fill(0f)
+        nsEnvFast = 0.0; nsEnvSlow = 0.0; nsHasPrevBand = false
+        neuralSeparator.reset()
         inW = 0; hopCnt = 0; hopToggle = 0
         stftVocGate = 0.0
         stftCenterPurity = 1.0
@@ -239,6 +275,8 @@ class StftDialogueAnalyzer {
         stftCoherence = 1.0
         speakerChangeScore = 0.0
         stftSyllabicMod = 0.0
+        orchSpectralComplex = 0.0
+        nsBroadbandGate = 0.0
         barkSideDuckAvg = 0.0
         prevSpeakerF0Hz = 0.0
         prevSpeakerCentroidHz = 0.0
@@ -343,6 +381,8 @@ class StftDialogueAnalyzer {
         if (!skipHeavyAnalysis) {
             eBarkC.fill(0.0)
             eBarkBg.fill(0.0)
+            nsBandE.fill(0.0)
+            nsBandInPhNum.fill(0.0)
 
             var eMidU = 1e-20
             var eDiffU = 1e-20
@@ -350,12 +390,25 @@ class StftDialogueAnalyzer {
             var eVocFl = 1e-20
             var eSubLow = 1e-20
             var eFormant = 1e-20
+            var nsEL = 1e-18
+            var nsER = 1e-18
+            var nsEMid = 1e-18
+            var nsEDiff = 1e-18
+            var nsEHi = 1e-18
+            var nsTonalPeak = 0.0
+            var nsTonalSum = 1e-18
+            var nsTonalCnt = 0
             var cohWeightedSum = 0.0
             var cohWeight = 1e-20
             var centroidNum = 0.0
             var centroidDen = 1e-20
             var maxVocBinPwr = 0.0
             var vocBinCount = 0
+            var eOrchTot = 1e-20
+            var eOrchBody = 1e-20
+            var eOrchUpper = 1e-20
+            var orchTop1 = 0.0
+            var orchTop2 = 0.0
 
             // Pass 1: Wiener coherence/balance, Bark salience, inter-channel coherence & vocal centroid
             for (k in 1 until h) {
@@ -379,6 +432,8 @@ class StftDialogueAnalyzer {
                 val inPh = if (plr > 0.0) min(1.0, plr / (0.5 * (pll + prr) + 1e-20)) else 0.0
                 val bal = abs(pll - prr) / (pll + prr + 1e-20)
                 val wC = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.18, 0.58, bal))
+                // Extended in-phase off-center vocal mask (up to +/-35% pan without artificially re-centering)
+                val wVocOff = (2.0 * inPh / (1.0 + inPh)) * (1.0 - smoothStep(0.48, 0.84, bal))
                 val denLR = sqrt(pll * prr) + 1e-20
                 val coher = min(1.0, sqrt(plr * plr + pli * pli) / denLR)
                 val wA = min(1.0 - wC, (1.0 - smoothStep(0.35, 0.82, coher)) * (1.0 - smoothStep(0.28, 0.72, bal)))
@@ -390,12 +445,13 @@ class StftDialogueAnalyzer {
                 val rlr = xlr - cr; val rli = xli - ci
                 val rrr = xrr - cr; val rri = xri - ci
 
-                val pmc = cr * cr + ci * ci
+                val crDet = wVocOff * mr; val ciDet = wVocOff * mi
+                val pmc = crDet * crDet + ciDet * ciDet
                 val pmS = aFlM * stftPmc[k] + bFlM * pmc + 1e-24
                 stftPmc[k] = pmS
                 val wv = stftWVoc[k]
                 val voiceFloorHold = (stftVocGate > 0.20 || prevVocGateSmooth > 0.20 ||
-                    (stftHarmonicity > 0.28 && stftCoherence > 0.55)) && wC > 0.40 && wv > 0.0
+                    (stftHarmonicity > 0.28 && stftCoherence > 0.55)) && wVocOff > 0.35 && wv > 0.0
                 val fl = if (voiceFloorHold) stftFlC[k] else stftFlC[k] * flRise
                 val flCap = pmS * DspTuning.L2_StftDialogue.FLOOR_CAP_RATIO
                 stftFlC[k] = if (fl < flCap) fl else flCap
@@ -405,6 +461,35 @@ class StftDialogueAnalyzer {
                 stftSpC[k] += (if (sp > stftSpC[k]) 0.46 else aSpRel) * (sp - stftSpC[k])
 
                 val fHz = k * binHz
+                val eBin = 0.5 * (pl + pr)
+                eOrchTot += eBin
+                nsEL += pl
+                nsER += pr
+                val sReN = 0.5 * (xlr - xrr)
+                val sImN = 0.5 * (xli - xri)
+                nsEMid += mr * mr + mi * mi
+                nsEDiff += (sReN * sReN + sImN * sImN) * (1.0 - 0.5 * coher)
+                if (fHz >= 4000.0) nsEHi += eBin
+                if (fHz in 450.0..2800.0) {
+                    nsTonalSum += eBin
+                    nsTonalCnt++
+                    if (eBin > nsTonalPeak) nsTonalPeak = eBin
+                }
+                val nb = nsBinBand[k]
+                if (nb >= 0) {
+                    val signedInPh = (plr / (0.5 * (pll + prr) + 1e-20)).coerceIn(-1.0, 1.0)
+                    nsBandE[nb] += eBin
+                    nsBandInPhNum[nb] += eBin * signedInPh * (1.0 - 0.45 * bal)
+                }
+                if (fHz in 120.0..3200.0) {
+                    if (fHz <= 400.0) eOrchBody += eBin else if (fHz >= 450.0) eOrchUpper += eBin
+                    if (eBin >= orchTop1) {
+                        orchTop2 = orchTop1
+                        orchTop1 = eBin
+                    } else if (eBin > orchTop2) {
+                        orchTop2 = eBin
+                    }
+                }
                 if (fHz < 165.0) {
                     eSubLow += 0.5 * (pll + prr)
                 } else if (fHz in 500.0..2500.0) {
@@ -438,6 +523,12 @@ class StftDialogueAnalyzer {
             }
 
             // Smooth spectral salience across neighboring bins
+            val orchBodyShare = smoothStep(0.08, 0.25, eOrchBody / (eOrchTot + 1e-20))
+            val orchUpperPres = smoothStep(0.15, 0.45, eOrchUpper / (eOrchBody + 1e-20))
+            val orchNotPure = 1.0 - smoothStep(0.58, 0.82, (orchTop1 + orchTop2) / (eOrchBody + eOrchUpper + 1e-20))
+            val orchCplxTgt = orchBodyShare * orchUpperPres * orchNotPure
+            orchSpectralComplex += (if (orchCplxTgt > orchSpectralComplex) 0.18 else 0.24) * (orchCplxTgt - orchSpectralComplex)
+
             stftSpCs[0] = stftSpC[0]
             stftSpCs[h - 1] = stftSpC[h - 1]
             for (k in 1 until h - 1) {
@@ -566,7 +657,7 @@ class StftDialogueAnalyzer {
                 subDomGuard *
                 (0.96 + 0.14 * stftSyllabicMod)).coerceIn(0.0, 1.0)
             val vocAtk = if (speakerChangeScore > 0.35) 0.58 else 0.30
-            stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.10) * (vocTgt - stftVocGate)
+            stftVocGate += (if (vocTgt > stftVocGate) vocAtk else 0.055) * (vocTgt - stftVocGate)
 
             // 8-band Bark (150 Hz–5 kHz) Dialogue Priority ducking curves with Zwicker adjacent-band spreading
             val dlgEff = max(stftVocGate, prevVocGateSmooth)
@@ -590,6 +681,62 @@ class StftDialogueAnalyzer {
             barkDuckLowMid = max(barkDuck[0], barkDuck[1]).coerceIn(0.0, 1.0)
             barkDuckMid = max(max(barkDuck[2], barkDuck[3]), max(barkDuck[4], barkDuck[5])).coerceIn(0.0, 1.0)
             barkDuckHiMid = max(barkDuck[6], barkDuck[7]).coerceIn(0.0, 1.0)
+
+            // [LOOP 10] Extract 56 strictly level-invariant features & run causal INT8 4-stem neural separator
+            val nsTotE = eOrchTot + 1e-18
+            val nsRms = sqrt(nsTotE * norm)
+            if (!nsHasPrevBand) {
+                nsEnvFast = nsRms
+                nsEnvSlow = nsRms
+            } else {
+                nsEnvFast += nsEnvFastA * (nsRms - nsEnvFast)
+                nsEnvSlow += nsEnvSlowA * (nsRms - nsEnvSlow)
+            }
+            var geoLogSum = 0.0
+            var activeBroadBands = 0
+            val invLn10 = 0.4342944819032518
+            for (b in 0 until AuraStemNetWeights.BANDS) {
+                val eb = nsBandE[b]
+                nsBandEF[b] = eb.toFloat()
+                val share = (eb + 1e-18) / nsTotE
+                if (b in 2..14 && share > 0.008) activeBroadBands++
+                val logShare = ((ln(share) * invLn10 + 3.0) / 3.0).coerceIn(0.0, 1.0)
+                val bCoh = (nsBandInPhNum[b] / (eb + 1e-18)).coerceIn(-1.0, 1.0)
+                val flux = if (!nsHasPrevBand) {
+                    0.0
+                } else {
+                    (max(0.0, (eb - nsPrevBandE[b]) / (eb + nsPrevBandE[b] + 1e-18)) * 2.0).coerceIn(0.0, 1.0)
+                }
+                nsFeatures[b * 3 + 0] = logShare.toFloat()
+                nsFeatures[b * 3 + 1] = bCoh.toFloat()
+                nsFeatures[b * 3 + 2] = flux.toFloat()
+                nsPrevBandE[b] = eb
+                geoLogSum += ln(eb + 1e-18)
+            }
+            nsHasPrevBand = true
+            val arithMean = nsTotE / AuraStemNetWeights.BANDS
+            val geomMean = exp(geoLogSum / AuraStemNetWeights.BANDS)
+            val nsFlatness = (geomMean / (arithMean + 1e-18)).coerceIn(0.0, 1.0)
+            val nsPeakToMean = nsTonalPeak / (nsTonalSum / nsTonalCnt.coerceAtLeast(1) + 1e-18)
+            val nsHarm = (smoothStep(2.2, 8.5, nsPeakToMean) * (1.0 - 0.65 * nsFlatness)).coerceIn(0.0, 1.0)
+            val nsPanAsym = (abs(nsEL - nsER) / (nsEL + nsER + 1e-18)).coerceIn(0.0, 1.0)
+            val nsDiffRatio = (nsEDiff / (nsEMid + nsEDiff + 1e-18)).coerceIn(0.0, 1.0)
+            val nsSubRatio = (eSubLow / nsTotE).coerceIn(0.0, 1.0)
+            val nsHfRatio = (nsEHi / nsTotE).coerceIn(0.0, 1.0)
+            val nsTrCrest = ((nsEnvFast / (nsEnvSlow + 1e-5) - 1.05) / 1.4).coerceIn(0.0, 1.0)
+
+            nsFeatures[48] = nsHarm.toFloat()
+            nsFeatures[49] = syllModEnv.coerceIn(0.0, 1.0).toFloat()
+            nsFeatures[50] = nsFlatness.toFloat()
+            nsFeatures[51] = nsPanAsym.toFloat()
+            nsFeatures[52] = nsDiffRatio.toFloat()
+            nsFeatures[53] = nsSubRatio.toFloat()
+            nsFeatures[54] = nsHfRatio.toFloat()
+            nsFeatures[55] = nsTrCrest.toFloat()
+
+            nsBroadbandGate = smoothStep(2.0, 4.0, activeBroadBands.toDouble())
+            val nsFloorGate = smoothStep(0.0020, 0.0079, nsRms)
+            neuralSeparator.processHop(nsFeatures, nsBandEF, nsFloorGate)
         }
 
         if (skipSynthesis) return

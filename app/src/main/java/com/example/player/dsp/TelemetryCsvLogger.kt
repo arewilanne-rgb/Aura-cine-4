@@ -18,6 +18,12 @@ data class TelemetrySnapshot(
     val speakerChange: Float,
     val cpuLoadPct: Float,
     val qualityTier: Int,
+    val stemVoice: Float = 0f,
+    val stemSfx: Float = 0f,
+    val stemMusic: Float = 0f,
+    val stemAmb: Float = 0f,
+    val neuralBackend: String = "",
+    val neuralInferenceUs: Long = 0L,
 )
 
 /**

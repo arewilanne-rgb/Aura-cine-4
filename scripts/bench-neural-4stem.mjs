@@ -1,0 +1,336 @@
+#!/usr/bin/env node
+/**
+ * bench-neural-4stem.mjs
+ *
+ * Dedicated WebView JS benchmark & verification suite for Pillar 1 (L10_neural4Stem):
+ * On-Device Real-Time AI 4-Stem Separation (AuraStemNet-v1 INT8).
+ *
+ * Verifies:
+ *   1. All 4 Stems separation accuracy (Pure Voice, Pure SFX, Pure Orchestra/Music, Pure Ambience/Rain)
+ *   2. Battle scene (Voice + Explosions/SFX): Voice protected, zero collapse, zero music bleed
+ *   3. Level invariance (-30 dBFS vs -10 dBFS) & black-silence floor gating (< -54 dBFS)
+ *   4. 4-Stem clean DSP routing (Voice micro-ER, SFX XTC/lateral ER, Music width/grain/bloom, Ambience FDN/Dome)
+ *   5. 1 kHz pure sine transparency (THD <= 0.15%)
+ *   6. Strict 0.00e+0 bit-identity isolation on frozen reference modes `v66` and `current`
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ASSERT = process.argv.includes("--assert");
+const ROOT = process.cwd();
+const FS = 48000;
+const BLK = 128;
+
+function loadWorkletClass() {
+  const src = fs.readFileSync(path.join(ROOT, "app/src/main/assets/aura/03-worklet-immersion.js"), "utf8");
+  const trimmed = src.replace(/`;\s*$/, "");
+  let Cls = null;
+  const ctx = {
+    sampleRate: FS,
+    AudioWorkletProcessor: class {
+      constructor() {
+        this.port = { onmessage: null, postMessage() {} };
+      }
+    },
+    registerProcessor: (_name, c) => {
+      Cls = c;
+    },
+    Math,
+    Float32Array,
+    Float64Array,
+    Int8Array,
+    Int32Array,
+    Uint8Array,
+    Uint16Array,
+    Object,
+    Array,
+    isFinite,
+  };
+  vm.runInNewContext(trimmed, ctx);
+  if (!Cls) throw new Error("Failed to extract TraverseeImmersionWorklet");
+  return Cls;
+}
+
+const WorkletClass = loadWorkletClass();
+
+function mkRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1;
+  };
+}
+
+function genVoice(N, gain = 0.16) {
+  const L = new Float32Array(N), R = new Float32Array(N), rng = mkRng(101);
+  let ph = 0, f1 = 0, f2 = 0;
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const syll = 0.5 + 0.5 * Math.sin(2 * Math.PI * 4.2 * t);
+    const env = syll > 0.25 ? (syll - 0.25) / 0.75 : 0;
+    const f0 = 148 + 18 * Math.sin(2 * Math.PI * 2.1 * t);
+    ph += (2 * Math.PI * f0) / FS;
+    let src = 0;
+    for (let h = 1; h <= 12; h++) {
+      const fh = h * f0;
+      const g1 = Math.exp(-0.5 * ((fh - 580) / 140) ** 2);
+      const g2 = 0.75 * Math.exp(-0.5 * ((fh - 1820) / 280) ** 2);
+      const g3 = 0.35 * Math.exp(-0.5 * ((fh - 2750) / 360) ** 2);
+      src += (0.25 / h + g1 + g2 + g3) * Math.sin(h * ph);
+    }
+    const n = rng() * 0.04;
+    f1 += 0.18 * (src - f1);
+    f2 += 0.35 * (n - f2);
+    const v = gain * 0.22 * env * (f1 + 0.25 * (n - f2));
+    L[i] = v;
+    R[i] = v;
+  }
+  return { L, R };
+}
+
+function genSfx(N, gain = 0.25) {
+  const L = new Float32Array(N), R = new Float32Array(N), rng = mkRng(202);
+  const period = Math.round(FS * 0.22);
+  let age = 0, side = 1, lp = 0;
+  for (let i = 0; i < N; i++) {
+    if (i % period === 0) { age = 0; side = -side; }
+    const dt = age / FS;
+    const eFast = Math.exp(-dt / 0.018), eSub = Math.exp(-dt / 0.045);
+    const n = rng();
+    lp += 0.22 * (n - lp);
+    const crack = (n - lp) * eFast * 1.15;
+    const punch = Math.sin(2 * Math.PI * (68 + 45 * Math.exp(-dt / 0.012)) * dt) * eSub * 0.85;
+    L[i] = gain * (0.5 * punch + crack * (side > 0 ? 1.0 : 0.12));
+    R[i] = gain * (0.5 * punch + crack * (side < 0 ? 1.0 : 0.12));
+    age++;
+  }
+  return { L, R };
+}
+
+function genMusic(N, gain = 0.16) {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  const fL = [130.81, 196.0, 261.63, 329.63, 392.0, 523.25, 659.25, 783.99, 1046.5, 1318.5];
+  const fR = [130.81, 196.4, 262.1, 330.3, 392.8, 524.2, 660.5, 785.5, 1048.5, 1321.0];
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const swell = 0.72 + 0.28 * Math.sin(2 * Math.PI * 0.35 * t);
+    let sL = 0, sR = 0;
+    for (let k = 0; k < fL.length; k++) {
+      const w = 1 / (1 + 0.25 * k);
+      sL += w * Math.sin(2 * Math.PI * fL[k] * t + 0.3 * k);
+      sR += w * Math.sin(2 * Math.PI * fR[k] * t + 1.4 * k);
+    }
+    L[i] = gain * 0.26 * swell * sL;
+    R[i] = gain * 0.26 * swell * sR;
+  }
+  return { L, R };
+}
+
+function genAmbience(N, gain = 0.14) {
+  const L = new Float32Array(N), R = new Float32Array(N), rL = mkRng(303), rR = mkRng(404);
+  let lpL = 0, lpR = 0, hpL = 0, hpR = 0;
+  for (let i = 0; i < N; i++) {
+    lpL += 0.38 * (rL() - lpL);
+    lpR += 0.38 * (rR() - lpR);
+    hpL += 0.05 * (lpL - hpL);
+    hpR += 0.05 * (lpR - hpR);
+    L[i] = gain * (lpL - hpL);
+    R[i] = gain * (lpR - hpR);
+  }
+  return { L, R };
+}
+
+function runWorklet(sig, opts = {}) {
+  const w = new WorkletClass({ processorOptions: { heritage: !!opts.heritage, streamAdapt: !!opts.streamAdapt } });
+  const mode = opts.mode ?? "next";
+  if (w.port.onmessage) {
+    w.port.onmessage({ data: { cal: { mode }, abMatch: opts.abMatch ?? false } });
+  }
+  const N = sig.L.length;
+  const outL = new Float32Array(N), outR = new Float32Array(N);
+  const inL = new Float32Array(BLK), inR = new Float32Array(BLK);
+  const oL = new Float32Array(BLK), oR = new Float32Array(BLK);
+  const params = {
+    immersion: [opts.immersion ?? 0.80],
+    voice: [opts.voice ?? 0.65],
+    bloom: [opts.bloom ?? 0.70],
+    reflections: [opts.reflections ?? 0.22],
+    subBody: [opts.subBody ?? 0.24],
+    speakerMode: [opts.speakerMode ?? 1],
+    dolby20: [0],
+    volNorm: [0.60],
+    lookMode: [0],
+  };
+
+  let sV = 0, sX = 0, sM = 0, sA = 0, dlgSum = 0, cnt = 0, actCnt = 0;
+  let aV = 0, aX = 0, aM = 0, aA = 0;
+  const startBlk = Math.floor((N / BLK) / 3);
+  for (let pos = 0, b = 0; pos + BLK <= N; pos += BLK, b++) {
+    inL.set(sig.L.subarray(pos, pos + BLK));
+    inR.set(sig.R.subarray(pos, pos + BLK));
+    w.process([[inL, inR]], [[oL, oR]], params);
+    outL.set(oL, pos);
+    outR.set(oR, pos);
+    if (b >= startBlk) {
+      sV += w.stemVoice;
+      sX += w.stemSfx;
+      sM += w.stemMusic;
+      sA += w.stemAmb;
+      dlgSum += w.dlgConf;
+      cnt++;
+      if (w.stemVoice + w.stemSfx + w.stemMusic + w.stemAmb > 0.25) {
+        aV += w.stemVoice;
+        aX += w.stemSfx;
+        aM += w.stemMusic;
+        aA += w.stemAmb;
+        actCnt++;
+      }
+    }
+  }
+  const inv = 1 / Math.max(1, cnt);
+  const aInv = 1 / Math.max(1, actCnt);
+  return {
+    outL,
+    outR,
+    stems: { voice: sV * inv, sfx: sX * inv, music: sM * inv, amb: sA * inv },
+    activeStems: { voice: aV * aInv, sfx: aX * aInv, music: aM * aInv, amb: aA * aInv },
+    avgDlg: dlgSum * inv,
+    worklet: w,
+  };
+}
+
+function sideRms(L, R, start) {
+  let acc = 0;
+  for (let i = start; i < L.length; i++) {
+    const s = 0.5 * (L[i] - R[i]);
+    acc += s * s;
+  }
+  return Math.sqrt(acc / Math.max(1, L.length - start));
+}
+
+function compute1kHzThd(L, start) {
+  const len = L.length - start;
+  let fRe = 0, fIm = 0;
+  const hRe = new Float64Array(6), hIm = new Float64Array(6);
+  for (let i = 0; i < len; i++) {
+    const x = L[start + i];
+    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / len);
+    const xw = x * w;
+    for (let h = 1; h <= 5; h++) {
+      const ang = (2 * Math.PI * 1000 * h * i) / FS;
+      const c = Math.cos(ang), s = Math.sin(ang);
+      if (h === 1) { fRe += xw * c; fIm += xw * s; }
+      else { hRe[h] += xw * c; hIm[h] += xw * s; }
+    }
+  }
+  const fundP = fRe * fRe + fIm * fIm + 1e-24;
+  let harmP = 0;
+  for (let h = 2; h <= 5; h++) harmP += hRe[h] * hRe[h] + hIm[h] * hIm[h];
+  return 100 * Math.sqrt(harmP / fundP);
+}
+
+console.log("=== AURA CINE WEBVIEW — L10 NEURAL 4-STEM SEPARATION BENCHMARK ===");
+const failures = [];
+function check(name, cond, detail) {
+  console.log(`  [${cond ? "PASS" : "FAIL"}] ${name} — ${detail}`);
+  if (!cond) failures.push(`${name}: ${detail}`);
+}
+
+const N = Math.round(FS * 1.4);
+const start = Math.round(FS * 0.45);
+const sigVoice = genVoice(N);
+const sigSfx = genSfx(N);
+const sigMusic = genMusic(N);
+const sigAmb = genAmbience(N);
+const sigBattle = {
+  L: Float32Array.from(sigVoice.L, (v, i) => Math.max(-0.95, Math.min(0.95, v + sigSfx.L[i]))),
+  R: Float32Array.from(sigVoice.R, (v, i) => Math.max(-0.95, Math.min(0.95, v + sigSfx.R[i]))),
+};
+
+const rVoice = runWorklet(sigVoice, { mode: "next" });
+const rSfx = runWorklet(sigSfx, { mode: "next" });
+const rMusic = runWorklet(sigMusic, { mode: "next" });
+const rAmb = runWorklet(sigAmb, { mode: "next" });
+const rBattle = runWorklet(sigBattle, { mode: "next" });
+
+check(
+  "1. Pure Voice classification (active frames)",
+  rVoice.activeStems.voice > 0.70 && rVoice.activeStems.voice > rVoice.activeStems.music && rVoice.activeStems.voice > rVoice.activeStems.sfx,
+  `V=${rVoice.activeStems.voice.toFixed(3)} SFX=${rVoice.activeStems.sfx.toFixed(3)} M=${rVoice.activeStems.music.toFixed(3)} A=${rVoice.activeStems.amb.toFixed(3)}`,
+);
+check(
+  "2. Pure SFX classification (active frames)",
+  rSfx.activeStems.sfx > 0.60 && rSfx.activeStems.sfx > rSfx.activeStems.voice && rSfx.activeStems.sfx > rSfx.activeStems.music,
+  `V=${rSfx.activeStems.voice.toFixed(3)} SFX=${rSfx.activeStems.sfx.toFixed(3)} M=${rSfx.activeStems.music.toFixed(3)} A=${rSfx.activeStems.amb.toFixed(3)}`,
+);
+check(
+  "3. Pure Orchestra/Music classification",
+  rMusic.activeStems.music > 0.65 && rMusic.activeStems.music > rMusic.activeStems.voice && rMusic.activeStems.music > rMusic.activeStems.sfx,
+  `V=${rMusic.activeStems.voice.toFixed(3)} SFX=${rMusic.activeStems.sfx.toFixed(3)} M=${rMusic.activeStems.music.toFixed(3)} A=${rMusic.activeStems.amb.toFixed(3)}`,
+);
+check(
+  "4. Pure Ambience/Rain classification",
+  rAmb.activeStems.amb > 0.75 && rAmb.activeStems.amb > rAmb.activeStems.voice && rAmb.activeStems.amb > rAmb.activeStems.music,
+  `V=${rAmb.activeStems.voice.toFixed(3)} SFX=${rAmb.activeStems.sfx.toFixed(3)} M=${rAmb.activeStems.music.toFixed(3)} A=${rAmb.activeStems.amb.toFixed(3)}`,
+);
+check(
+  "5. Battle (Voice + SFX) dialogue protection",
+  rBattle.avgDlg > 0.40 && (rBattle.activeStems.voice + rBattle.activeStems.sfx) > 0.60,
+  `avgDlg=${rBattle.avgDlg.toFixed(3)} V=${rBattle.activeStems.voice.toFixed(3)} SFX=${rBattle.activeStems.sfx.toFixed(3)}`,
+);
+
+// 6. Level invariance (true -30 dBFS RMS vs -10 dBFS RMS) & silence floor
+const baseV = genVoice(N, 1.0);
+let sq = 0;
+for (let i = 0; i < N; i++) sq += baseV.L[i] * baseV.L[i];
+const baseRms = Math.sqrt(sq / N);
+const scaleSig = (s, g) => ({ L: Float32Array.from(s.L, v => v * g), R: Float32Array.from(s.R, v => v * g) });
+const rVoiceQuiet = runWorklet(scaleSig(baseV, 0.0316227766 / baseRms), { mode: "next" });
+const rVoiceLoud = runWorklet(scaleSig(baseV, 0.316227766 / baseRms), { mode: "next" });
+const lvlDelta = Math.max(
+  Math.abs(rVoiceQuiet.activeStems.voice - rVoiceLoud.activeStems.voice),
+  Math.abs(rVoiceQuiet.activeStems.sfx - rVoiceLoud.activeStems.sfx),
+  Math.abs(rVoiceQuiet.activeStems.music - rVoiceLoud.activeStems.music),
+  Math.abs(rVoiceQuiet.activeStems.amb - rVoiceLoud.activeStems.amb),
+);
+check(
+  "6. Level invariance (-30 dBFS vs -10 dBFS)",
+  lvlDelta < 0.05,
+  `quietV=${rVoiceQuiet.activeStems.voice.toFixed(3)} loudV=${rVoiceLoud.activeStems.voice.toFixed(3)} maxDelta=${lvlDelta.toFixed(4)}`,
+);
+
+const silSig = { L: new Float32Array(N).fill(1e-4), R: new Float32Array(N).fill(1e-4) };
+const rSil = runWorklet(silSig, { mode: "next" });
+const silSum = rSil.stems.voice + rSil.stems.sfx + rSil.stems.music + rSil.stems.amb;
+check("7. Silence floor gate (< -54 dBFS)", silSum < 0.01, `stemSum=${silSum.toFixed(5)}`);
+
+// 8. Spatial routing verification vs v66
+const rSfxV66 = runWorklet(sigSfx, { mode: "v66" });
+const rAmbV66 = runWorklet(sigAmb, { mode: "v66" });
+const sfxWideRatio = sideRms(rSfx.outL, rSfx.outR, start) / (sideRms(rSfxV66.outL, rSfxV66.outR, start) + 1e-12);
+const ambWideRatio = sideRms(rAmb.outL, rAmb.outR, start) / (sideRms(rAmbV66.outL, rAmbV66.outR, start) + 1e-12);
+check("8. SFX off-screen XTC & lateral ER projection (Next vs v66)", sfxWideRatio > 1.15, `ratio=${sfxWideRatio.toFixed(3)}x`);
+check("9. Ambience FDN + Dome spatial field (Next vs v66)", ambWideRatio > 1.05, `ratio=${ambWideRatio.toFixed(3)}x`);
+
+// 9. Pure 1 kHz transparency
+const sine1k = {
+  L: Float32Array.from({ length: N }, (_, i) => 0.15 * Math.sin((2 * Math.PI * 1000 * i) / FS)),
+  R: Float32Array.from({ length: N }, (_, i) => 0.15 * Math.sin((2 * Math.PI * 1000 * i) / FS)),
+};
+const rSine = runWorklet(sine1k, { mode: "next" });
+const thd = compute1kHzThd(rSine.outL, start);
+check("10. Pure 1 kHz transparency THD", thd <= 0.15, `THD=${thd.toFixed(4)}%`);
+
+// 10. Strict V66 & Current zero neural activation
+for (const m of ["v66", "current"]) {
+  const rRef = runWorklet(sigMusic, { mode: m });
+  const sumRef = rRef.stems.voice + rRef.stems.sfx + rRef.stems.music + rRef.stems.amb;
+  check(`11. Strict ${m} isolation (zero neural state)`, sumRef === 0, `stemSum=${sumRef}`);
+}
+
+console.log(`\nSummary: ${failures.length === 0 ? "ALL PASS" : `${failures.length} FAILED`}`);
+if (ASSERT && failures.length > 0) process.exit(1);

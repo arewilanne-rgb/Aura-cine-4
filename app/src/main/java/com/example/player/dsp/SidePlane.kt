@@ -41,6 +41,9 @@ class SidePlane : DspStage {
     private var midBandDuckAtk = 0.0006
     private var midBandDuckRel = 0.000074
     private var midBandDuckSm = 1.0
+    private var lrBalAlpha = 0.00046
+    private var envSigL = 0.0
+    private var envSigR = 0.0
     private var configuredProfile: DeviceProfileSpec? = null
     var curSideClarityDb = Double.NaN
         private set
@@ -59,6 +62,7 @@ class SidePlane : DspStage {
         sideTrDec = exp(-1.0 / (sampleRateHz * 0.024))
         midBandDuckAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.035))
         midBandDuckRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.280))
+        lrBalAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.045))
         val l5 = DspTuning.L5_SideAndSpatial
         sideSubHp.setHighPass(sampleRateHz, l5.SIDE_SUB_HP_HZ, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, l5.SIDE_DOLBY_ENV_HZ, 0.75)
@@ -90,6 +94,8 @@ class SidePlane : DspStage {
         sideTrSlow = 0.0
         sideTrAtt = 0.0
         midBandDuckSm = 1.0
+        envSigL = 0.0
+        envSigR = 0.0
         curSideClarityDb = Double.NaN
         curDomeAirDb = Double.NaN
         hasPendingSlew = false
@@ -171,7 +177,10 @@ class SidePlane : DspStage {
         // [LOOP 5] Proactive 225 Hz Side mud carve during active dialogue (released smoothly during pure music)
         val l5 = DspTuning.L5_SideAndSpatial
         val l9 = DspTuning.L9_MusicPure
-        val musicMudEase = if (isNextOrCustom) (1.0 - l9.MUD_CARVE_EASE * frame.musicPureScore) else 1.0
+        val l10 = DspTuning.L10_Neural4Stem
+        val neuralMusicPure = if (isNextOrCustom) frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) else 0.0
+        val effMusicPure = if (isNextOrCustom) kotlin.math.max(frame.musicPureScore, 0.80 * neuralMusicPure) else 0.0
+        val musicMudEase = if (isNextOrCustom) (1.0 - l9.MUD_CARVE_EASE * effMusicPure) else 1.0
         if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
             val baseCarve = if (isNextOrCustom) l5.SIDE_MUD_BASE_CARVE * vocGate else 0.0
             val extraCarve = if (frame.vBassDelta > 0.0) {
@@ -210,19 +219,32 @@ class SidePlane : DspStage {
             sideTrSlow += sideTrSlowA * (aSideHi - sideTrSlow)
             val trRatio = ((sideTrFast / (sideTrSlow + 0.004) - 1.50) / 1.65).coerceIn(0.0, 1.0)
             val trFloor = ((sideTrFast - 0.006) / 0.016).coerceIn(0.0, 1.0)
-            val trInst = trRatio * trFloor * frame.riserVeto * (1.0 - 0.20 * vocGate)
+            val trInst = trRatio * trFloor * frame.riserVeto * frame.quietFloorGate * (1.0 - 0.20 * vocGate)
             sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
-            val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * (1.0 / (1.0 + 1.2 * sideTrFast))
+            // [LOOP 10] Stem 2 (Pure SFX) selective lateral micro-transient lift (0% voice/orchestra touch)
+            val sfxPure = frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) * frame.stemSfxMaskHi
+            val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
+            val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * sfxMicroMul * (1.0 / (1.0 + 1.2 * sideTrFast))
             val barkCore = frame.barkDuckMid.coerceIn(0.0, 1.0)
-            val musicBarkEase = 1.0 - l9.BARK_DUCK_EASE * frame.musicPureScore
+            val musicBarkEase = 1.0 - l9.BARK_DUCK_EASE * effMusicPure
+            // Preserve natural L/R stereo pan ONLY on true asymmetric off-center coherent voices (+/-35%),
+            // strictly 0.0 on centered voice + symmetric stereo music (lrImbalance ~ 0).
+            envSigL += lrBalAlpha * (abs(frame.sigL) - envSigL)
+            envSigR += lrBalAlpha * (abs(frame.sigR) - envSigR)
+            val lrImbalance = abs(envSigL - envSigR) / (envSigL + envSigR + 1e-6)
+            val offCenterVocW = smoothStep(0.08, 0.20, lrImbalance) *
+                smoothStep(0.76, 0.94, frame.stftCoherence) *
+                smoothStep(0.30, 0.70, vocGate)
+            val offCenterCohEase = 1.0 - 0.85 * offCenterVocW
             val baseMidDuck = (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg))
-                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase
-            val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase
+                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase * offCenterCohEase
+            val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase * offCenterCohEase
             val midBandDuckTgt = 1.0 - (baseMidDuck + barkSidechainDuck).coerceIn(0.0, 0.50)
             val duckAlpha = if (midBandDuckTgt < midBandDuckSm) midBandDuckAtk else midBandDuckRel
             midBandDuckSm += duckAlpha * (midBandDuckTgt - midBandDuckSm)
+            val offCenterPanMatch = 1.0 + 0.38 * offCenterVocW
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
-            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm + sideAirHigh) * sideMicroLift) * sfWidthMul
+            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm * offCenterPanMatch + sideAirHigh) * sideMicroLift) * sfWidthMul
         } else {
             sideTrFast *= 0.98
             sideTrSlow *= 0.98

@@ -206,10 +206,13 @@ class StreamAndMusicAnalyzer {
         val dryMonoSpeech = frame.vocGateSmooth * smoothStep(0.76, 0.92, frame.centerPurityEnv)
         val speechEvidence = max(modulatedSpeech, dryMonoSpeech)
         val notSpeech = 1.0 - smoothStep(0.18, 0.48, speechEvidence)
+        val neuralMusicCue = frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * frame.stemMusicMaskFull *
+            smoothStep(0.008, 0.030, bodyRms)
         val musicTexture = min(
             1.0,
             0.88 * smoothStep(0.06, 0.24, sideFrac) * tonalOrWarm +
-                0.55 * smoothStep(0.018, 0.060, bodyRms) * smoothStep(0.22, 0.52, frame.stftHarmonicity),
+                0.55 * smoothStep(0.018, 0.060, bodyRms) * smoothStep(0.22, 0.52, frame.stftHarmonicity) +
+                0.55 * neuralMusicCue * tonalOrWarm,
         )
         val climaxGuard = 1.0 - smoothStep(15.5, 18.0, frame.inCrestDbLive)
         val activeSignal = smoothStep(l8.ACT_FLOOR_DB, -34.0, totDb)

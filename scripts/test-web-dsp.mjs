@@ -2063,6 +2063,146 @@ test("36. Low-volume 15-25% lift, Night Mode, zero idle aheadDelay, designTone c
   assert.ok(monoSideMax < 1e-6, `Expected zero mono stereo leak with Night Mode (maxSide=${monoSideMax})`);
 });
 
+// ---------------------------------------------------------------------------
+// Test 37: Boost+ 4 Pillars (Dynamic Stage Bloom, Cinema Punch 65-130Hz+H2,
+//          Orchestral Tape H2 Luster, Silence Floor & Micro-Attack Contrast)
+// ---------------------------------------------------------------------------
+test("37. Boost+ 4 pillars: Dynamic Stage Bloom, Cinema Punch, Orchestral H2 & Micro-Attack Contrast preserve all invariants", () => {
+  const Cls = loadWorkletClass();
+
+  // A) Dynamic Stage Bloom opens on rising orchestral music (streamAdapt/heritage) & retreats on dialogue
+  const runBloom = (mode, heritage, streamAdapt) => {
+    const proc = new Cls({ processorOptions: { heritage } });
+    proc.port.onmessage({ data: { cal: { mode }, dist: 0.55, landscape: true, s8uCal: true, abMatch: false, streamAdapt } });
+    const params = {
+      immersion: new Float32Array([0.85]), voice: new Float32Array([0.65]), bloom: new Float32Array([0.75]),
+      reflections: new Float32Array([0.16]), subBody: new Float32Array([0.24]), speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]), volNorm: new Float32Array([0.65]), lookMode: new Float32Array([0]),
+    };
+    const bL = new Float32Array(128), bR = new Float32Array(128), oL = new Float32Array(128), oR = new Float32Array(128);
+    let maxBloomMusic = 0, bloomAfterDlg = 0, maxOrchComplex = 0;
+    const totalSec = 7.5, nBlks = Math.floor((totalSec * FS) / 128);
+    for (let blk = 0; blk < nBlks; blk++) {
+      for (let i = 0; i < 128; i++) {
+        const idx = blk * 128 + i, t = idx / FS;
+        if (t < 5.2) {
+          const ramp = 0.08 + 0.42 * Math.min(1, t / 4.8);
+          const bass = 0.28 * Math.sin(2 * Math.PI * 130.8 * t) + 0.24 * Math.sin(2 * Math.PI * 196 * t) + 0.20 * Math.sin(2 * Math.PI * 293.7 * t) + 0.16 * Math.sin(2 * Math.PI * 392 * t);
+          const sL = 0.22 * Math.sin(2 * Math.PI * 523.2 * t + 0.3) + 0.16 * Math.sin(2 * Math.PI * 1046.5 * t + 1.1) + 0.10 * Math.sin(2 * Math.PI * 2093 * t);
+          const sR = 0.22 * Math.sin(2 * Math.PI * 524.1 * t + 1.9) + 0.16 * Math.sin(2 * Math.PI * 1045.2 * t + 2.7) + 0.10 * Math.sin(2 * Math.PI * 2090 * t + 1.4);
+          bL[i] = ramp * (bass + sL);
+          bR[i] = ramp * (bass + sR);
+        } else {
+          const syl = Math.max(0, Math.sin(2 * Math.PI * 4.0 * t));
+          const v = 0.22 * syl * (0.50 * Math.sin(2 * Math.PI * 185 * t) + 0.45 * Math.sin(2 * Math.PI * 620 * t) + 0.38 * Math.sin(2 * Math.PI * 1680 * t) + 0.24 * Math.sin(2 * Math.PI * 2650 * t));
+          bL[i] = v; bR[i] = v;
+        }
+      }
+      proc.process([[bL, bR]], [[oL, oR]], params);
+      const tNow = (blk * 128) / FS;
+      if (tNow < 5.2) {
+        if (proc.stageBloom > maxBloomMusic) maxBloomMusic = proc.stageBloom;
+        if (proc.orchComplex > maxOrchComplex) maxOrchComplex = proc.orchComplex;
+      } else if (tNow > 7.1) {
+        bloomAfterDlg = proc.stageBloom;
+      }
+    }
+    return { maxBloomMusic, bloomAfterDlg, maxOrchComplex };
+  };
+  const blCust = runBloom("custom", false, true);
+  const blHer = runBloom("next", true, true);
+  const blNextPlain = runBloom("next", false, false);
+  const blV66 = runBloom("v66", false, true);
+  assert.ok(
+    blCust.maxBloomMusic > 0.15 && blCust.bloomAfterDlg < blCust.maxBloomMusic * 0.35 && blCust.maxOrchComplex > 0.30,
+    `Expected Sur-Mesure Dynamic Stage Bloom & orchComplex on rising orchestra and retreat on dialogue (got ${JSON.stringify(blCust)})`
+  );
+  assert.ok(
+    blHer.maxBloomMusic > 0.15 && blHer.bloomAfterDlg < blHer.maxBloomMusic * 0.35,
+    `Expected Next 11 Heritage Dynamic Stage Bloom & retreat on dialogue (got ${JSON.stringify(blHer)})`
+  );
+  assert.ok(
+    blNextPlain.maxBloomMusic > 0.15 && blNextPlain.bloomAfterDlg < blNextPlain.maxBloomMusic * 0.35,
+    `Expected plain Next Dynamic Stage Bloom parity & retreat on dialogue (got ${JSON.stringify(blNextPlain)})`
+  );
+  assert.strictEqual(blV66.maxBloomMusic, 0, "v66 stageBloom must remain strictly 0");
+  assert.strictEqual(blV66.maxOrchComplex, 0, "v66 orchComplex must remain strictly 0");
+
+  // B) Cinema Punch triggers on true percussive hit (40-70 ms envelope), rejects slow risers, and stays 0 on v66
+  const nHit = Math.floor(FS * 0.6);
+  const hitL = new Float32Array(nHit), riserL = new Float32Array(nHit);
+  for (let i = 0; i < nHit; i++) {
+    const t = i / FS;
+    const u = t < 0.08 ? 0 : (t - 0.08) / 0.52;
+    riserL[i] = 0.02 * Math.pow(20, u * u) * Math.sin(2 * Math.PI * 90 * t);
+    const amp = t >= 0.25 && t < 0.32 ? 0.55 * Math.exp(-(t - 0.25) / 0.020) : 0.02;
+    hitL[i] = amp * (0.65 * Math.sin(2 * Math.PI * 92 * t) + 0.35 * Math.sin(2 * Math.PI * 2800 * t));
+  }
+  const runPunch = (sig, mode) => {
+    const proc = new Cls();
+    proc.port.onmessage({ data: { cal: { mode }, dist: 0.55, abMatch: false, s8uCal: true } });
+    const params = {
+      immersion: new Float32Array([0.75]), voice: new Float32Array([0.6]), bloom: new Float32Array([0.7]),
+      reflections: new Float32Array([0.14]), subBody: new Float32Array([0.30]), speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]), volNorm: new Float32Array([0.6]), lookMode: new Float32Array([2]),
+    };
+    const oL = new Float32Array(128), oR = new Float32Array(128);
+    let maxCp = 0, maxPk = 0;
+    for (let off = 0; off + 128 <= nHit; off += 128) {
+      proc.process([[sig.subarray(off, off + 128), sig.subarray(off, off + 128)]], [[oL, oR]], params);
+      if (off > FS * 0.12 && proc.cinemaPunchEnv > maxCp) maxCp = proc.cinemaPunchEnv;
+      for (let k = 0; k < 128; k++) maxPk = Math.max(maxPk, Math.abs(oL[k]), Math.abs(oR[k]));
+    }
+    return { maxCp, maxPk };
+  };
+  const cpHit = runPunch(hitL, "next");
+  const cpRiser = runPunch(riserL, "next");
+  const cpV66 = runPunch(hitL, "v66");
+  assert.ok(
+    cpHit.maxCp > 0.35 && cpRiser.maxCp < 0.08 && cpHit.maxPk <= 0.876 && cpV66.maxCp === 0,
+    `Expected Cinema Punch on true hit (${cpHit.maxCp.toFixed(3)}), veto on riser (${cpRiser.maxCp.toFixed(3)}), peak <= 0.876 (${cpHit.maxPk.toFixed(4)}), v66=0 (${cpV66.maxCp})`
+  );
+
+  // C) Pure sine rejection across 225 Hz & 1 kHz (orchComplex == 0, micro-attack == 0)
+  const nSin = FS;
+  const s225 = new Float32Array(nSin);
+  for (let i = 0; i < nSin; i++) s225[i] = 0.25 * Math.sin((2 * Math.PI * 225 * i) / FS);
+  const resSin225 = runWorklet({ inL: s225, inR: s225, calMode: "next", speakerMode: 1, abMatch: false });
+  assert.ok(resSin225.proc.orchComplex < 1e-4, `Pure 225 Hz sine must keep orchComplex == 0 (got ${resSin225.proc.orchComplex})`);
+  assert.ok(resSin225.proc.mAttEnvL < 1e-4, `Pure 225 Hz sine must keep mAttEnvL == 0 (got ${resSin225.proc.mAttEnvL})`);
+
+  // D) Acoustic micro-attack (2.4 kHz violin/piano over 440 Hz pad, no <160 Hz thud) triggers cleanly in Next & stays 0 in v66
+  const nAtt = FS;
+  const attL = new Float32Array(nAtt), attR = new Float32Array(nAtt);
+  for (let i = 0; i < nAtt; i++) {
+    const t = i / FS;
+    const pad = 0.04 * (Math.sin(2 * Math.PI * 440 * t) + 0.5 * Math.sin(2 * Math.PI * 880 * t));
+    const dt = (t - 0.35) % 0.35;
+    const tr = t >= 0.35 && dt < 0.12 ? 0.16 * (1 - Math.exp(-dt / 0.0015)) * Math.exp(-dt / 0.018) * Math.sin(2 * Math.PI * 2400 * t) : 0;
+    attL[i] = pad + tr;
+    attR[i] = pad * 0.9 + tr * 0.8;
+  }
+  const runAtt = (mode) => {
+    const proc = new Cls();
+    proc.port.onmessage({ data: { cal: { mode }, dist: 0.55, abMatch: false, s8uCal: true } });
+    const params = {
+      immersion: new Float32Array([0.75]), voice: new Float32Array([0.6]), bloom: new Float32Array([0.7]),
+      reflections: new Float32Array([0.14]), subBody: new Float32Array([0.24]), speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]), volNorm: new Float32Array([0.6]), lookMode: new Float32Array([0]),
+    };
+    const oL = new Float32Array(128), oR = new Float32Array(128);
+    let maxMA = 0;
+    for (let off = 0; off + 128 <= nAtt; off += 128) {
+      proc.process([[attL.subarray(off, off + 128), attR.subarray(off, off + 128)]], [[oL, oR]], params);
+      if (off > FS * 0.30 && proc.mAttEnvL > maxMA) maxMA = proc.mAttEnvL;
+    }
+    return maxMA;
+  };
+  const maNext = runAtt("next");
+  const maV66 = runAtt("v66");
+  assert.ok(maNext > 0.35 && maV66 === 0, `Expected acoustic micro-attack > 0.35 in Next (${maNext.toFixed(3)}) and 0 in v66 (${maV66})`);
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

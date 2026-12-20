@@ -41,6 +41,11 @@ class DspChain {
     private var hDepthEnv = 0.0
     private var hImpactEnv = 0.0
     private var hRelSmEnv = 0.0
+    // Smooth black-silence floor gate (-54..-42 dBFS, Next/Custom only; strictly 1.0 on V66/CURRENT)
+    private var quietFloorAtk = 0.005
+    private var quietFloorRel = 0.00012
+    private var quietFloorEnv = 0.0
+    private var quietFloorGateSm = 1.0
 
     /** Exact end-to-end algorithmic latency in samples (2.0 ms predictive lookahead limiter; STFT runs pure sidechain). */
     val totalLatencySamples: Int
@@ -67,6 +72,8 @@ class DspChain {
         hDepthRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.DEPTH_REL_MS * 0.001))
         hImpactAtk = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.IMPACT_ATK_MS * 0.001))
         hImpactRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * l1b.IMPACT_REL_MS * 0.001))
+        quietFloorAtk = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * 0.004))
+        quietFloorRel = 1.0 - kotlin.math.exp(-1.0 / (sampleRateHz * 0.180))
         stft.prepare(sampleRateHz)
         streamAnalyzer.prepare(sampleRateHz)
         for (stage in orderedStages) {
@@ -93,11 +100,33 @@ class DspChain {
         hDepthEnv = 0.0
         hImpactEnv = 0.0
         hRelSmEnv = 0.0
+        quietFloorEnv = 0.0
+        quietFloorGateSm = 1.0
         frame.heritageActive = false
         frame.hMotion = 0.0
         frame.hDepth = 0.0
         frame.hImpact = 0.0
         frame.hRelSm = 0.0
+        frame.quietFloorGate = 1.0
+        frame.stftOrchComplex = 0.0
+        frame.stageBloom = 0.0
+        frame.stemVoice = 0.0
+        frame.stemSfx = 0.0
+        frame.stemMusic = 0.0
+        frame.stemAmb = 0.0
+        frame.stemVoiceMaskMid = 0.0
+        frame.stemSfxMaskHi = 0.0
+        frame.stemMusicMaskFull = 0.0
+        frame.stemAmbMaskDiffuse = 0.0
+        frame.stemAmbMaskDome = 0.0
+    }
+
+    fun attachAndroidContext(context: android.content.Context) {
+        stft.neuralSeparator.attachAndroidContext(context)
+    }
+
+    fun shutdown() {
+        stft.neuralSeparator.shutdown()
     }
 
     fun invalidateFilterCache() {
@@ -216,6 +245,23 @@ class DspChain {
             f.barkDuckLowMid = stft.barkDuckLowMid
             f.barkDuckMid = stft.barkDuckMid
             f.barkDuckHiMid = stft.barkDuckHiMid
+            f.stftOrchComplex = stft.orchSpectralComplex
+            val ns = stft.neuralSeparator
+            f.stemVoice = ns.stemVoice
+            f.stemSfx = ns.stemSfx
+            f.stemMusic = ns.stemMusic
+            f.stemAmb = ns.stemAmb
+            f.stemVoiceMaskMid = ns.voiceMaskMid
+            f.stemSfxMaskHi = ns.sfxMaskMidHi
+            f.stemMusicMaskFull = ns.musicMaskFull
+            f.stemAmbMaskDiffuse = ns.ambMaskDiffuse * stft.nsBroadbandGate
+            f.stemAmbMaskDome = ns.ambMaskDome * stft.nsBroadbandGate
+            val absIn = kotlin.math.max(kotlin.math.abs(rawL), kotlin.math.abs(rawR))
+            quietFloorEnv += (if (absIn > quietFloorEnv) quietFloorAtk else quietFloorRel) * (absIn - quietFloorEnv)
+            val l1 = DspTuning.L1_FloorAndVocal
+            val qfTgt = smoothStep(l1.QUIET_FLOOR_LO_LIN, l1.QUIET_FLOOR_HI_LIN, quietFloorEnv)
+            quietFloorGateSm += (if (qfTgt > quietFloorGateSm) quietFloorAtk else quietFloorRel) * (qfTgt - quietFloorGateSm)
+            f.quietFloorGate = quietFloorGateSm
         } else {
             f.sigL = rawL
             f.sigR = rawR
@@ -231,6 +277,17 @@ class DspChain {
             f.barkDuckLowMid = 0.0
             f.barkDuckMid = 0.0
             f.barkDuckHiMid = 0.0
+            f.stftOrchComplex = 0.0
+            f.stemVoice = 0.0
+            f.stemSfx = 0.0
+            f.stemMusic = 0.0
+            f.stemAmb = 0.0
+            f.stemVoiceMaskMid = 0.0
+            f.stemSfxMaskHi = 0.0
+            f.stemMusicMaskFull = 0.0
+            f.stemAmbMaskDiffuse = 0.0
+            f.stemAmbMaskDome = 0.0
+            f.quietFloorGate = 1.0
         }
 
         f.mid = (f.sigL + f.sigR) * 0.5

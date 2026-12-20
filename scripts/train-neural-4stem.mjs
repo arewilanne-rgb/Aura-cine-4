@@ -1,0 +1,1174 @@
+#!/usr/bin/env node
+/**
+ * train-neural-4stem.mjs
+ *
+ * Trains AuraStemNet-v1: a causal, strictly level-invariant, INT8-quantized 4-Stem Separation
+ * micro-neural network (Voice, SFX, Orchestra/Music, Ambience/Rain/Crowd) over 16 Bark/ERB bands.
+ *
+ * Architecture (9,984 INT8 weights + 192 biases = ~10.2 KB quantized):
+ *   Input  : features [1, 56] (16 bands * [logShare, inPhaseCoher, spectralFlux] + 8 global cues)
+ *            h_in     [1, 32] (causal GRU hidden state, ~20-32 ms temporal context)
+ *   Layer 1: x1 = tanh(features @ W_in + b_in)                       [1, 32]
+ *   Layer 2: Causal GRU Cell (H = 32):
+ *              z = sigmoid(x1 @ W_z + h_in @ U_z + b_z)
+ *              r = sigmoid(x1 @ W_r + h_in @ U_r + b_r)
+ *              n = tanh(x1 @ W_n + (r * h_in) @ U_n + b_n)
+ *              h_out = (1 - z) * h_in + z * n                        [1, 32]
+ *   Layer 3: logits = h_out @ W_out + b_out                          [1, 64] -> [1, 16, 4]
+ *            stem_masks = softmax(logits, axis=-1) -> [1, 64]        (16 bands x 4 stems, sum=1/band)
+ *
+ * Exports:
+ *   1. app/src/main/assets/aura/aura_stem4_int8.onnx   (standards-compliant ONNX IR v9 / Opset 15 INT8 QDQ)
+ *   2. app/src/main/assets/aura/aura_stem4_int8.json   (INT8 weights + scales + metadata)
+ *   3. app/src/main/java/com/example/player/dsp/AuraStemNetWeights.kt (Kotlin embedded INT8 weights)
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+
+const ROOT = process.cwd();
+const FS = 48000;
+const FFT_N = 512;
+const HOP = 256;
+const HALF = FFT_N >> 1;
+
+const IN_DIM = 56;
+const HID_DIM = 32;
+const BANDS = 16;
+const STEMS = 4; // 0: Voice, 1: SFX, 2: Orchestra/Music, 3: Ambience/Rain/Crowd
+const OUT_DIM = BANDS * STEMS; // 64
+
+// 16 psychoacoustic Bark/ERB edges spanning 40 Hz .. 16000 Hz (shared verbatim with JS & Kotlin)
+const BAND_EDGES = [
+  40, 120, 220, 360, 540, 780, 1100, 1500, 2050,
+  2750, 3600, 4700, 6100, 7900, 10200, 13000, 16000,
+];
+
+function mkRng(seed = 20261220) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Fast radix-2 FFT
+const BR = new Uint16Array(FFT_N);
+const COS = new Float64Array(HALF);
+const SIN = new Float64Array(HALF);
+const WIN = new Float64Array(FFT_N);
+{
+  let bits = 0;
+  while ((1 << bits) < FFT_N) bits++;
+  for (let i = 0; i < FFT_N; i++) {
+    let x = i, y = 0;
+    for (let b = 0; b < bits; b++) { y = (y << 1) | (x & 1); x >>= 1; }
+    BR[i] = y;
+    WIN[i] = Math.sqrt(0.5 * (1 - Math.cos((2 * Math.PI * i) / FFT_N)));
+  }
+  for (let k = 0; k < HALF; k++) {
+    COS[k] = Math.cos((2 * Math.PI * k) / FFT_N);
+    SIN[k] = Math.sin((2 * Math.PI * k) / FFT_N);
+  }
+}
+
+function fftStereo(re, im) {
+  for (let i = 0; i < FFT_N; i++) {
+    const j = BR[i];
+    if (j > i) {
+      let t = re[i]; re[i] = re[j]; re[j] = t;
+      t = im[i]; im[i] = im[j]; im[j] = t;
+    }
+  }
+  for (let size = 2, step = HALF; size <= FFT_N; size <<= 1, step >>= 1) {
+    const half = size >> 1;
+    for (let s0 = 0; s0 < FFT_N; s0 += size) {
+      for (let k = 0, tw = 0; k < half; k++, tw += step) {
+        const a = s0 + k, b = a + half;
+        const wr = COS[tw], wi = -SIN[tw];
+        const xr = re[b] * wr - im[b] * wi;
+        const xi = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - xr;
+        im[b] = im[a] - xi;
+        re[a] += xr;
+        im[a] += xi;
+      }
+    }
+  }
+}
+
+// Bin -> 16-band map
+const BIN_BAND = new Int8Array(HALF).fill(-1);
+{
+  const binHz = FS / FFT_N;
+  for (let k = 1; k < HALF; k++) {
+    const f = k * binHz;
+    for (let b = 0; b < BANDS; b++) {
+      if (f >= BAND_EDGES[b] && f < BAND_EDGES[b + 1]) {
+        BIN_BAND[k] = b;
+        break;
+      }
+    }
+  }
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+function smoothStep(e0, e1, x) {
+  if (x <= e0) return 0;
+  if (x >= e1) return 1;
+  const t = (x - e0) / (e1 - e0);
+  return t * t * (3 - 2 * t);
+}
+
+// --- Synthetic Cinema Multi-Stem Generators (produce clean ground-truth L/R per stem) ---
+
+function genVoiceClip(N, rng, variant) {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  const f0Base = variant === 0 ? 108 + rng() * 35 : variant === 1 ? 195 + rng() * 65 : 145 + rng() * 45;
+  const syllHz = 3.0 + rng() * 3.2;
+  const pan = (rng() < 0.7) ? (rng() * 0.14 - 0.07) : (rng() * 0.50 - 0.25); // centered or +/-25% off-center
+  const gL = Math.cos((pan + 1) * Math.PI * 0.25);
+  const gR = Math.sin((pan + 1) * Math.PI * 0.25);
+  const whisper = variant === 2;
+  const f1 = 420 + rng() * 280;
+  const f2 = 1350 + rng() * 750;
+  const f3 = 2500 + rng() * 650;
+  let ph = rng() * 6.28, lp = 0, hp = 0, prev = 0;
+  const phaseOff = rng() * 6.28;
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const f0 = f0Base * (1 + 0.14 * Math.sin(2 * Math.PI * (0.7 + 0.4 * variant) * t + phaseOff));
+    ph += (2 * Math.PI * f0) / FS;
+    const syl = Math.pow(Math.max(0, Math.sin(2 * Math.PI * syllHz * t + phaseOff)), 1.35);
+    const pause = Math.sin(2 * Math.PI * 0.55 * t + phaseOff) > -0.55 ? 1 : 0.05;
+    const env = (0.08 + 0.92 * syl) * pause;
+    const w = rng() * 2 - 1;
+    const d = w - prev; prev = w;
+    lp += 0.35 * (d - lp); hp += 0.14 * (lp - hp);
+    const breath = (lp - hp) * 0.45;
+    let v = 0;
+    if (!whisper) {
+      for (let h = 1; h <= 18; h++) {
+        const fh = f0 * h;
+        if (fh > 7500) break;
+        const wF = (0.14 / Math.sqrt(h)) +
+          0.55 * Math.exp(-0.5 * Math.pow((fh - f1) / 160, 2)) +
+          0.50 * Math.exp(-0.5 * Math.pow((fh - f2) / 310, 2)) +
+          0.32 * Math.exp(-0.5 * Math.pow((fh - f3) / 420, 2));
+        v += wF * Math.sin(h * ph + 0.37 * h * h);
+      }
+      v = v * 0.22 + breath * 0.18;
+    } else {
+      v = breath * 0.85 + 0.08 * Math.sin(ph) + 0.14 * Math.sin(2 * Math.PI * f2 * t) * (0.5 + 0.5 * w);
+    }
+    const s = env * v;
+    L[i] = s * gL;
+    R[i] = s * gR;
+  }
+  return { L, R };
+}
+
+function genSfxClip(N, rng, variant) {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  // Sparse sharp impacts, explosions, gunshots, metallic clangs, off-screen panned hits
+  const hitPeriod = 0.22 + rng() * 0.35;
+  let nextHit = Math.floor((0.03 + rng() * 0.10) * FS);
+  let active = false, hitAge = 0, hitPan = 0, hitKind = variant;
+  let subPh = 0, lp = 0, bp1 = 0, bp2 = 0, metallicF = 1800;
+  for (let i = 0; i < N; i++) {
+    if (i >= nextHit) {
+      active = true;
+      hitAge = 0;
+      hitKind = (variant + Math.floor(rng() * 3)) % 3;
+      hitPan = (rng() < 0.75) ? ((rng() < 0.5 ? -1 : 1) * (0.45 + rng() * 0.50)) : (rng() * 0.4 - 0.2);
+      metallicF = 1400 + rng() * 3200;
+      nextHit = i + Math.floor((hitPeriod * (0.6 + rng() * 0.8)) * FS);
+    }
+    let s = 0;
+    if (active) {
+      const dt = hitAge / FS;
+      hitAge++;
+      const w = rng() * 2 - 1;
+      lp += 0.18 * (w - lp);
+      if (hitKind === 0) {
+        // Explosion / heavy impact (fast transient + sub drop + broadband noise burst)
+        const eSub = Math.exp(-dt / 0.11);
+        const eCrack = Math.exp(-dt / 0.024);
+        subPh += (2 * Math.PI * (46 + 75 * eCrack)) / FS;
+        s = 0.55 * eSub * Math.sin(subPh) + 0.48 * eCrack * w + 0.25 * Math.exp(-dt / 0.065) * lp;
+        if (dt > 0.35) active = false;
+      } else if (hitKind === 1) {
+        // Gunshot / crack / footsteps (ultra-fast wideband transient)
+        const e = Math.exp(-dt / 0.015);
+        s = 0.72 * e * (w * 0.7 + (w - lp) * 0.6) + 0.35 * Math.exp(-dt / 0.032) * Math.sin(2 * Math.PI * 165 * dt);
+        if (dt > 0.12) active = false;
+      } else {
+        // Metallic clang / laser / sword / off-screen mechanical SFX
+        const e = Math.exp(-dt / 0.055);
+        const r = 0.3 * w + 1.15 * bp1 - 0.72 * bp2;
+        bp2 = bp1; bp1 = r;
+        s = e * (0.38 * Math.sin(2 * Math.PI * metallicF * dt) + 0.28 * Math.sin(2 * Math.PI * metallicF * 1.414 * dt) + 0.24 * r);
+        if (dt > 0.22) active = false;
+      }
+    }
+    const gL = Math.cos((hitPan + 1) * Math.PI * 0.25);
+    const gR = Math.sin((hitPan + 1) * Math.PI * 0.25);
+    L[i] = s * gL;
+    R[i] = s * gR;
+  }
+  return { L, R };
+}
+
+function genMusicClip(N, rng, variant) {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  const root = [65.4, 73.4, 82.4, 98.0, 110.0, 130.8][Math.floor(rng() * 6)];
+  const antiPhase = variant === 2;
+  const wide = antiPhase ? 1.0 : (0.55 + rng() * 0.45);
+  const swellRate = 0.25 + rng() * 0.55;
+  const p0 = rng() * 6.28;
+  const chord = [1, 1.5, 2, 2.5, 3, 4, 5, 6];
+  const detunes = chord.map(() => (rng() - 0.5) * 1.8);
+  const phases = chord.map(() => rng() * 6.28);
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const sw = 0.60 + 0.40 * Math.sin(2 * Math.PI * swellRate * t + p0);
+    const vib = 1 + 0.006 * Math.sin(2 * Math.PI * 5.2 * t);
+    let mL = 0, mR = 0;
+    for (let c = 0; c < chord.length; c++) {
+      const f = root * chord[c] * vib;
+      if (f > 6000) continue;
+      const w = 0.22 / Math.pow(c + 1, 0.65);
+      const sL = Math.sin(2 * Math.PI * f * t + phases[c]);
+      const sR = antiPhase ? -sL : Math.sin(2 * Math.PI * (f + detunes[c]) * t + phases[c] + 0.9 + 0.4 * c);
+      mL += w * sL;
+      mR += w * sR;
+    }
+    const mid = 0.5 * (mL + mR);
+    const sid = 0.5 * (mL - mR) * wide;
+    L[i] = sw * (mid + sid);
+    R[i] = sw * (mid - sid);
+  }
+  return { L, R };
+}
+
+function genAmbienceClip(N, rng, variant) {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  let lpL1 = 0, lpR1 = 0, lpL2 = 0, lpR2 = 0;
+  // 0: stereo rain (uncorrelated bright/broadband), 1: crowd/city bed (mid-weighted uncorrelated), 2: wind/room tone
+  const a1 = variant === 0 ? 0.55 : variant === 1 ? 0.16 : 0.07;
+  const a2 = variant === 0 ? 0.14 : variant === 1 ? 0.035 : 0.015;
+  const p0 = rng() * 6.28;
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const wL = rng() * 2 - 1, wR = rng() * 2 - 1;
+    lpL1 += a1 * (wL - lpL1); lpR1 += a1 * (wR - lpR1);
+    lpL2 += a2 * (wL - lpL2); lpR2 += a2 * (wR - lpR2);
+    const slowDrift = 0.80 + 0.20 * Math.sin(2 * Math.PI * 0.35 * t + p0);
+    let aL, aR;
+    if (variant === 0) {
+      // Rain: broadband + crisp HF hiss + light stereo droplets
+      aL = (0.55 * (wL - 0.35 * lpL2) + 0.35 * lpL1) * 0.42;
+      aR = (0.55 * (wR - 0.35 * lpR2) + 0.35 * lpR1) * 0.42;
+    } else if (variant === 1) {
+      // Crowd murmur / diffuse hall ambience
+      aL = (lpL1 - 0.65 * lpL2) * 0.95;
+      aR = (lpR1 - 0.65 * lpR2) * 0.95;
+    } else {
+      // Wind / diffuse outdoor bed
+      aL = (0.65 * lpL1 + 0.35 * lpL2) * 0.85;
+      aR = (0.65 * lpR1 + 0.35 * lpR2) * 0.85;
+    }
+    L[i] = slowDrift * aL;
+    R[i] = slowDrift * aR;
+  }
+  return { L, R };
+}
+
+/**
+ * Extracts exact sequence of 56-dim level-invariant features + 16x4 ground-truth IRM masks
+ * using the EXACT SAME math that runs in WebView JS and Native Kotlin!
+ */
+function extractSequence(stemsLR, mixL, mixR) {
+  const N = mixL.length;
+  const numHops = Math.floor((N - FFT_N) / HOP);
+  const re = new Float64Array(FFT_N), im = new Float64Array(FFT_N);
+  const sRe = new Float64Array(FFT_N), sIm = new Float64Array(FFT_N);
+  const prevBandE = new Float64Array(BANDS);
+  const pll = new Float64Array(HALF), prr = new Float64Array(HALF);
+  const plrRe = new Float64Array(HALF), plrIm = new Float64Array(HALF);
+  const aCoh = Math.exp(-(HOP / FS) / 0.032), bCoh = 1 - aCoh;
+  let syllFast = 0, syllSlow = 0, syllMod = 0;
+  let envFast = 0, envSlow = 0;
+  const aSyllF = 1 - Math.exp(-(HOP / FS) / 0.018);
+  const aSyllS = 1 - Math.exp(-(HOP / FS) / 0.140);
+  const aEnvF = 1 - Math.exp(-(HOP / FS) / 0.010);
+  const aEnvS = 1 - Math.exp(-(HOP / FS) / 0.120);
+
+  const feats = [];
+  const targets = [];
+  const weights = [];
+
+  const binHz = FS / FFT_N;
+
+  for (let h = 0; h < numHops; h++) {
+    const off = h * HOP;
+    for (let j = 0; j < FFT_N; j++) {
+      const wj = WIN[j];
+      re[j] = mixL[off + j] * wj;
+      im[j] = mixR[off + j] * wj;
+    }
+    fftStereo(re, im);
+
+    const bandE = new Float64Array(BANDS);
+    const bandInPhNum = new Float64Array(BANDS);
+    const bandDiffNum = new Float64Array(BANDS);
+    let totE = 1e-18, eL = 1e-18, eR = 1e-18, eMid = 1e-18, eDiff = 1e-18;
+    let eSub = 1e-18, eHi = 1e-18, eFormant = 1e-18;
+    let tonalPeak = 0, tonalSum = 1e-18, tonalCnt = 0;
+    let geoLogSum = 0, geoCnt = 0;
+
+    for (let k = 1; k < HALF; k++) {
+      const kn = FFT_N - k;
+      const zr = re[k], zi = im[k], nr = re[kn], ni = im[kn];
+      const xlr = 0.5 * (zr + nr), xli = 0.5 * (zi - ni);
+      const xrr = 0.5 * (zi + ni), xri = 0.5 * (nr - zr);
+      const pl = xlr * xlr + xli * xli;
+      const pr = xrr * xrr + xri * xri;
+      const eBin = 0.5 * (pl + pr);
+      const pL = aCoh * pll[k] + bCoh * pl + 1e-24;
+      const pR = aCoh * prr[k] + bCoh * pr + 1e-24;
+      const pRe = aCoh * plrRe[k] + bCoh * (xlr * xrr + xli * xri);
+      const pIm = aCoh * plrIm[k] + bCoh * (xli * xrr - xlr * xri);
+      pll[k] = pL; prr[k] = pR; plrRe[k] = pRe; plrIm[k] = pIm;
+
+      const den = Math.sqrt(pL * pR) + 1e-20;
+      const coher = Math.min(1, Math.hypot(pRe, pIm) / den);
+      const signedInPh = clamp(pRe / (0.5 * (pL + pR) + 1e-20), -1, 1);
+      const bal = Math.abs(pL - pR) / (pL + pR + 1e-20);
+      const mr = 0.5 * (xlr + xrr), mi = 0.5 * (xli + xri);
+      const sr = 0.5 * (xlr - xrr), si = 0.5 * (xli - xri);
+      const pm = mr * mr + mi * mi;
+      const ps = sr * sr + si * si;
+
+      totE += eBin; eL += pl; eR += pr; eMid += pm; eDiff += ps * (1 - 0.5 * coher);
+      const f = k * binHz;
+      if (f < 165) eSub += eBin;
+      if (f >= 4000) eHi += eBin;
+      if (f >= 450 && f <= 2800) {
+        eFormant += pm * Math.max(0, signedInPh);
+        tonalSum += eBin;
+        tonalCnt++;
+        if (eBin > tonalPeak) tonalPeak = eBin;
+      }
+      const b = BIN_BAND[k];
+      if (b >= 0) {
+        bandE[b] += eBin;
+        bandInPhNum[b] += eBin * signedInPh * (1 - 0.45 * bal);
+        bandDiffNum[b] += eBin * (1 - coher);
+      }
+    }
+
+    const rms = Math.sqrt(totE * (4 / (FFT_N * FFT_N)));
+    const fAmp = Math.sqrt(eFormant * (4 / (FFT_N * FFT_N)));
+    if (h === 0) {
+      syllFast = fAmp; syllSlow = fAmp;
+      envFast = rms; envSlow = rms;
+    } else {
+      syllFast += aSyllF * (fAmp - syllFast);
+      syllSlow += aSyllS * (fAmp - syllSlow);
+      envFast += aEnvF * (rms - envFast);
+      envSlow += aEnvS * (rms - envSlow);
+    }
+    const instSyll = clamp(Math.abs(syllFast - syllSlow) / (syllSlow + 1e-5), 0, 1.5);
+    syllMod += (instSyll > syllMod ? 0.25 : 0.08) * (instSyll - syllMod);
+
+    const x = new Float32Array(IN_DIM);
+    for (let b = 0; b < BANDS; b++) {
+      const eb = bandE[b];
+      const share = (eb + 1e-18) / (totE + 1e-18);
+      x[b * 3 + 0] = clamp((Math.log10(share) + 3.0) / 3.0, 0, 1);
+      x[b * 3 + 1] = clamp(bandInPhNum[b] / (eb + 1e-18), -1, 1);
+      const flux = h === 0 ? 0 : Math.max(0, (eb - prevBandE[b]) / (eb + prevBandE[b] + 1e-18));
+      x[b * 3 + 2] = clamp(flux * 2.0, 0, 1);
+      prevBandE[b] = eb;
+      geoLogSum += Math.log(eb + 1e-18);
+      geoCnt++;
+    }
+    const arithMean = totE / BANDS;
+    const geomMean = Math.exp(geoLogSum / Math.max(1, geoCnt));
+    const flatness = clamp(geomMean / (arithMean + 1e-18), 0, 1);
+    const peakToMean = tonalPeak / (tonalSum / Math.max(1, tonalCnt) + 1e-18);
+    const harmonicity = smoothStep(2.2, 8.5, peakToMean) * (1 - 0.65 * flatness);
+    const panAsym = Math.abs(eL - eR) / (eL + eR + 1e-18);
+    const diffuseRatio = clamp(eDiff / (eMid + eDiff + 1e-18), 0, 1);
+    const subRatio = clamp(eSub / totE, 0, 1);
+    const hfRatio = clamp(eHi / totE, 0, 1);
+    const transientCrest = clamp((envFast / (envSlow + 1e-5) - 1.05) / 1.4, 0, 1);
+
+    x[48] = harmonicity;
+    x[49] = clamp(syllMod, 0, 1);
+    x[50] = flatness;
+    x[51] = panAsym;
+    x[52] = diffuseRatio;
+    x[53] = subRatio;
+    x[54] = hfRatio;
+    x[55] = transientCrest;
+
+    // Ground-truth per-band Ideal Ratio Mask (IRM) from clean isolated stems
+    const stemBandE = [new Float64Array(BANDS), new Float64Array(BANDS), new Float64Array(BANDS), new Float64Array(BANDS)];
+    for (let st = 0; st < STEMS; st++) {
+      const sl = stemsLR[st].L, sr = stemsLR[st].R;
+      if (!sl) continue;
+      for (let j = 0; j < FFT_N; j++) {
+        const wj = WIN[j];
+        sRe[j] = sl[off + j] * wj;
+        sIm[j] = sr[off + j] * wj;
+      }
+      fftStereo(sRe, sIm);
+      for (let k = 1; k < HALF; k++) {
+        const b = BIN_BAND[k];
+        if (b < 0) continue;
+        const kn = FFT_N - k;
+        const zr = sRe[k], zi = sIm[k], nr = sRe[kn], ni = sIm[kn];
+        const xlr = 0.5 * (zr + nr), xli = 0.5 * (zi - ni);
+        const xrr = 0.5 * (zi + ni), xri = 0.5 * (nr - zr);
+        stemBandE[st][b] += 0.5 * (xlr * xlr + xli * xli + xrr * xrr + xri * xri);
+      }
+    }
+
+    const y = new Float32Array(OUT_DIM);
+    const wBand = new Float32Array(BANDS);
+    for (let b = 0; b < BANDS; b++) {
+      const sumS = stemBandE[0][b] + stemBandE[1][b] + stemBandE[2][b] + stemBandE[3][b];
+      if (sumS > 1e-14) {
+        for (let st = 0; st < STEMS; st++) {
+          y[b * STEMS + st] = stemBandE[st][b] / sumS;
+        }
+        wBand[b] = 0.25 + 0.75 * clamp(bandE[b] / (totE * 0.15 + 1e-18), 0, 1);
+      } else {
+        for (let st = 0; st < STEMS; st++) y[b * STEMS + st] = 0.25;
+        wBand[b] = 0.05;
+      }
+    }
+
+    if (h >= 2) {
+      feats.push(x);
+      targets.push(y);
+      weights.push(wBand);
+    }
+  }
+  return { feats, targets, weights };
+}
+
+function buildDataset(numSeq, seed) {
+  const rng = mkRng(seed);
+  const seqs = [];
+  const seqLenSamples = FFT_N + HOP * 28; // ~26 hops (~140 ms causal sequence)
+  for (let i = 0; i < numSeq; i++) {
+    // Balanced mix recipes: pure stems (35%), 2-stem (30%), 3-stem (20%), full 4-stem cinema battle/score (15%)
+    const r = rng();
+    const active = [false, false, false, false];
+    if (r < 0.36) {
+      active[i % 4] = true;
+    } else if (r < 0.68) {
+      const a = Math.floor(rng() * 4);
+      const b = (a + 1 + Math.floor(rng() * 3)) % 4;
+      active[a] = true; active[b] = true;
+    } else if (r < 0.86) {
+      const drop = Math.floor(rng() * 4);
+      for (let k = 0; k < 4; k++) active[k] = k !== drop;
+    } else {
+      active.fill(true);
+    }
+
+    // Random overall gain (-24 dB .. 0 dB) to enforce strict level-invariance
+    const globalGain = Math.pow(10, (-22 * rng()) / 20);
+    const stems = [
+      active[0] ? genVoiceClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
+      active[1] ? genSfxClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
+      active[2] ? genMusicClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
+      active[3] ? genAmbienceClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
+    ];
+    const mixL = new Float32Array(seqLenSamples);
+    const mixR = new Float32Array(seqLenSamples);
+    for (let st = 0; st < STEMS; st++) {
+      if (!stems[st].L) continue;
+      const g = globalGain * (0.45 + rng() * 0.95);
+      const sl = stems[st].L, sr = stems[st].R;
+      for (let n = 0; n < seqLenSamples; n++) {
+        sl[n] *= g; sr[n] *= g;
+        mixL[n] += sl[n];
+        mixR[n] += sr[n];
+      }
+    }
+    seqs.push(extractSequence(stems, mixL, mixR));
+  }
+  return seqs;
+}
+
+// --- Parameter Initialization & BPTT Training (Adam) ---
+
+function makeParam(rows, cols, rng, scale) {
+  const w = new Float32Array(rows * cols);
+  for (let i = 0; i < w.length; i++) {
+    // Box-Muller approx
+    const u = (rng() + rng() + rng() - 1.5) * 1.15;
+    w[i] = u * scale;
+  }
+  return {
+    rows, cols, data: w,
+    grad: new Float32Array(w.length),
+    m: new Float32Array(w.length),
+    v: new Float32Array(w.length),
+  };
+}
+function makeBias(len) {
+  return {
+    rows: 1, cols: len, data: new Float32Array(len),
+    grad: new Float32Array(len),
+    m: new Float32Array(len),
+    v: new Float32Array(len),
+  };
+}
+
+function initModel(seed = 777) {
+  const rng = mkRng(seed);
+  return {
+    W_in: makeParam(IN_DIM, HID_DIM, rng, Math.sqrt(2 / (IN_DIM + HID_DIM))),
+    b_in: makeBias(HID_DIM),
+    W_z: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    U_z: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    b_z: makeBias(HID_DIM),
+    W_r: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    U_r: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    b_r: makeBias(HID_DIM),
+    W_n: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    U_n: makeParam(HID_DIM, HID_DIM, rng, Math.sqrt(1 / HID_DIM)),
+    b_n: makeBias(HID_DIM),
+    W_out: makeParam(HID_DIM, OUT_DIM, rng, Math.sqrt(2 / (HID_DIM + OUT_DIM))),
+    b_out: makeBias(OUT_DIM),
+  };
+}
+
+function sigmoid(x) {
+  return x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Math.exp(x));
+}
+
+function matVecAdd(x, W, b, out) {
+  const R = W.rows, C = W.cols, wd = W.data, bd = b ? b.data : null;
+  for (let c = 0; c < C; c++) {
+    let s = bd ? bd[c] : 0;
+    for (let r = 0; r < R; r++) s += x[r] * wd[r * C + c];
+    out[c] = s;
+  }
+}
+
+function matVecAccum(x, W, out) {
+  const R = W.rows, C = W.cols, wd = W.data;
+  for (let c = 0; c < C; c++) {
+    let s = out[c];
+    for (let r = 0; r < R; r++) s += x[r] * wd[r * C + c];
+    out[c] = s;
+  }
+}
+
+function forwardStep(model, x, hPrev) {
+  const x1Pre = new Float32Array(HID_DIM);
+  const x1 = new Float32Array(HID_DIM);
+  matVecAdd(x, model.W_in, model.b_in, x1Pre);
+  for (let j = 0; j < HID_DIM; j++) x1[j] = Math.tanh(x1Pre[j]);
+
+  const zPre = new Float32Array(HID_DIM);
+  const rPre = new Float32Array(HID_DIM);
+  const nPre = new Float32Array(HID_DIM);
+  matVecAdd(x1, model.W_z, model.b_z, zPre);
+  matVecAccum(hPrev, model.U_z, zPre);
+  matVecAdd(x1, model.W_r, model.b_r, rPre);
+  matVecAccum(hPrev, model.U_r, rPre);
+
+  const z = new Float32Array(HID_DIM);
+  const r = new Float32Array(HID_DIM);
+  const rh = new Float32Array(HID_DIM);
+  for (let j = 0; j < HID_DIM; j++) {
+    z[j] = sigmoid(zPre[j]);
+    r[j] = sigmoid(rPre[j]);
+    rh[j] = r[j] * hPrev[j];
+  }
+  matVecAdd(x1, model.W_n, model.b_n, nPre);
+  matVecAccum(rh, model.U_n, nPre);
+
+  const n = new Float32Array(HID_DIM);
+  const hOut = new Float32Array(HID_DIM);
+  for (let j = 0; j < HID_DIM; j++) {
+    n[j] = Math.tanh(nPre[j]);
+    hOut[j] = (1 - z[j]) * hPrev[j] + z[j] * n[j];
+  }
+
+  const logits = new Float32Array(OUT_DIM);
+  matVecAdd(hOut, model.W_out, model.b_out, logits);
+  const probs = new Float32Array(OUT_DIM);
+  for (let b = 0; b < BANDS; b++) {
+    const o = b * STEMS;
+    let mx = logits[o];
+    for (let s = 1; s < STEMS; s++) if (logits[o + s] > mx) mx = logits[o + s];
+    let sum = 0;
+    for (let s = 0; s < STEMS; s++) { probs[o + s] = Math.exp(logits[o + s] - mx); sum += probs[o + s]; }
+    const inv = 1 / sum;
+    for (let s = 0; s < STEMS; s++) probs[o + s] *= inv;
+  }
+  return { x, hPrev, x1, z, r, rh, n, hOut, probs };
+}
+
+function accumOuter(a, b, W) {
+  const R = W.rows, C = W.cols, g = W.grad;
+  for (let r = 0; r < R; r++) {
+    const ar = a[r];
+    const rowOff = r * C;
+    for (let c = 0; c < C; c++) g[rowOff + c] += ar * b[c];
+  }
+}
+
+function matTransVecAdd(W, dy, dx) {
+  const R = W.rows, C = W.cols, wd = W.data;
+  for (let r = 0; r < R; r++) {
+    let s = dx[r];
+    const rowOff = r * C;
+    for (let c = 0; c < C; c++) s += wd[rowOff + c] * dy[c];
+    dx[r] = s;
+  }
+}
+
+function trainSequence(model, seq) {
+  const T = seq.feats.length;
+  const cache = new Array(T);
+  let h = new Float32Array(HID_DIM);
+  let loss = 0;
+  let maeSum = 0;
+  let maeCnt = 0;
+
+  for (let t = 0; t < T; t++) {
+    const st = forwardStep(model, seq.feats[t], h);
+    cache[t] = st;
+    h = st.hOut;
+    const tgt = seq.targets[t];
+    const wb = seq.weights[t];
+    for (let b = 0; b < BANDS; b++) {
+      const w = wb[b];
+      const o = b * STEMS;
+      for (let s = 0; s < STEMS; s++) {
+        const p = Math.max(1e-7, st.probs[o + s]);
+        loss -= w * tgt[o + s] * Math.log(p);
+        maeSum += Math.abs(st.probs[o + s] - tgt[o + s]);
+        maeCnt++;
+      }
+    }
+  }
+
+  // BPTT
+  let dhNext = new Float32Array(HID_DIM);
+  const scaleT = 1 / (T * BANDS);
+  for (let t = T - 1; t >= 0; t--) {
+    const st = cache[t];
+    const tgt = seq.targets[t];
+    const wb = seq.weights[t];
+    const dLogits = new Float32Array(OUT_DIM);
+    for (let b = 0; b < BANDS; b++) {
+      const w = wb[b] * scaleT;
+      const o = b * STEMS;
+      for (let s = 0; s < STEMS; s++) {
+        const g = w * (st.probs[o + s] - tgt[o + s]);
+        dLogits[o + s] = g;
+        model.b_out.grad[o + s] += g;
+      }
+    }
+    accumOuter(st.hOut, dLogits, model.W_out);
+    const dh = new Float32Array(dhNext);
+    matTransVecAdd(model.W_out, dLogits, dh);
+
+    const dzPre = new Float32Array(HID_DIM);
+    const dnPre = new Float32Array(HID_DIM);
+    const drPre = new Float32Array(HID_DIM);
+    const dhPrev = new Float32Array(HID_DIM);
+    const drh = new Float32Array(HID_DIM);
+    const dx1 = new Float32Array(HID_DIM);
+
+    for (let j = 0; j < HID_DIM; j++) {
+      const dhj = dh[j];
+      const zj = st.z[j], nj = st.n[j], hpj = st.hPrev[j];
+      dhPrev[j] = dhj * (1 - zj);
+      dzPre[j] = dhj * (nj - hpj) * zj * (1 - zj);
+      dnPre[j] = dhj * zj * (1 - nj * nj);
+      model.b_z.grad[j] += dzPre[j];
+      model.b_n.grad[j] += dnPre[j];
+    }
+
+    accumOuter(st.x1, dnPre, model.W_n);
+    accumOuter(st.rh, dnPre, model.U_n);
+    matTransVecAdd(model.W_n, dnPre, dx1);
+    matTransVecAdd(model.U_n, dnPre, drh);
+
+    for (let j = 0; j < HID_DIM; j++) {
+      const rj = st.r[j];
+      dhPrev[j] += drh[j] * rj;
+      drPre[j] = drh[j] * st.hPrev[j] * rj * (1 - rj);
+      model.b_r.grad[j] += drPre[j];
+    }
+
+    accumOuter(st.x1, dzPre, model.W_z);
+    accumOuter(st.hPrev, dzPre, model.U_z);
+    matTransVecAdd(model.W_z, dzPre, dx1);
+    matTransVecAdd(model.U_z, dzPre, dhPrev);
+
+    accumOuter(st.x1, drPre, model.W_r);
+    accumOuter(st.hPrev, drPre, model.U_r);
+    matTransVecAdd(model.W_r, drPre, dx1);
+    matTransVecAdd(model.U_r, drPre, dhPrev);
+
+    const dx1Pre = new Float32Array(HID_DIM);
+    for (let j = 0; j < HID_DIM; j++) {
+      const v = dx1[j] * (1 - st.x1[j] * st.x1[j]);
+      dx1Pre[j] = v;
+      model.b_in.grad[j] += v;
+    }
+    accumOuter(st.x, dx1Pre, model.W_in);
+
+    dhNext = dhPrev;
+  }
+
+  return { loss: loss / (T * BANDS), mae: maeSum / maeCnt };
+}
+
+function stepAdam(model, lr, stepNum, batchSize, weightDecay = 1e-4) {
+  const b1 = 0.9, b2 = 0.999, eps = 1e-8;
+  const bc1 = 1 - Math.pow(b1, stepNum);
+  const bc2 = 1 - Math.pow(b2, stepNum);
+  const params = Object.values(model);
+
+  // Global grad norm clip
+  let normSq = 0;
+  for (const p of params) {
+    const g = p.grad;
+    for (let i = 0; i < g.length; i++) {
+      const gi = g[i] / batchSize;
+      normSq += gi * gi;
+    }
+  }
+  const clip = Math.sqrt(normSq) > 2.5 ? 2.5 / Math.sqrt(normSq) : 1.0;
+
+  for (const p of params) {
+    const isWeight = p.rows > 1;
+    const d = p.data, g = p.grad, m = p.m, v = p.v;
+    for (let i = 0; i < d.length; i++) {
+      let gi = (g[i] / batchSize) * clip;
+      if (isWeight) gi += weightDecay * d[i];
+      m[i] = b1 * m[i] + (1 - b1) * gi;
+      v[i] = b2 * v[i] + (1 - b2) * gi * gi;
+      d[i] -= lr * (m[i] / bc1) / (Math.sqrt(v[i] / bc2) + eps);
+      g[i] = 0;
+    }
+  }
+}
+
+function quantizeModelInt8(model) {
+  const qWeights = {};
+  const weightNames = ["W_in", "W_z", "U_z", "W_r", "U_r", "W_n", "U_n", "W_out"];
+  const biasNames = ["b_in", "b_z", "b_r", "b_n", "b_out"];
+  const deqModel = {};
+  for (const name of weightNames) {
+    const p = model[name];
+    let maxAbs = 1e-6;
+    for (let i = 0; i < p.data.length; i++) {
+      const a = Math.abs(p.data[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    const scale = maxAbs / 127.0;
+    const inv = 1.0 / scale;
+    const q = new Int8Array(p.data.length);
+    const deq = new Float32Array(p.data.length);
+    for (let i = 0; i < p.data.length; i++) {
+      const qi = Math.max(-127, Math.min(127, Math.round(p.data[i] * inv)));
+      q[i] = qi;
+      deq[i] = qi * scale;
+    }
+    qWeights[name] = { rows: p.rows, cols: p.cols, scale, int8: q };
+    deqModel[name] = { rows: p.rows, cols: p.cols, data: deq };
+  }
+  const biases = {};
+  for (const name of biasNames) {
+    const p = model[name];
+    biases[name] = new Float32Array(p.data);
+    deqModel[name] = { rows: 1, cols: p.cols, data: new Float32Array(p.data) };
+  }
+  return { qWeights, biases, deqModel };
+}
+
+function evaluateModel(model, valSeqs) {
+  let maeSum = 0, maeCnt = 0;
+  let domCorrect = 0, domTotal = 0;
+  const stemCorrect = [0, 0, 0, 0];
+  const stemTotal = [0, 0, 0, 0];
+  for (const seq of valSeqs) {
+    let h = new Float32Array(HID_DIM);
+    for (let t = 0; t < seq.feats.length; t++) {
+      const st = forwardStep(model, seq.feats[t], h);
+      h = st.hOut;
+      const tgt = seq.targets[t];
+      const wb = seq.weights[t];
+      for (let b = 0; b < BANDS; b++) {
+        const o = b * STEMS;
+        let bestT = 0, bestP = 0;
+        for (let s = 0; s < STEMS; s++) {
+          maeSum += Math.abs(st.probs[o + s] - tgt[o + s]);
+          maeCnt++;
+          if (tgt[o + s] > tgt[o + bestT]) bestT = s;
+          if (st.probs[o + s] > st.probs[o + bestP]) bestP = s;
+        }
+        if (wb[b] > 0.35 && tgt[o + bestT] > 0.60) {
+          domTotal++;
+          stemTotal[bestT]++;
+          if (bestP === bestT) {
+            domCorrect++;
+            stemCorrect[bestT]++;
+          }
+        }
+      }
+    }
+  }
+  return {
+    mae: maeSum / Math.max(1, maeCnt),
+    acc: domCorrect / Math.max(1, domTotal),
+    perStemAcc: stemCorrect.map((c, i) => c / Math.max(1, stemTotal[i])),
+  };
+}
+
+// --- Minimal Standards-Compliant ONNX IR v9 / Opset 15 Protobuf Serializer ---
+
+function pbVarint(val) {
+  const out = [];
+  let v = BigInt(val);
+  if (v < 0n) v = BigInt.asUintN(64, v);
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7Fn) | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return Buffer.from(out);
+}
+function pbKey(field, wire) { return pbVarint((field << 3) | wire); }
+function pbInt64(field, val) { return Buffer.concat([pbKey(field, 0), pbVarint(val)]); }
+function pbBytes(field, buf) { return Buffer.concat([pbKey(field, 2), pbVarint(buf.length), buf]); }
+function pbString(field, str) { return pbBytes(field, Buffer.from(str, "utf8")); }
+function pbFloat(field, val) {
+  const b = Buffer.alloc(4);
+  b.writeFloatLE(val, 0);
+  return Buffer.concat([pbKey(field, 5), b]);
+}
+
+function onnxTensorFloat(name, dims, floatArr) {
+  const raw = Buffer.alloc(floatArr.length * 4);
+  for (let i = 0; i < floatArr.length; i++) raw.writeFloatLE(floatArr[i], i * 4);
+  const parts = [];
+  for (const d of dims) parts.push(pbInt64(1, d));
+  parts.push(pbInt64(2, 1)); // TensorProto.FLOAT = 1
+  parts.push(pbString(8, name));
+  parts.push(pbBytes(9, raw));
+  return Buffer.concat(parts);
+}
+
+function onnxTensorInt8(name, dims, int8Arr) {
+  const raw = Buffer.from(int8Arr.buffer, int8Arr.byteOffset, int8Arr.byteLength);
+  const parts = [];
+  for (const d of dims) parts.push(pbInt64(1, d));
+  parts.push(pbInt64(2, 3)); // TensorProto.INT8 = 3
+  parts.push(pbString(8, name));
+  parts.push(pbBytes(9, raw));
+  return Buffer.concat(parts);
+}
+
+function onnxTensorInt64(name, dims, vals) {
+  const raw = Buffer.alloc(vals.length * 8);
+  for (let i = 0; i < vals.length; i++) raw.writeBigInt64LE(BigInt(vals[i]), i * 8);
+  const parts = [];
+  for (const d of dims) parts.push(pbInt64(1, d));
+  parts.push(pbInt64(2, 7)); // TensorProto.INT64 = 7
+  parts.push(pbString(8, name));
+  parts.push(pbBytes(9, raw));
+  return Buffer.concat(parts);
+}
+
+function onnxAttrInt(name, val) {
+  // AttributeProto: name=1, i=3, type=20 (INT=2)
+  return Buffer.concat([pbString(1, name), pbInt64(3, val), pbInt64(20, 2)]);
+}
+
+function onnxNode(opType, inputs, outputs, name, attrs = []) {
+  const parts = [];
+  for (const inp of inputs) parts.push(pbString(1, inp));
+  for (const out of outputs) parts.push(pbString(2, out));
+  parts.push(pbString(3, name));
+  parts.push(pbString(4, opType));
+  for (const a of attrs) parts.push(pbBytes(5, a));
+  return Buffer.concat(parts);
+}
+
+function onnxValueInfoFloat(name, dims) {
+  const dimMsgs = dims.map((d) => pbBytes(1, pbInt64(1, d))); // TensorShapeProto.Dimension { dim_value = d }
+  const shape = Buffer.concat(dimMsgs);
+  const tensorType = Buffer.concat([pbInt64(1, 1), pbBytes(2, shape)]); // elem_type=FLOAT(1), shape
+  const typeProto = pbBytes(1, tensorType); // TypeProto.tensor_type
+  return Buffer.concat([pbString(1, name), pbBytes(2, typeProto)]);
+}
+
+function buildOnnxModelInt8(qWeights, biases) {
+  const initializers = [];
+  const nodes = [];
+
+  // Helper to emit INT8 weight + DequantizeLinear -> FP32 tensor (standard ONNX QDQ for NNAPI/XNNPACK/CPU)
+  function addWeightDequant(name) {
+    const w = qWeights[name];
+    const qName = `${name}_i8`;
+    const sName = `${name}_scale`;
+    const zpName = `${name}_zp`;
+    initializers.push(onnxTensorInt8(qName, [w.rows, w.cols], w.int8));
+    initializers.push(onnxTensorFloat(sName, [], new Float32Array([w.scale])));
+    initializers.push(onnxTensorInt8(zpName, [], new Int8Array([0])));
+    nodes.push(onnxNode("DequantizeLinear", [qName, sName, zpName], [name], `deq_${name}`));
+  }
+
+  for (const wn of ["W_in", "W_z", "U_z", "W_r", "U_r", "W_n", "U_n", "W_out"]) {
+    addWeightDequant(wn);
+  }
+  for (const bn of ["b_in", "b_z", "b_r", "b_n", "b_out"]) {
+    initializers.push(onnxTensorFloat(bn, [1, biases[bn].length], biases[bn]));
+  }
+  initializers.push(onnxTensorFloat("const_one", [1, HID_DIM], new Float32Array(HID_DIM).fill(1.0)));
+  initializers.push(onnxTensorInt64("shape_1_16_4", [3], [1, BANDS, STEMS]));
+  initializers.push(onnxTensorInt64("shape_1_64", [2], [1, OUT_DIM]));
+
+  // Layer 1: x1 = tanh(features @ W_in + b_in)
+  nodes.push(onnxNode("MatMul", ["features", "W_in"], ["x1_mm"], "mm_in"));
+  nodes.push(onnxNode("Add", ["x1_mm", "b_in"], ["x1_pre"], "add_in"));
+  nodes.push(onnxNode("Tanh", ["x1_pre"], ["x1"], "tanh_in"));
+
+  // Layer 2: Causal GRU Cell
+  // z = sigmoid(x1 @ W_z + h_in @ U_z + b_z)
+  nodes.push(onnxNode("MatMul", ["x1", "W_z"], ["z_x"], "mm_wz"));
+  nodes.push(onnxNode("MatMul", ["h_in", "U_z"], ["z_h"], "mm_uz"));
+  nodes.push(onnxNode("Add", ["z_x", "z_h"], ["z_xh"], "add_z1"));
+  nodes.push(onnxNode("Add", ["z_xh", "b_z"], ["z_pre"], "add_z2"));
+  nodes.push(onnxNode("Sigmoid", ["z_pre"], ["z_gate"], "sig_z"));
+
+  // r = sigmoid(x1 @ W_r + h_in @ U_r + b_r)
+  nodes.push(onnxNode("MatMul", ["x1", "W_r"], ["r_x"], "mm_wr"));
+  nodes.push(onnxNode("MatMul", ["h_in", "U_r"], ["r_h"], "mm_ur"));
+  nodes.push(onnxNode("Add", ["r_x", "r_h"], ["r_xh"], "add_r1"));
+  nodes.push(onnxNode("Add", ["r_xh", "b_r"], ["r_pre"], "add_r2"));
+  nodes.push(onnxNode("Sigmoid", ["r_pre"], ["r_gate"], "sig_r"));
+
+  // n = tanh(x1 @ W_n + (r * h_in) @ U_n + b_n)
+  nodes.push(onnxNode("Mul", ["r_gate", "h_in"], ["rh"], "mul_rh"));
+  nodes.push(onnxNode("MatMul", ["x1", "W_n"], ["n_x"], "mm_wn"));
+  nodes.push(onnxNode("MatMul", ["rh", "U_n"], ["n_h"], "mm_un"));
+  nodes.push(onnxNode("Add", ["n_x", "n_h"], ["n_xh"], "add_n1"));
+  nodes.push(onnxNode("Add", ["n_xh", "b_n"], ["n_pre"], "add_n2"));
+  nodes.push(onnxNode("Tanh", ["n_pre"], ["n_cand"], "tanh_n"));
+
+  // h_out = (1 - z) * h_in + z * n
+  nodes.push(onnxNode("Sub", ["const_one", "z_gate"], ["one_minus_z"], "sub_1mz"));
+  nodes.push(onnxNode("Mul", ["one_minus_z", "h_in"], ["h_keep"], "mul_keep"));
+  nodes.push(onnxNode("Mul", ["z_gate", "n_cand"], ["h_new"], "mul_new"));
+  nodes.push(onnxNode("Add", ["h_keep", "h_new"], ["h_out"], "add_hout"));
+
+  // Layer 3: logits = h_out @ W_out + b_out -> Reshape [1,16,4] -> Softmax(axis=2) -> Reshape [1,64]
+  nodes.push(onnxNode("MatMul", ["h_out", "W_out"], ["out_mm"], "mm_out"));
+  nodes.push(onnxNode("Add", ["out_mm", "b_out"], ["logits_flat"], "add_out"));
+  nodes.push(onnxNode("Reshape", ["logits_flat", "shape_1_16_4"], ["logits_3d"], "reshape_3d"));
+  nodes.push(onnxNode("Softmax", ["logits_3d"], ["masks_3d"], "softmax_4stem", [onnxAttrInt("axis", 2)]));
+  nodes.push(onnxNode("Reshape", ["masks_3d", "shape_1_64"], ["stem_masks"], "reshape_flat"));
+
+  // GraphProto: node=1, name=2, initializer=5, input=11, output=12
+  const graphParts = [];
+  for (const n of nodes) graphParts.push(pbBytes(1, n));
+  graphParts.push(pbString(2, "AuraStemNetV1_CausalInt8"));
+  for (const init of initializers) graphParts.push(pbBytes(5, init));
+  graphParts.push(pbBytes(11, onnxValueInfoFloat("features", [1, IN_DIM])));
+  graphParts.push(pbBytes(11, onnxValueInfoFloat("h_in", [1, HID_DIM])));
+  graphParts.push(pbBytes(12, onnxValueInfoFloat("stem_masks", [1, OUT_DIM])));
+  graphParts.push(pbBytes(12, onnxValueInfoFloat("h_out", [1, HID_DIM])));
+  const graph = Buffer.concat(graphParts);
+
+  // OperatorSetIdProto: domain="" (omitted), version=15
+  const opset = pbInt64(2, 15);
+  // ModelProto: ir_version=1 (9), producer_name=2, producer_version=3, model_version=5, doc_string=6, graph=7, opset_import=8
+  return Buffer.concat([
+    pbInt64(1, 9),
+    pbString(2, "AuraCine-NeuralDSP"),
+    pbString(3, "1.0.0"),
+    pbInt64(5, 1),
+    pbString(6, "Aura Cine Causal INT8 4-Stem Separator (Voice, SFX, Orchestra, Ambience) — 16 Bark bands, 20-32ms causal GRU"),
+    pbBytes(7, graph),
+    pbBytes(8, opset),
+  ]);
+}
+
+// --- Main Training & Export Pipeline ---
+
+console.log("=== Training AuraStemNet-v1 (Causal INT8 4-Stem Separator) ===");
+const t0 = Date.now();
+const trainSeqs = buildDataset(360, 202601);
+const valSeqs = buildDataset(80, 999999);
+console.log(`Dataset generated in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} seqs, val=${valSeqs.length} seqs)`);
+
+const model = initModel(4242);
+const EPOCHS = 26;
+const BATCH = 12;
+let stepNum = 0;
+const rngShuffle = mkRng(12345);
+const idxArr = trainSeqs.map((_, i) => i);
+
+for (let ep = 1; ep <= EPOCHS; ep++) {
+  for (let i = idxArr.length - 1; i > 0; i--) {
+    const j = Math.floor(rngShuffle() * (i + 1));
+    const tmp = idxArr[i]; idxArr[i] = idxArr[j]; idxArr[j] = tmp;
+  }
+  const lr = 0.012 * (0.15 + 0.85 * 0.5 * (1 + Math.cos((Math.PI * (ep - 1)) / EPOCHS)));
+  let epLoss = 0, epMae = 0;
+  for (let b0 = 0; b0 < idxArr.length; b0 += BATCH) {
+    const end = Math.min(idxArr.length, b0 + BATCH);
+    for (let k = b0; k < end; k++) {
+      const r = trainSequence(model, trainSeqs[idxArr[k]]);
+      epLoss += r.loss;
+      epMae += r.mae;
+    }
+    stepNum++;
+    stepAdam(model, lr, stepNum, end - b0);
+  }
+  if (ep === 1 || ep % 3 === 0 || ep === EPOCHS) {
+    const val = evaluateModel(model, valSeqs);
+    console.log(
+      `Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | trainLoss=${(epLoss / idxArr.length).toFixed(4)} | ` +
+      `valMAE=${val.mae.toFixed(4)} | valAcc=${(val.acc * 100).toFixed(1)}% ` +
+      `[V:${(val.perStemAcc[0] * 100).toFixed(0)}% X:${(val.perStemAcc[1] * 100).toFixed(0)}% ` +
+      `M:${(val.perStemAcc[2] * 100).toFixed(0)}% A:${(val.perStemAcc[3] * 100).toFixed(0)}%]`
+    );
+  }
+}
+
+const fpVal = evaluateModel(model, valSeqs);
+const { qWeights, biases, deqModel } = quantizeModelInt8(model);
+const int8Val = evaluateModel(deqModel, valSeqs);
+console.log(`\nQuantization check (INT8 vs FP32):`);
+console.log(`  FP32 valMAE=${fpVal.mae.toFixed(5)} acc=${(fpVal.acc * 100).toFixed(2)}%`);
+console.log(`  INT8 valMAE=${int8Val.mae.toFixed(5)} acc=${(int8Val.acc * 100).toFixed(2)}% (deltaMAE=${(int8Val.mae - fpVal.mae).toFixed(5)})`);
+
+// Export 1: Standards-compliant ONNX IR v9 / Opset 15 INT8 QDQ file
+const onnxBuf = buildOnnxModelInt8(qWeights, biases);
+const onnxPath = path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.onnx");
+fs.writeFileSync(onnxPath, onnxBuf);
+console.log(`\nWrote ONNX INT8 model : ${path.relative(ROOT, onnxPath)} (${onnxBuf.length} bytes)`);
+
+// Pack all INT8 weights into a single contiguous Int8Array + scales + float32 biases
+const weightOrder = ["W_in", "W_z", "U_z", "W_r", "U_r", "W_n", "U_n", "W_out"];
+const biasOrder = ["b_in", "b_z", "b_r", "b_n", "b_out"];
+const totalWeights = weightOrder.reduce((s, k) => s + qWeights[k].int8.length, 0);
+const totalBiases = biasOrder.reduce((s, k) => s + biases[k].length, 0);
+const packedInt8 = new Int8Array(totalWeights);
+const scales = new Float32Array(weightOrder.length);
+let wOff = 0;
+weightOrder.forEach((k, idx) => {
+  packedInt8.set(qWeights[k].int8, wOff);
+  scales[idx] = qWeights[k].scale;
+  wOff += qWeights[k].int8.length;
+});
+const packedBias = new Float32Array(totalBiases);
+let bOff = 0;
+biasOrder.forEach((k) => {
+  packedBias.set(biases[k], bOff);
+  bOff += biases[k].length;
+});
+const weightsB64 = Buffer.from(packedInt8.buffer).toString("base64");
+const biasQ16 = new Int16Array(totalBiases);
+let maxBiasAbs = 1e-6;
+for (let i = 0; i < totalBiases; i++) maxBiasAbs = Math.max(maxBiasAbs, Math.abs(packedBias[i]));
+const biasScale = maxBiasAbs / 32767.0;
+for (let i = 0; i < totalBiases; i++) biasQ16[i] = Math.max(-32767, Math.min(32767, Math.round(packedBias[i] / biasScale)));
+const biasB64 = Buffer.from(biasQ16.buffer).toString("base64");
+
+// Export 2: JSON manifest
+const jsonOut = {
+  model: "AuraStemNetV1_CausalInt8",
+  version: "1.0.0",
+  quantization: "INT8_SYMMETRIC_PER_TENSOR",
+  onnxOpset: 15,
+  inDim: IN_DIM,
+  hidDim: HID_DIM,
+  bands: BANDS,
+  stems: ["voice", "sfx", "music", "ambience"],
+  bandEdgesHz: BAND_EDGES,
+  metrics: {
+    valMaeInt8: Number(int8Val.mae.toFixed(5)),
+    valAccInt8: Number(int8Val.acc.toFixed(4)),
+    perStemAcc: int8Val.perStemAcc.map((v) => Number(v.toFixed(4))),
+  },
+  weightOrder,
+  scales: Array.from(scales).map((v) => Number(v.toPrecision(7))),
+  biasOrder,
+  biasScale: Number(biasScale.toPrecision(7)),
+  weightsInt8Base64: weightsB64,
+  biasesInt16Base64: biasB64,
+};
+const jsonPath = path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.json");
+fs.writeFileSync(jsonPath, JSON.stringify(jsonOut, null, 2) + "\n", "utf8");
+console.log(`Wrote JSON INT8 weights: ${path.relative(ROOT, jsonPath)} (${weightsB64.length} b64 chars)`);
+
+// Export 3: Kotlin AuraStemNetWeights.kt (chunked string literal for JVM/Kotlin zero-alloc decoding)
+function chunkString(str, width = 100) {
+  const chunks = [];
+  for (let i = 0; i < str.length; i += width) chunks.push(`"${str.slice(i, i + width)}"`);
+  return chunks.join(" +\n        ");
+}
+
+const ktCode = `package com.example.player.dsp
+
+/**
+ * Trained INT8 quantized weights for AuraStemNet-v1 (Causal 4-Stem Separator: Voice, SFX, Orchestra, Ambience).
+ * Generated by \`scripts/train-neural-4stem.mjs\` and bit-identical to \`assets/aura/aura_stem4_int8.onnx\`.
+ *
+ * Architecture: Linear(56->32, Tanh) -> Causal GRU(32) -> Linear(32->64) -> 16-band x 4-stem Softmax.
+ * Validation INT8 accuracy: ${(int8Val.acc * 100).toFixed(1)}% (MAE=${int8Val.mae.toFixed(4)}).
+ */
+internal object AuraStemNetWeights {
+    const val IN_DIM = ${IN_DIM}
+    const val HID_DIM = ${HID_DIM}
+    const val BANDS = ${BANDS}
+    const val STEMS = ${STEMS}
+    const val OUT_DIM = ${OUT_DIM}
+
+    val BAND_EDGES_HZ: DoubleArray = doubleArrayOf(
+        ${BAND_EDGES.map((v) => `${v}.0`).join(", ")}
+    )
+
+    // Per-tensor INT8 scales: [W_in, W_z, U_z, W_r, U_r, W_n, U_n, W_out]
+    val WEIGHT_SCALES: FloatArray = floatArrayOf(
+        ${Array.from(scales).map((v) => `${v.toPrecision(7)}f`).join(", ")}
+    )
+
+    const val BIAS_SCALE: Float = ${biasScale.toPrecision(7)}f
+
+    // Packed signed INT8 weights (${totalWeights} bytes)
+    val WEIGHTS_INT8_B64: String =
+        ${chunkString(weightsB64)}
+
+    // Packed INT16 quantized biases (${totalBiases} values, little-endian)
+    val BIASES_INT16_B64: String =
+        ${chunkString(biasB64)}
+}
+`;
+const ktPath = path.join(ROOT, "app/src/main/java/com/example/player/dsp/AuraStemNetWeights.kt");
+fs.writeFileSync(ktPath, ktCode, "utf8");
+console.log(`Wrote Kotlin weights  : ${path.relative(ROOT, ktPath)}`);
+console.log("Done!");

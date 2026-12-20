@@ -12,9 +12,25 @@
       "presenceHz": 2350.0,
       "harshGuardHz": 3350.0,
       "sibBpHz": 6700.0,
-      "grainMixBase": 0.020,
+      "grainMixBase": 0.032,
+      "grainMixHeritage": 0.024,
+      "grainMixHp": 0.015,
+      "grainBpHz": 245.0,
+      "grainBpQ": 1.10,
       "grainWhisperBoost": 1.25,
-      "grainShoutScale": 0.55
+      "grainShoutScale": 0.55,
+      "orchGrainBpHz": 225.0,
+      "orchGrainBpQ": 0.85,
+      "orchGrainHpHz": 160.0,
+      "orchGrainMixNext": 0.022,
+      "orchGrainMixHeritage": 0.018,
+      "orchGrainMixHp": 0.012,
+      "microAttBpHz": 2600.0,
+      "microAttBpQ": 0.70,
+      "microAttDecayMs": 16.0,
+      "microAttMaxGain": 0.13,
+      "quietFloorLoDb": -54.0,
+      "quietFloorHiDb": -42.0
     },
     "L1b_heritage": {
       "releaseGainDb": -6.0,
@@ -52,7 +68,14 @@
       "tabletDemudHz": 235.0,
       "tabletDemudMaxCut": 0.19,
       "postImpactBreathMs": 130.0,
-      "postImpactBreathDepth": 0.34
+      "postImpactBreathDepth": 0.34,
+      "cinemaPunchBpHz": 92.0,
+      "cinemaPunchBpQ": 1.45,
+      "cinemaPunchH2BpHz": 175.0,
+      "cinemaPunchH2BpQ": 1.10,
+      "cinemaPunchDecayMs": 55.0,
+      "cinemaPunchFundMix": 0.34,
+      "cinemaPunchH2Mix": 0.12
     },
     "L5_sideAndSpatial": {
       "sideSubHpHz": 195.0,
@@ -61,6 +84,10 @@
       "fdnOrder": 8,
       "fdnModHz": 0.35,
       "fdnModDepthMs": 0.25,
+      "fdnPreDelayMs": 16.0,
+      "fdnAirLpHz": 6000.0,
+      "domeHpNextHz": 4200.0,
+      "xtcInterp": "hermite4",
       "xtcOffAxisMeters": 0.14,
       "xtcOffAxisFadeMs": 400.0,
       "bs2bCrossfeedHz": 700.0,
@@ -76,7 +103,12 @@
       "xtcCombNotchDb": -2.0,
       "ambDriftHz": 0.035,
       "ambDriftDepth": 0.03,
-      "sceneArcTcSec": 2.5
+      "sceneArcTcSec": 2.5,
+      "stageBloomRiseTcSec": 1.60,
+      "stageBloomFallTcSec": 0.55,
+      "stageBloomDlgFallTcSec": 0.38,
+      "stageBloomPlan3Max": 0.13,
+      "stageBloomDomeMax": 0.14
     },
     "L6_bs1770Match": {
       "refAlignGain": 1.06,
@@ -85,8 +117,8 @@
     },
     "L7_headroomAndFatigue": {
       "headroomPreGain": 0.85,
-      "truePeakCeilDbtp": -1.0,
-      "truePeakCeilLin": 0.8912509381337456,
+      "truePeakCeilDbtp": -1.17,
+      "truePeakCeilLin": 0.874,
       "lookaheadMs": 2.0,
       "limFastRelMs": 20.0,
       "limSlowRelMs": 250.0,
@@ -95,8 +127,10 @@
       "fatigueHpHz": 3400.0,
       "fatigueHpMaxCutDb": -2.5,
       "biteGuardHz": 5000.0,
-      "biteGuardQ": 2.00,
+      "biteGuardQ": 1.40,
       "biteGuardMaxCutDb": -2.2,
+      "maxCumulativeFatigueCutSpkDb": -4.0,
+      "maxCumulativeFatigueCutHpDb": -3.0,
       "deessHpHz": 6600.0,
       "doseTauUpSec": 30.0,
       "doseTauDownSec": 18.0,
@@ -133,6 +167,22 @@
       "mudCarveEase": 0.60,
       "harmExciterEase": 0.45,
       "xtcHiEase": 0.12
+    },
+    "L10_neural4Stem": {
+      "modelAsset": "aura/aura_stem4_int8.onnx",
+      "bands": 16,
+      "stems": 4,
+      "hiddenDim": 32,
+      "causalLatencyMs": 26.7,
+      "voiceBattleProtectBoost": 0.22,
+      "voiceMicroErBoost": 0.28,
+      "sfxXtcProjBoost": 0.26,
+      "sfxLateralErBoost": 0.30,
+      "musicWidthFreeBoost": 0.12,
+      "musicGrainFreeBoost": 0.28,
+      "musicStageBloomBoost": 0.25,
+      "ambFdnRouteBoost": 0.34,
+      "ambDomeRouteBoost": 0.36
     }
   }
 }

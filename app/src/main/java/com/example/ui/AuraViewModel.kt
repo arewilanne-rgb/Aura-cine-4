@@ -332,6 +332,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     speakerChangeScore = snapshot.speakerChange,
                     truePeakDb = snapshot.truePeakDb,
                     xtcUs = snapshot.xtcUs,
+                    stemVoice = snapshot.stemVoice,
+                    stemSfx = snapshot.stemSfx,
+                    stemMusic = snapshot.stemMusic,
+                    stemAmb = snapshot.stemAmb,
+                    neuralBackend = snapshot.neuralBackend,
+                    neuralInferenceUs = snapshot.neuralInferenceUs,
                     csvSampleCount = sampleCount,
                 )
             )

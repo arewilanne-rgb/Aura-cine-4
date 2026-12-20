@@ -181,6 +181,12 @@ class AuraNativeDspProcessor(
     @Volatile var lastSyllabicMod: Float = 0f; private set
     @Volatile var lastCpuLoadPct: Float = 0f; private set
     @Volatile var lastQualityTier: Int = 0; private set
+    @Volatile var lastStemVoice: Float = 0f; private set
+    @Volatile var lastStemSfx: Float = 0f; private set
+    @Volatile var lastStemMusic: Float = 0f; private set
+    @Volatile var lastStemAmb: Float = 0f; private set
+    @Volatile var neuralBackendName: String = "kotlin-int8-sync"; private set
+    @Volatile var lastNeuralInferenceUs: Long = 0L; private set
 
     private val chain = DspChain()
 
@@ -229,8 +235,8 @@ class AuraNativeDspProcessor(
     private var abGainLinSm = 1.0
     private var strictAbRefMixSm = 0.0
     private var wetSmooth = 1.0
+    private var dryDelayTap = 0.0
     private var bypassPassthroughActive = false
-    private var wetWarmupFrames = 0
     private var flushFadeFrames = 480
     private var flushFadePos = 480
     // Deterministic zero-alloc xorshift32 PRNG seed for 16-bit TPDF dithering (reset on flush/reset)
@@ -238,6 +244,20 @@ class AuraNativeDspProcessor(
 
     fun updateConfig(newConfig: DspConfig) {
         config = newConfig
+    }
+
+    /**
+     * Attaches Android [android.content.Context] so the real-time 4-stem neural separator initializes
+     * ONNX Runtime NNAPI (NPU/DSP/GPU) with a dedicated lock-free background worker thread.
+     */
+    fun attachAndroidContext(context: android.content.Context) {
+        chain.attachAndroidContext(context)
+        neuralBackendName = chain.stft.neuralSeparator.backendName
+    }
+
+    /** Cleanly releases the NPU/ONNX Runtime session and stops the background inference worker. */
+    fun releaseNeuralBackend() {
+        chain.shutdown()
     }
 
     /** Deterministic CPU load injection for unit-testing adaptive quality tier degradation. */
@@ -276,7 +296,7 @@ class AuraNativeDspProcessor(
         flushFadeFrames = (sampleRateHz * 0.010).toInt().coerceAtLeast(64)
         flushFadePos = flushFadeFrames
         paramsInitialized = false
-        wetWarmupFrames = 0
+        dryDelayTap = 0.0
 
         val cfg = config
         val isNextOrCustom = cfg.calMode == AuraCalMode.NEXT || cfg.calMode == AuraCalMode.CUSTOM
@@ -319,7 +339,7 @@ class AuraNativeDspProcessor(
         flushFadeFrames = (sampleRateHz * 0.010).toInt().coerceAtLeast(64)
         flushFadePos = 0
         bypassPassthroughActive = false
-        wetWarmupFrames = 0
+        dryDelayTap = if (config.enabled) chain.totalLatencySamples.toDouble() else 0.0
         ditherSeed = 0x6D2B79F5
     }
 
@@ -331,7 +351,7 @@ class AuraNativeDspProcessor(
         carryLen = 0
         paramsInitialized = false
         bypassPassthroughActive = false
-        wetWarmupFrames = 0
+        dryDelayTap = 0.0
         flushFadePos = flushFadeFrames
         ditherSeed = 0x6D2B79F5
     }
@@ -384,6 +404,7 @@ class AuraNativeDspProcessor(
         if (!cfg.enabled && inCh == outCh && encoding == outEncoding && carryLen == 0) {
             if (!paramsInitialized) {
                 wetSmooth = 0.0
+                dryDelayTap = 0.0
                 paramsInitialized = true
                 bypassPassthroughActive = true
                 val outBuf = replaceOutputBuffer(remaining).order(ByteOrder.nativeOrder())
@@ -391,8 +412,9 @@ class AuraNativeDspProcessor(
                 outBuf.flip()
                 return
             }
-            if (wetSmooth <= 1e-4) {
+            if (wetSmooth <= 1e-4 && dryDelayTap <= 1e-4) {
                 wetSmooth = 0.0
+                dryDelayTap = 0.0
                 bypassPassthroughActive = true
                 val outBuf = replaceOutputBuffer(remaining).order(ByteOrder.nativeOrder())
                 outBuf.put(inputBuffer)
@@ -403,8 +425,7 @@ class AuraNativeDspProcessor(
             bypassPassthroughActive = false
             chain.reset()
             wetSmooth = 0.0
-            // Pure-sidechain STFT has zero audio-path latency; warm up only the 2.0 ms limiter lookahead
-            wetWarmupFrames = chain.limiter.lookaheadSamples
+            dryDelayTap = 0.0
         }
 
         val totalBytes = carryLen + remaining
@@ -617,6 +638,7 @@ class AuraNativeDspProcessor(
         f.isBaselineLook = isBaselineLook
         f.isExternalEffective = isExternalEffective
         f.isLandscape = cfg.isLandscape
+        f.nightModeActive = cfg.nightMode
         f.abMatchEnabled = cfg.abMatchEnabled
         f.abMatchLocked = cfg.abMatchLocked
         f.hrtfActive = hrtfActive
@@ -655,6 +677,10 @@ class AuraNativeDspProcessor(
 
         val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
         val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
+        val wetRampStep = 1.0 / (sampleRateHz * 0.014).coerceAtLeast(32.0)
+        val targetDryDelay = if (isNextOrCustom) chain.limiter.lookaheadSamples.toDouble() else 0.0
+        // Single-tap fractional delay glide (0.05 samples/sample -> ~40 ms @ 48 kHz): 0.00 dB flat magnitude, zero comb notches
+        val delayGlideStep = 0.05
         val wetTarget = if (cfg.enabled) 1.0 else 0.0
         val strictAbRefTarget = if (cfg.strictAbReference) 1.0 else 0.0
         if (!paramsInitialized) {
@@ -674,6 +700,7 @@ class AuraNativeDspProcessor(
             abGainLinSm = chain.limiter.abGainLin
             strictAbRefMixSm = strictAbRefTarget
             wetSmooth = wetTarget
+            dryDelayTap = if (cfg.enabled) targetDryDelay else 0.0
             paramsInitialized = true
         }
 
@@ -704,15 +731,24 @@ class AuraNativeDspProcessor(
                 strictAbRefMixSm = 0.0
             }
 
-            if (wetWarmupFrames > 0) {
-                wetWarmupFrames--
-                wetSmooth = 0.0
-            } else {
-                wetSmooth += paramAlpha * (wetTarget - wetSmooth)
-                if (wetSmooth >= 0.999 && wetTarget >= 1.0) {
-                    wetSmooth = 1.0
-                } else if (wetSmooth <= 1e-4 && wetTarget <= 0.0) {
+            if (cfg.enabled) {
+                // Step 1 on re-enable: comb-free single-tap delay glide 0 -> lookaheadSamples (also warms up limiter buffer),
+                // then Step 2: linear crossfade wetSmooth 0 -> 1 exclusively against f.refLatencyAlignedL/R (zero comb).
+                if (dryDelayTap < targetDryDelay) {
+                    dryDelayTap = min(targetDryDelay, dryDelayTap + delayGlideStep)
                     wetSmooth = 0.0
+                } else {
+                    dryDelayTap = targetDryDelay
+                    wetSmooth = min(1.0, wetSmooth + wetRampStep)
+                }
+            } else {
+                // Step 1 on disable: linear crossfade wetSmooth 1 -> 0 exclusively against f.refLatencyAlignedL/R (zero comb),
+                // then Step 2: comb-free single-tap delay glide lookaheadSamples -> 0 to reach bit-identical passthrough.
+                if (wetSmooth > 0.0) {
+                    dryDelayTap = targetDryDelay
+                    wetSmooth = max(0.0, wetSmooth - wetRampStep)
+                } else if (dryDelayTap > 0.0) {
+                    dryDelayTap = max(0.0, dryDelayTap - delayGlideStep)
                 }
             }
 
@@ -873,16 +909,23 @@ class AuraNativeDspProcessor(
                 procR = f.outR.toDouble()
             }
 
-            // Click-free wet/dry crossfade on master toggle + 10 ms soft fade-in after flush/seek
-            var finL = if (wetSmooth >= 0.9999) {
-                procL.toFloat()
+            // Click-free, comb-free latency-aligned wet/dry crossfade on master toggle + 10 ms fade-in after flush/seek
+            var finL: Float
+            var finR: Float
+            if (wetSmooth >= 0.9999) {
+                finL = procL.toFloat()
+                finR = procR.toFloat()
+            } else if (wetSmooth > 1e-6) {
+                // Pure latency-aligned crossfade against f.refLatencyAlignedL/R (exact 0-sample offset -> zero comb filtering)
+                finL = (f.refLatencyAlignedL * (1.0 - wetSmooth) + procL * wetSmooth).toFloat()
+                finR = (f.refLatencyAlignedR * (1.0 - wetSmooth) + procR * wetSmooth).toFloat()
+            } else if (isNextOrCustom && dryDelayTap > 1e-4) {
+                // Single-tap fractional delay glide between lookaheadSamples and 0 (never sums two time-shifted copies -> zero comb)
+                finL = chain.limiter.readDryRefL(dryDelayTap).toFloat()
+                finR = chain.limiter.readDryRefR(dryDelayTap).toFloat()
             } else {
-                (rawL * (1.0 - wetSmooth) + procL * wetSmooth).toFloat()
-            }
-            var finR = if (wetSmooth >= 0.9999) {
-                procR.toFloat()
-            } else {
-                (rawR * (1.0 - wetSmooth) + procR * wetSmooth).toFloat()
+                finL = rawL.toFloat()
+                finR = rawR.toFloat()
             }
             if (flushFadePos < flushFadeFrames) {
                 val fade = (flushFadePos.toDouble() / flushFadeFrames.toDouble()).toFloat()
@@ -926,6 +969,12 @@ class AuraNativeDspProcessor(
         lastSpeakerChangeScore = f.stftSpeakerChange.toFloat()
         lastSyllabicMod = f.stftSyllabicMod.toFloat()
         lastXtcUs = (xtcTauS * 1e6).toFloat()
+        lastStemVoice = f.stemVoice.toFloat()
+        lastStemSfx = f.stemSfx.toFloat()
+        lastStemMusic = f.stemMusic.toFloat()
+        lastStemAmb = f.stemAmb.toFloat()
+        neuralBackendName = chain.stft.neuralSeparator.backendName
+        lastNeuralInferenceUs = chain.stft.neuralSeparator.lastInferenceUs.toLong()
     }
 
     private fun emitTelemetrySnapshot(
@@ -956,6 +1005,12 @@ class AuraNativeDspProcessor(
         val spkChange = f.stftSpeakerChange.toFloat()
         val cpuPct = (cpuGuard.cpuLoadRatio * 100.0).toFloat()
         val tier = cpuGuard.qualityTier
+        val stemVoice = f.stemVoice.toFloat()
+        val stemSfx = f.stemSfx.toFloat()
+        val stemMusic = f.stemMusic.toFloat()
+        val stemAmb = f.stemAmb.toFloat()
+        val backendName = chain.stft.neuralSeparator.backendName
+        val inferUs = chain.stft.neuralSeparator.lastInferenceUs.toLong()
 
         lastAbGainDb = reportedDb
         lastAbScene = scene
@@ -971,6 +1026,12 @@ class AuraNativeDspProcessor(
         lastSpeakerChangeScore = spkChange
         lastCpuLoadPct = cpuPct
         lastQualityTier = tier
+        lastStemVoice = stemVoice
+        lastStemSfx = stemSfx
+        lastStemMusic = stemMusic
+        lastStemAmb = stemAmb
+        neuralBackendName = backendName
+        lastNeuralInferenceUs = inferUs
 
         val snap = TelemetrySnapshot(
             timestampMs = System.currentTimeMillis(),
@@ -988,6 +1049,12 @@ class AuraNativeDspProcessor(
             speakerChange = spkChange,
             cpuLoadPct = cpuPct,
             qualityTier = tier,
+            stemVoice = stemVoice,
+            stemSfx = stemSfx,
+            stemMusic = stemMusic,
+            stemAmb = stemAmb,
+            neuralBackend = backendName,
+            neuralInferenceUs = inferUs,
         )
         telemetryCsvLogger.append(snap)
         onTelemetry(reportedDb, scene)
