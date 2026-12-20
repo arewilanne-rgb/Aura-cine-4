@@ -173,7 +173,7 @@
       "bands": 16,
       "stems": 4,
       "hiddenDim": 32,
-      "causalLatencyMs": 26.7,
+      "causalLatencyMs": 16.0,
       "voiceBattleProtectBoost": 0.22,
       "voiceMicroErBoost": 0.28,
       "sfxXtcProjBoost": 0.26,

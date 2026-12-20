@@ -119,6 +119,11 @@ class DspChain {
         frame.stemMusicMaskFull = 0.0
         frame.stemAmbMaskDiffuse = 0.0
         frame.stemAmbMaskDome = 0.0
+        frame.stemVoicePres = 0.0
+        frame.stemSfxCrack = 0.0
+        frame.stemSfxBody = 0.0
+        frame.stemMusicLoMid = 0.0
+        frame.stemMusicHi = 0.0
     }
 
     fun attachAndroidContext(context: android.content.Context) {
@@ -256,6 +261,11 @@ class DspChain {
             f.stemMusicMaskFull = ns.musicMaskFull
             f.stemAmbMaskDiffuse = ns.ambMaskDiffuse * stft.nsBroadbandGate
             f.stemAmbMaskDome = ns.ambMaskDome * stft.nsBroadbandGate
+            f.stemVoicePres = ns.voiceMaskPres
+            f.stemSfxCrack = ns.sfxMaskCrack
+            f.stemSfxBody = ns.sfxMaskBody
+            f.stemMusicLoMid = ns.musicMaskLoMid
+            f.stemMusicHi = ns.musicMaskHi
             val absIn = kotlin.math.max(kotlin.math.abs(rawL), kotlin.math.abs(rawR))
             quietFloorEnv += (if (absIn > quietFloorEnv) quietFloorAtk else quietFloorRel) * (absIn - quietFloorEnv)
             val l1 = DspTuning.L1_FloorAndVocal
@@ -287,6 +297,11 @@ class DspChain {
             f.stemMusicMaskFull = 0.0
             f.stemAmbMaskDiffuse = 0.0
             f.stemAmbMaskDome = 0.0
+            f.stemVoicePres = 0.0
+            f.stemSfxCrack = 0.0
+            f.stemSfxBody = 0.0
+            f.stemMusicLoMid = 0.0
+            f.stemMusicHi = 0.0
             f.quietFloorGate = 1.0
         }
 

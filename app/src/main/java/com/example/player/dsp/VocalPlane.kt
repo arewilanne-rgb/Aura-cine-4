@@ -313,8 +313,9 @@ class VocalPlane : DspStage {
             // [LOOP 10] Neural 4-Stem Pure Voice protection (battle-immune centered voice anchor, 0 leak on anti-phase music/SFX)
             val l10 = DspTuning.L10_Neural4Stem
             val neuralVocValid = centerGate * smoothStep(0.35, 0.72, frame.stftCoherence) * smoothStep(0.14, 0.42, frame.stftHarmonicity)
-            val neuralVocBattle = frame.stemVoice * smoothStep(0.10, 0.45, frame.stemSfx)
-            val neuralVocFloor = ((frame.stemVoice * frame.stemVoiceMaskMid * 0.78 + l10.VOICE_BATTLE_PROTECT_BOOST * neuralVocBattle) * neuralVocValid)
+            val neuralVocPresEdge = smoothStep(0.0, 0.45, frame.stemVoicePres - 0.50 * frame.stemSfxCrack)
+            val neuralVocBattle = frame.stemVoice * smoothStep(0.10, 0.45, frame.stemSfx) * (0.65 + 0.35 * neuralVocPresEdge)
+            val neuralVocFloor = ((frame.stemVoice * (0.60 * frame.stemVoiceMaskMid + 0.40 * frame.stemVoicePres) * 0.80 + l10.VOICE_BATTLE_PROTECT_BOOST * neuralVocBattle) * neuralVocValid)
                 .coerceIn(0.0, 1.0)
             val instVocGate = max(
                 max(max(validatedTimeGate, discreteFloor), neuralVocFloor),

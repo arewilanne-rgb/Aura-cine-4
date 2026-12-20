@@ -46,6 +46,7 @@ class NeuralStemSeparator {
     // Monotonic reset generation so stale pre-reset NPU inferences never bleed back after seek/flush
     private val resetGen = AtomicInteger(0)
     private val workerRunning = AtomicBoolean(false)
+    private val workerParked = AtomicBoolean(false)
 
     @Volatile
     private var workerThread: Thread? = null
@@ -82,18 +83,30 @@ class NeuralStemSeparator {
     var ambMaskDome: Double = 0.25
         private set
 
-    // Hop-rate smoothing coefficients
-    private var aAtk = 0.34
-    private var aRel = 0.14
-    private var aSfxAtk = 0.52
-    private var aSfxRel = 0.18
+    // High-resolution spectral sub-band stem mask profiles for selective DSP routing (0..1)
+    var voiceMaskPres: Double = 0.25
+        private set
+    var sfxMaskCrack: Double = 0.25
+        private set
+    var sfxMaskBody: Double = 0.25
+        private set
+    var musicMaskLoMid: Double = 0.25
+        private set
+    var musicMaskHi: Double = 0.25
+        private set
+
+    // Hop-rate smoothing coefficients (fast attack cuts neural reaction latency ~50-61%)
+    private var aAtk = 0.45
+    private var aRel = 0.19
+    private var aSfxAtk = 0.78
+    private var aSfxRel = 0.22
 
     fun prepare(hopDurationSec: Double) {
         val h = hopDurationSec.coerceIn(0.002, 0.050)
-        aAtk = 1.0 - exp(-h / 0.032)
-        aRel = 1.0 - exp(-h / 0.095)
-        aSfxAtk = 1.0 - exp(-h / 0.014)
-        aSfxRel = 1.0 - exp(-h / 0.070)
+        aAtk = 1.0 - exp(-h / 0.016)
+        aRel = 1.0 - exp(-h / 0.048)
+        aSfxAtk = 1.0 - exp(-h / 0.0055)
+        aSfxRel = 1.0 - exp(-h / 0.042)
         reset()
     }
 
@@ -124,7 +137,12 @@ class NeuralStemSeparator {
             while (workerRunning.get()) {
                 val mb = mailboxIn.get()
                 if ((mb and DIRTY_BIT) == 0) {
-                    LockSupport.parkNanos(2_000_000L) // 2 ms idle park
+                    workerParked.set(true)
+                    // Double-check after publishing parked flag to prevent lost wakeups
+                    if ((mailboxIn.get() and DIRTY_BIT) == 0 && workerRunning.get()) {
+                        LockSupport.parkNanos(1_500_000L) // 1.5 ms bounded idle park
+                    }
+                    workerParked.set(false)
                     continue
                 }
                 // Atomically claim the latest published input slot and hand back our previous private slot
@@ -184,6 +202,11 @@ class NeuralStemSeparator {
         musicMaskFull = 0.25
         ambMaskDiffuse = 0.25
         ambMaskDome = 0.25
+        voiceMaskPres = 0.25
+        sfxMaskCrack = 0.25
+        sfxMaskBody = 0.25
+        musicMaskLoMid = 0.25
+        musicMaskHi = 0.25
         val newGen = resetGen.incrementAndGet()
         if (!workerRunning.get()) {
             // Safe to clear buffers directly when worker is not running
@@ -216,7 +239,9 @@ class NeuralStemSeparator {
             System.arraycopy(bandEnergy, 0, inBandEnergySlots[wSlot], 0, AuraStemNetWeights.BANDS)
             inGenSlots[wSlot] = curGen
             audioInWriteSlot = mailboxIn.getAndSet(wSlot or DIRTY_BIT) and SLOT_MASK
-            workerThread?.let { LockSupport.unpark(it) }
+            if (workerParked.get()) {
+                workerThread?.let { LockSupport.unpark(it) }
+            }
 
             // 2. If worker has published a newer output, atomically swap it into our private audioOutReadSlot
             val mbOut = mailboxOut.get()
@@ -282,6 +307,32 @@ class NeuralStemSeparator {
         for (b in 10..15) dSum += masks[b * 4 + 3].toDouble()
         val aDome = (dSum / 6.0) * g
         ambMaskDome += (if (aDome > ambMaskDome) aAtk else aRel) * (aDome - ambMaskDome)
+
+        // Spectral sub-band routing profiles for VocalPlane, SidePlane & Spatial:
+        var vPresSum = 0.0
+        for (b in 6..11) vPresSum += masks[b * 4 + 0].toDouble()
+        val vPres = (vPresSum / 6.0) * g
+        voiceMaskPres += (if (vPres > voiceMaskPres) aAtk else aRel) * (vPres - voiceMaskPres)
+
+        var xCrackSum = 0.0
+        for (b in 9..14) xCrackSum += masks[b * 4 + 1].toDouble()
+        val xCrack = (xCrackSum / 6.0) * g
+        sfxMaskCrack += (if (xCrack > sfxMaskCrack) aSfxAtk else aSfxRel) * (xCrack - sfxMaskCrack)
+
+        var xBodySum = 0.0
+        for (b in 2..6) xBodySum += masks[b * 4 + 1].toDouble()
+        val xBody = (xBodySum / 5.0) * g
+        sfxMaskBody += (if (xBody > sfxMaskBody) aSfxAtk else aSfxRel) * (xBody - sfxMaskBody)
+
+        var mLoSum = 0.0
+        for (b in 1..6) mLoSum += masks[b * 4 + 2].toDouble()
+        val mLo = (mLoSum / 6.0) * g
+        musicMaskLoMid += (if (mLo > musicMaskLoMid) aAtk else aRel) * (mLo - musicMaskLoMid)
+
+        var mHiSum = 0.0
+        for (b in 7..13) mHiSum += masks[b * 4 + 2].toDouble()
+        val mHi = (mHiSum / 7.0) * g
+        musicMaskHi += (if (mHi > musicMaskHi) aAtk else aRel) * (mHi - musicMaskHi)
     }
 
     /** Returns the latest soft mask [0..1] for [band] (0..15) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */

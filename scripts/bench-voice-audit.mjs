@@ -4,7 +4,7 @@
  *
  * Forensic Voice Audit & Blind A/B WAV Generator (Aura-Cine-Next9-Correction-Voix-IA):
  *  - Exact 100 ms Hann-windowed 6-band spectral comparison (120-250, 250-500, 1.5-3k, 3-4.5k, 4.5-8k, 8-14k Hz)
- *  - Exact latency compensation (512 samples v66, 608 samples Next @ 48 kHz)
+ *  - Exact latency compensation (512 samples v66, 584 samples Next @ 48 kHz)
  *  - Before (voiceNaturalSpk=false) vs After (voiceNaturalSpk=true) against v66
  *  - Separate Mid & Side deltas, BOTH fixed-gain (abMatch=false) AND A/B matched (abMatch=true)
  *  - Real human dialogue (Standard_1, Standard_2 @ -22.4 LUFS & native), synthetic baritone & thin/whisper,
@@ -312,7 +312,7 @@ const BANDS = [
   ["3-4.5k", 3000, 4500], ["4.5-8k", 4500, 8000], ["8-14k", 8000, 14000],
 ];
 
-function compare6Bands(src, rV66, rNext, eqGainNext = 1.0, latV66 = 512, latNext = 608) {
+function compare6Bands(src, rV66, rNext, eqGainNext = 1.0, latV66 = 512, latNext = 584) {
   const fs = src.fs || 48000, winLen = Math.round(0.100 * fs), hop = Math.round(0.050 * fs);
   const hann = new Float64Array(winLen); let winSq = 0;
   for (let i = 0; i < winLen; i++) { hann[i] = 0.5 * (1 - Math.cos(2 * Math.PI * i / (winLen - 1))); winSq += hann[i] * hann[i]; }
@@ -553,11 +553,11 @@ if (EXPORT_WAV && s1_22 && s2_22) {
     return { L, R, pre, post, gainDb: 20 * Math.log10(scalar) };
   };
   const clips = [
-    { slot: "Extrait 1 - Version 1", key: "Next (base)",     ...renderNorm(s1_22, 3.0, 9.5, "next", false, 608) },
+    { slot: "Extrait 1 - Version 1", key: "Next (base)",     ...renderNorm(s1_22, 3.0, 9.5, "next", false, 584) },
     { slot: "Extrait 1 - Version 2", key: "v66 Pur",         ...renderNorm(s1_22, 3.0, 9.5, "v66",  false, 512) },
-    { slot: "Extrait 1 - Version 3", key: "Next (corrigee)", ...renderNorm(s1_22, 3.0, 9.5, "next", true,  608) },
-    { slot: "Extrait 2 - Version 1", key: "Next (corrigee)", ...renderNorm(s2_22, 2.0, 8.5, "next", true,  608) },
-    { slot: "Extrait 2 - Version 2", key: "Next (base)",     ...renderNorm(s2_22, 2.0, 8.5, "next", false, 608) },
+    { slot: "Extrait 1 - Version 3", key: "Next (corrigee)", ...renderNorm(s1_22, 3.0, 9.5, "next", true,  584) },
+    { slot: "Extrait 2 - Version 1", key: "Next (corrigee)", ...renderNorm(s2_22, 2.0, 8.5, "next", true,  584) },
+    { slot: "Extrait 2 - Version 2", key: "Next (base)",     ...renderNorm(s2_22, 2.0, 8.5, "next", false, 584) },
     { slot: "Extrait 2 - Version 3", key: "v66 Pur",         ...renderNorm(s2_22, 2.0, 8.5, "v66",  false, 512) },
   ];
   const totalN = clips.reduce((s, c) => s + c.L.length + gapN, gapN);

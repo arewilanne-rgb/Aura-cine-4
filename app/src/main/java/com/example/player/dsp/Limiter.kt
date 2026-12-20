@@ -128,8 +128,8 @@ class Limiter : DspStage {
     private var finLimGain = 1.0
     private var finLimHoldGain = 1.0
 
-    // Lookahead ring buffer (2.0 ms at fs -> smooth C1 predictive ramp before peak arrives, exact -1.0 dBTP ceiling)
-    var lookaheadSamples: Int = 96
+    // Lookahead ring buffer (1.50 ms at fs -> smooth C1 predictive ramp before peak arrives, exact -1.0 dBTP ceiling)
+    var lookaheadSamples: Int = 72
         private set
     private var laMask = 127
     private var laWrite = 0
@@ -275,8 +275,8 @@ class Limiter : DspStage {
         maxAbStepDbPerCtrl = l6.MAX_SLEW_DB_PER_SEC / ctrlRateHz
         dcPole = exp(-2.0 * PI * l7.DC_BLOCKER_HZ / sampleRateHz)
 
-        // Configure 2.0 ms predictive lookahead ring buffer (96 samples @ 48 kHz)
-        val laLen = (sampleRateHz * 0.002).toInt().coerceIn(8, 512)
+        // Configure 1.50 ms predictive lookahead ring buffer (72 samples @ 48 kHz, -25% algorithmic latency)
+        val laLen = (sampleRateHz * 0.0015).toInt().coerceIn(12, 512)
         lookaheadSamples = laLen
         var cap = 128
         while (cap < laLen + 16) cap = cap shl 1
@@ -291,7 +291,7 @@ class Limiter : DspStage {
         }
         laMask = cap - 1
         dqMask = cap - 1
-        // Smooth predictive ramp reaches ~99% of target gain across the 2.0 ms lookahead window
+        // Smooth predictive ramp reaches ~99% of target gain across the 1.50 ms lookahead window
         laAtkAlpha = 1.0 - exp(-4.5 / (laLen - 4).coerceAtLeast(4).toDouble())
 
         configuredProfile = null

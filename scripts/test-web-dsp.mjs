@@ -1681,12 +1681,12 @@ test("31. Full-spectrum speaker refinements preserve 20 dB vocal dynamics, tame 
 });
 
 // ---------------------------------------------------------------------------
-// Test 32: True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, latency-compensated strictRef)
+// Test 32: True Peak 4x real polyphase (-1.0 dBTP, 1.50 ms lookahead, latency-compensated strictRef)
 // ---------------------------------------------------------------------------
-test("32. True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, exact strictRef alignment)", () => {
+test("32. True Peak 4x real polyphase (-1.0 dBTP, 1.50 ms lookahead, exact strictRef alignment)", () => {
   const Cls = loadWorkletClass();
   const proc = new Cls();
-  assert.strictEqual(proc.laLen, Math.round(0.002 * FS), "Expected 2.0 ms lookahead (96 samples @ 48 kHz)");
+  assert.strictEqual(proc.laLen, Math.round(0.0015 * FS), "Expected 1.50 ms lookahead (72 samples @ 48 kHz)");
   assert.ok(Math.abs(proc.tpCeil - 0.8912509381337456) < 1e-6, "Expected -1.0 dBTP ceiling");
 
   // A) Quarter-phase asymmetric fs/4 hot burst capped strictly <= -0.90 dBTP
@@ -1708,13 +1708,13 @@ test("32. True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, exact strict
     const a = Math.max(Math.abs(res.outL[i]), Math.abs(res.outR[i]));
     if (a > maxOut) maxOut = a;
   }
-  assert.ok(maxOut <= 0.91, `Expected 2.0 ms 4x True-Peak limiter to cap output <= 0.91 (got ${maxOut.toFixed(4)})`);
+  assert.ok(maxOut <= 0.91, `Expected 1.50 ms 4x True-Peak limiter to cap output <= 0.91 (got ${maxOut.toFixed(4)})`);
   assert.ok(
     Number.isFinite(res.proc.truePeakDb) && res.proc.truePeakDb <= -0.9,
     `Expected real 4x polyphase telemetry truePeakDb <= -0.9 dBTP (got ${res.proc.truePeakDb})`
   );
 
-  // B) strictRef aligns to exact vfN + laLen (512 + 96 = 608 samples) in Aura Next
+  // B) strictRef aligns to exact vfN + laLen (512 + 72 = 584 samples) in Aura Next
   const procSr = new Cls();
   procSr.port.onmessage({ data: { cal: { mode: "next" }, strictRef: true, abMatch: false, s8uCal: false } });
   const params = {

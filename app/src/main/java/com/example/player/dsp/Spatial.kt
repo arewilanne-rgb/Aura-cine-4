@@ -455,10 +455,11 @@ class Spatial : DspStage {
         val quietGate = if (isNextOrCustom) frame.quietFloorGate else 1.0
         // [LOOP 10] On-Device AI 4-Stem clean routing gates (strictly 0.0 on V66 & CURRENT)
         val l10 = DspTuning.L10_Neural4Stem
-        val voicePure = if (isNextOrCustom) frame.stemVoice * (1.0 - 0.70 * frame.stemMusic) * frame.stemVoiceMaskMid else 0.0
-        val sfxPure = if (isNextOrCustom) frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) * frame.stemSfxMaskHi else 0.0
+        val voicePure = if (isNextOrCustom) frame.stemVoice * (1.0 - 0.70 * frame.stemMusic) * (0.55 * frame.stemVoiceMaskMid + 0.45 * frame.stemVoicePres) else 0.0
+        val sfxPure = if (isNextOrCustom) frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) * (0.55 * frame.stemSfxMaskHi + 0.45 * frame.stemSfxCrack) else 0.0
+        val sfxBodyPure = if (isNextOrCustom) frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) * frame.stemSfxBody else 0.0
         val musicPure = if (isNextOrCustom) {
-            frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * frame.stemMusicMaskFull *
+            frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * (0.50 * frame.stemMusicMaskFull + 0.25 * frame.stemMusicLoMid + 0.25 * frame.stemMusicHi) *
                 smoothStep(0.08, 0.35, frame.stftOrchComplex)
         } else {
             0.0
@@ -763,7 +764,7 @@ class Spatial : DspStage {
             xtcLoLpL += frame.xtcLoLpA * (dLoL - xtcLoLpL)
             xtcLoLpR += frame.xtcLoLpA * (dLoR - xtcLoLpR)
 
-            val gLo = (effXtcMix * l5.XTC_LO_GAIN_SCALE).coerceAtMost(l5.XTC_LO_GAIN_CAP) * vocScale
+            val gLo = (effXtcMix * (1.0 + 0.14 * sfxBodyPure) * l5.XTC_LO_GAIN_SCALE).coerceAtMost(l5.XTC_LO_GAIN_CAP) * vocScale
             val satLoL = l5.XTC_BAND_SAT_KNEE * tanh((gLo * frame.xtcIldLoL * xtcLoLpL) / l5.XTC_BAND_SAT_KNEE)
             val satLoR = l5.XTC_BAND_SAT_KNEE * tanh((gLo * frame.xtcIldLoR * xtcLoLpR) / l5.XTC_BAND_SAT_KNEE)
             xtcLoBufL[xtcW] = (sideLo + satLoL).toFloat()
@@ -806,7 +807,7 @@ class Spatial : DspStage {
             val hp2 = hp1 - xtcPresHpLp2
             xtcPresAirLp1 += xtcPresAirA * (hp2 - xtcPresAirLp1)
             xtcPresAirLp2 += xtcPresAirA * (xtcPresAirLp1 - xtcPresAirLp2)
-            val hiProj = 1.80 * effXtcMix * (1.0 + 0.20 * sfxPure) * vocScale * hiFade * xtcPresAirLp2
+            val hiProj = 1.80 * effXtcMix * (1.0 + 0.24 * sfxPure * (0.60 + 0.40 * frame.stemSfxCrack)) * vocScale * hiFade * xtcPresAirLp2
             val bandHiL = satHiL + hiProj * frame.xtcIldHiL
             val bandHiR = satHiR - hiProj * frame.xtcIldHiR
 

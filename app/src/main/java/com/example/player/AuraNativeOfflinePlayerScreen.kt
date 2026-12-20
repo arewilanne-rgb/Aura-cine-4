@@ -319,7 +319,7 @@ fun AuraNativeOfflinePlayerScreen(
 
         // Local offline media: keep deep 15s-50s read-ahead while starting playback & seek almost immediately
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 350, 700)
+            .setBufferDurationsMs(15_000, 50_000, 250, 500)
             .build()
 
         ExoPlayer.Builder(context, renderersFactory)

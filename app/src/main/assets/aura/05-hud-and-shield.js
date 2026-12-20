@@ -279,7 +279,7 @@
       var sr = (isFinite(+sampleRate) && +sampleRate > 0) ? +sampleRate : 48000;
       var baseImm = hasImmersion ? (sr > 96000 ? 2048 : sr > 50000 ? 1024 : 512) : 0;
       var isNextMode = hasImmersion && (mode === "next" || mode === "custom");
-      var laFrames = isNextMode ? Math.max(8, Math.round(0.002 * sr)) : 0;
+      var laFrames = isNextMode ? Math.max(12, Math.round(0.0015 * sr)) : 0;
       var envFrames = hasProtector ? Math.max(1, Math.round(0.004 * sr)) : 0;
       return baseImm + laFrames + envFrames;
     }

@@ -400,8 +400,8 @@ class NeuralStemSeparatorTest {
         assertTrue("Music stem telemetry must be dominant on orchestra (stemMusic=${musProc.lastStemMusic})", musProc.lastStemMusic > 0.50f)
         assertTrue("Orchestra output RMS must stay healthy", rms(musNext, start, 0) > 0.05)
 
-        // 5. Latency invariant: sidechain neural 4-stem adds ZERO latency beyond 2.0 ms lookahead (96 samples @ 48 kHz)
-        assertEquals("Total latency must remain strictly 96 samples (2.0 ms @ 48 kHz)", 96, battleProc.totalLatencySamples)
+        // 5. Latency invariant: sidechain neural 4-stem adds ZERO latency beyond 1.50 ms lookahead (72 samples @ 48 kHz)
+        assertEquals("Total latency must remain strictly 72 samples (1.50 ms @ 48 kHz)", 72, battleProc.totalLatencySamples)
     }
 
     @Test
@@ -612,7 +612,7 @@ class NeuralStemSeparatorTest {
             "Complex battle mix must protect voice intelligibility without collapse (vocGate=${proc.lastVocGate})",
             proc.lastVocGate > 0.25f,
         )
-        assertEquals("Total latency must remain strictly 96 samples (2.0 ms @ 48 kHz)", 96, proc.totalLatencySamples)
+        assertEquals("Total latency must remain strictly 72 samples (1.50 ms @ 48 kHz)", 72, proc.totalLatencySamples)
 
         // Steady-state native CPU efficiency check (2nd pass after JIT warm-up)
         val t0 = System.nanoTime()

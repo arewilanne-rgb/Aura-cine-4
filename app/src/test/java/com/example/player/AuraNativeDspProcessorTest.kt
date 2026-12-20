@@ -1940,8 +1940,8 @@ class AuraNativeDspProcessorTest {
 
         val latency = processor.totalLatencySamples
         assertTrue(
-            "Aura Next latency must equal pure-sidechain 2 ms lookahead (96 samples) (got $latency)",
-            latency == 96,
+            "Aura Next latency must equal pure-sidechain 1.50 ms lookahead (72 samples) (got $latency)",
+            latency == 72,
         )
 
         // 1. Settled Strict Reference window (after flush fade-in + latency, before toggleOff) must match exact delayed input to < -80 dB
@@ -2232,7 +2232,7 @@ class AuraNativeDspProcessorTest {
         p24.flush()
         org.junit.Assert.assertEquals(C.ENCODING_PCM_FLOAT, outFmt24.encoding)
         org.junit.Assert.assertEquals(2, outFmt24.channelCount)
-        org.junit.Assert.assertEquals(2_000L, p24.activeLatencyUs)
+        org.junit.Assert.assertEquals(1_500L, p24.activeLatencyUs)
 
         val frames24 = 2048
         val in24 = ByteBuffer.allocate(frames24 * 2 * 3).order(ByteOrder.nativeOrder())

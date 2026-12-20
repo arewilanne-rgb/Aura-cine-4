@@ -295,7 +295,7 @@ class LimiterTest {
     fun predictiveLookaheadCapsInterSampleTruePeakWithoutHardStep() {
         val limiter = Limiter()
         limiter.prepare(sampleRate)
-        assertEquals("2.0 ms lookahead at 48 kHz must equal 96 samples", 96, limiter.lookaheadSamples)
+        assertEquals("1.50 ms lookahead at 48 kHz must equal 72 samples", 72, limiter.lookaheadSamples)
 
         val f = makeBaseFrame()
         val frames = 2048

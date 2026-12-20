@@ -178,8 +178,12 @@ class SidePlane : DspStage {
         val l5 = DspTuning.L5_SideAndSpatial
         val l9 = DspTuning.L9_MusicPure
         val l10 = DspTuning.L10_Neural4Stem
-        val neuralMusicPure = if (isNextOrCustom) frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) else 0.0
-        val effMusicPure = if (isNextOrCustom) kotlin.math.max(frame.musicPureScore, 0.80 * neuralMusicPure) else 0.0
+        val neuralMusicPure = if (isNextOrCustom) {
+            frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * (0.55 + 0.45 * frame.stemMusicLoMid)
+        } else {
+            0.0
+        }
+        val effMusicPure = if (isNextOrCustom) kotlin.math.max(frame.musicPureScore, 0.82 * neuralMusicPure) else 0.0
         val musicMudEase = if (isNextOrCustom) (1.0 - l9.MUD_CARVE_EASE * effMusicPure) else 1.0
         if (vocGate > 1e-3 && (isNextOrCustom || frame.vBassDelta > 0.0)) {
             val baseCarve = if (isNextOrCustom) l5.SIDE_MUD_BASE_CARVE * vocGate else 0.0
@@ -221,12 +225,14 @@ class SidePlane : DspStage {
             val trFloor = ((sideTrFast - 0.006) / 0.016).coerceIn(0.0, 1.0)
             val trInst = trRatio * trFloor * frame.riserVeto * frame.quietFloorGate * (1.0 - 0.20 * vocGate)
             sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
-            // [LOOP 10] Stem 2 (Pure SFX) selective lateral micro-transient lift (0% voice/orchestra touch)
-            val sfxPure = frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) * frame.stemSfxMaskHi
+            // [LOOP 10] Stem 2 (Pure SFX) selective lateral micro-transient lift driven by high-band crack mask (0% voice/orchestra touch)
+            val sfxPure = frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) *
+                (0.50 * frame.stemSfxMaskHi + 0.50 * frame.stemSfxCrack)
             val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
             val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * sfxMicroMul * (1.0 / (1.0 + 1.2 * sideTrFast))
             val barkCore = frame.barkDuckMid.coerceIn(0.0, 1.0)
             val musicBarkEase = 1.0 - l9.BARK_DUCK_EASE * effMusicPure
+            val vocPresDuckBoost = 1.0 + 0.14 * (frame.stemVoicePres - 0.5 * frame.stemMusicHi).coerceIn(0.0, 1.0) * vocGate
             // Preserve natural L/R stereo pan ONLY on true asymmetric off-center coherent voices (+/-35%),
             // strictly 0.0 on centered voice + symmetric stereo music (lrImbalance ~ 0).
             envSigL += lrBalAlpha * (abs(frame.sigL) - envSigL)
@@ -237,14 +243,15 @@ class SidePlane : DspStage {
                 smoothStep(0.30, 0.70, vocGate)
             val offCenterCohEase = 1.0 - 0.85 * offCenterVocW
             val baseMidDuck = (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg))
-                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase * offCenterCohEase
+                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase * offCenterCohEase * vocPresDuckBoost
             val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase * offCenterCohEase
             val midBandDuckTgt = 1.0 - (baseMidDuck + barkSidechainDuck).coerceIn(0.0, 0.50)
             val duckAlpha = if (midBandDuckTgt < midBandDuckSm) midBandDuckAtk else midBandDuckRel
             midBandDuckSm += duckAlpha * (midBandDuckTgt - midBandDuckSm)
             val offCenterPanMatch = 1.0 + 0.38 * offCenterVocW
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
-            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm * offCenterPanMatch + sideAirHigh) * sideMicroLift) * sfWidthMul
+            val airSfxLift = 1.0 + 0.16 * sfxPure * frame.stemSfxCrack
+            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm * offCenterPanMatch + sideAirHigh * airSfxLift) * sideMicroLift) * sfWidthMul
         } else {
             sideTrFast *= 0.98
             sideTrSlow *= 0.98

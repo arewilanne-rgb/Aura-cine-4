@@ -291,7 +291,7 @@ function buildOrchestralSwell(scaleDb = 0, fs = 48000, dur = 20) {
   return { L, R };
 }
 
-function measureFirstHitPeak(sigL, sigR, tSec, winMs = 30, fs = 48000, latencySamples = 608) {
+function measureFirstHitPeak(sigL, sigR, tSec, winMs = 30, fs = 48000, latencySamples = 584) {
   const start = Math.round(tSec * fs) + latencySamples;
   const end = Math.min(sigL.length, start + Math.round(winMs * 0.001 * fs));
   let pk = 0, e = 0;
@@ -525,7 +525,7 @@ for (const scaleDb of [0, -3, -6, -10]) {
   const ql = compare3sQuietLoud(srcM.st3s, v66M.st3s, nextM.st3s, v66M.lufs, nextM.lufs);
   // First-hit attack preservation immediately after 7s quiet lull (t=22.0s)
   const hitV66 = measureFirstHitPeak(rV66.outL, rV66.outR, 22.0, 30, 48000, 512);
-  const hitNext = measureFirstHitPeak(rNext.outL, rNext.outR, 22.0, 30, 48000, 608);
+  const hitNext = measureFirstHitPeak(rNext.outL, rNext.outR, 22.0, 30, 48000, 584);
   const eqHitDeltaDb = (hitNext.rmsDb + (v66M.lufs - nextM.lufs)) - hitV66.rmsDb;
   const row = {
     scaleDb,

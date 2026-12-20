@@ -237,8 +237,8 @@ class AuraNativeDspProcessor(
     private var wetSmooth = 1.0
     private var dryDelayTap = 0.0
     private var bypassPassthroughActive = false
-    private var flushFadeFrames = 480
-    private var flushFadePos = 480
+    private var flushFadeFrames = 240
+    private var flushFadePos = 240
     // Deterministic zero-alloc xorshift32 PRNG seed for 16-bit TPDF dithering (reset on flush/reset)
     private var ditherSeed: Int = 0x6D2B79F5
 
@@ -293,7 +293,7 @@ class AuraNativeDspProcessor(
         chain.prepare(sampleRateHz)
         cpuGuard.prepare(sampleRateHz)
 
-        flushFadeFrames = (sampleRateHz * 0.010).toInt().coerceAtLeast(64)
+        flushFadeFrames = (sampleRateHz * 0.005).toInt().coerceAtLeast(48)
         flushFadePos = flushFadeFrames
         paramsInitialized = false
         dryDelayTap = 0.0
@@ -336,7 +336,7 @@ class AuraNativeDspProcessor(
         cpuGuard.reset()
         telemetryCounter = 0
         carryLen = 0
-        flushFadeFrames = (sampleRateHz * 0.010).toInt().coerceAtLeast(64)
+        flushFadeFrames = (sampleRateHz * 0.005).toInt().coerceAtLeast(48)
         flushFadePos = 0
         bypassPassthroughActive = false
         dryDelayTap = if (config.enabled) chain.totalLatencySamples.toDouble() else 0.0
@@ -675,8 +675,8 @@ class AuraNativeDspProcessor(
         f.isStereoSpace = (cfg.space == AuraSpaceMode.STEREO)
         f.immersionNorm = cfg.immersion.toDouble().coerceIn(0.0, 1.0)
 
-        val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.012))
-        val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.006))
+        val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
+        val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.005))
         val wetRampStep = 1.0 / (sampleRateHz * 0.014).coerceAtLeast(32.0)
         val targetDryDelay = if (isNextOrCustom) chain.limiter.lookaheadSamples.toDouble() else 0.0
         // Single-tap fractional delay glide (0.05 samples/sample -> ~40 ms @ 48 kHz): 0.00 dB flat magnitude, zero comb notches

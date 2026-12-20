@@ -415,6 +415,11 @@ class DspFrame {
     var stemMusicMaskFull: Double = 0.0
     var stemAmbMaskDiffuse: Double = 0.0
     var stemAmbMaskDome: Double = 0.0
+    var stemVoicePres: Double = 0.0
+    var stemSfxCrack: Double = 0.0
+    var stemSfxBody: Double = 0.0
+    var stemMusicLoMid: Double = 0.0
+    var stemMusicHi: Double = 0.0
 
     // Spatial comfort & live head tracking state (Lot 11)
     var liveHeadActive: Boolean = false

@@ -287,10 +287,10 @@ class HeritageParityTest {
         )
         proc.configure(AudioProcessor.AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
         proc.flush()
-        assertEquals(96, proc.totalLatencySamples)
-        assertEquals(2_000L, proc.activeLatencyUs)
+        assertEquals(72, proc.totalLatencySamples)
+        assertEquals(1_500L, proc.activeLatencyUs)
 
-        // Feed an impulse at frame 2048 -> strictly zero energy before frame 2048 + 96
+        // Feed an impulse at frame 2048 -> strictly zero energy before frame 2048 + 72
         val total = 4096
         val impulse = FloatArray(total * 2)
         impulse[2048 * 2] = 0.5f
@@ -304,7 +304,7 @@ class HeritageParityTest {
             impulse,
         )
         var maxPreRing = 0.0
-        for (f in 1024 until 2048 + 96) {
+        for (f in 1024 until 2048 + 72) {
             val a = maxOf(abs(out[f * 2].toDouble()), abs(out[f * 2 + 1].toDouble()))
             if (a > maxPreRing) maxPreRing = a
         }
