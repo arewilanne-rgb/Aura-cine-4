@@ -1018,6 +1018,7 @@
   function tryShare(el, done) {
     var s = el.currentSrc || el.src;
     if (!s || !window.fetch || s.indexOf("http") !== 0) return done(false);
+    if (el.readyState === 0 && el.networkState === 0) return done(false);
     // Ne jamais retenter un rechargement CORS deux fois sur la même vidéo (évite toute boucle pause/start)
     if (triedShare) {
       var prevTried = triedShare.get(el);
@@ -1026,11 +1027,19 @@
     }
     var hadDirectSrc = !!(el.getAttribute && el.getAttribute("src"));
     var isManifest = /\.(m3u8|mpd)(\?|#|$)/i.test(s);
-    fetch(s, { method: "GET", mode: "cors", credentials: "omit", cache: "no-store", headers: { Range: "bytes=0-1" } })
+    var probeCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    var probeTimer = probeCtrl ? setTimeout(function () { try { probeCtrl.abort(); } catch (e) {} }, 1800) : 0;
+    var fetchOpts = { method: "GET", mode: "cors", credentials: "omit", cache: "no-store", headers: { Range: "bytes=0-1" } };
+    if (probeCtrl) fetchOpts.signal = probeCtrl.signal;
+    fetch(s, fetchOpts)
       .then(function (r) {
+        if (probeTimer) clearTimeout(probeTimer);
         try { if (r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
         return r.ok || r.status === 206;
-      }, function () { return false; })
+      }, function () {
+        if (probeTimer) clearTimeout(probeTimer);
+        return false;
+      })
       .then(function (allowed) {
         // Pour un flux HLS/DASH natif sans CORS serveur, ne pas réécrire el.src : les segments multi-CDN casseraient en boucle.
         if (!allowed && isManifest) return done(false);
@@ -1041,7 +1050,7 @@
           if (!relayed) return done(false);
         }
         var t = Math.max(0, el.currentTime || 0), playing = !el.paused, wasMuted = !!el.muted, finished = false, timer = 0;
-        if (t >= 0.35 && !wasMuted) { try { el.muted = true; } catch (e) {} }
+        if (t >= 0.80 && !wasMuted) { try { el.muted = true; } catch (e) {} }
         function restore() {                 // retour à l'état d'origine
           if (finished) return; finished = true;
           clearTimeout(timer);
@@ -1081,7 +1090,7 @@
         }
         el.addEventListener("loadedmetadata", ready);
         el.addEventListener("error", restore);
-        timer = setTimeout(restore, 6000);
+        timer = setTimeout(restore, 2800);
         el.crossOrigin = "anonymous";
         reloadMediaElementSource(el, s, hadDirectSrc);
       });
@@ -1102,25 +1111,10 @@
       if (settings.blocked || (el.isConnected === false && el.paused)) { seen.delete(el); return; }
       try { openGraph(el); } catch (e) { fault("source audio", e); report("error"); }
     };
-    var waitWorkletsThenOpen = function () {
-      if (workletsLoaded || !workletReady) {
-        runOpen();
-        return;
-      }
-      var settled = false;
-      var finish = function () {
-        if (settled) return;
-        settled = true;
-        clearTimeout(wt);
-        runOpen();
-      };
-      var waitLimitMs = el.paused ? 1000 : 350;
-      var wt = setTimeout(finish, waitLimitMs);
-      Promise.resolve(workletReady).then(finish, finish);
-    };
-    // Évite le rattrapage ×2 WebView : ne jamais capturer createMediaElementSource tant que l'AudioContext est suspendu.
+    // Capture immédiate dès que l'AudioContext tourne : openGraph assure déjà un passThrough direct sans clic
+    // pendant la fin éventuelle du chargement des worklets (évite le décrochage / rattrapage ×2 en cours de lecture).
     if (ac.state === "running") {
-      waitWorkletsThenOpen();
+      runOpen();
       return;
     }
     if (pendingAttach) pendingAttach.add(el);
@@ -1130,7 +1124,7 @@
       if (ac.state !== "running") return;
       resumed = true;
       try { ac.removeEventListener("statechange", onRunning); } catch (e) {}
-      waitWorkletsThenOpen();
+      runOpen();
     };
     try { ac.addEventListener("statechange", onRunning); } catch (e) {}
     ac.resume().then(onRunning, function () {
@@ -1194,7 +1188,8 @@
         }
       }
       warmAudioEngine(false);
-      if (!t.paused || (ctx && ctx.state === "running" && workletsLoaded && safe(t) === "ok")) consider(t);
+      // Pré-attachement propre dès que le contexte tourne (avant même le premier échantillon joué -> zéro bascule à chaud).
+      if (!t.paused || (ctx && ctx.state === "running" && safe(t) === "ok")) consider(t);
       return;
     }
     warmAudioEngine(true);
@@ -1673,6 +1668,8 @@
           if (!vid.hasAttribute("data-aura-ad-active")) {
             vid.setAttribute("data-aura-ad-active", "1");
             vid.setAttribute("data-aura-was-muted", vid.muted ? "1" : "0");
+            var savedRate = (isFinite(vid.playbackRate) && vid.playbackRate >= 0.25 && vid.playbackRate <= 3) ? vid.playbackRate : 1;
+            vid.setAttribute("data-aura-was-rate", String(savedRate));
             var nowAd = Date.now();
             if (nowAd - lastAdSkipAt > 2500) {
               lastAdSkipAt = nowAd;
@@ -1689,11 +1686,14 @@
           }
         } else if (vid.hasAttribute("data-aura-ad-active")) {
           var wasMuted = vid.getAttribute("data-aura-was-muted") === "1";
+          var wasRate = parseFloat(vid.getAttribute("data-aura-was-rate") || "1");
+          if (!isFinite(wasRate) || wasRate < 0.25 || wasRate > 3) wasRate = 1;
           vid.removeAttribute("data-aura-ad-active");
           vid.removeAttribute("data-aura-was-muted");
+          vid.removeAttribute("data-aura-was-rate");
           vid.muted = wasMuted;
-          if (vid.playbackRate > 4) {
-            try { vid.playbackRate = 1; } catch (e) {}
+          if (Math.abs((vid.playbackRate || 1) - wasRate) > 0.05) {
+            try { vid.playbackRate = wasRate; } catch (e) {}
           }
         }
       }
@@ -1907,7 +1907,8 @@
     activePlaybackFlag = anyPlaying;
     if (document.hidden && !anyPlaying && !settings.test) {
       hiddenSuspendTicks++;
-      if (hiddenSuspendTicks >= 4 && ctx && ctx.state === "running") {
+      // Grâce de 8 s en arrière-plan pour éviter toute suspension pendant un basculement plein écran ou barre de notif.
+      if (hiddenSuspendTicks >= 16 && ctx && ctx.state === "running") {
         ctx.suspend().catch(function () {});
       }
       return;
@@ -1968,17 +1969,17 @@
       try { chains[j].watch(); } catch (e) { fault("surveillance", e); }
       try { chains[j].test(j === 0 && !settings.blocked && !!settings.test, settings.testMode); } catch (e) { fault("son d'essai", e); }
     }
-    // Veille matérielle AudioContext uniquement en arrière-plan ou après ~60 s sans aucune chaîne attachée
-    // (évite le rattrapage ×2 / décrochage à la reprise d'une pause sur WebView Chromium).
+    // Veille matérielle AudioContext uniquement en arrière-plan ou après ~60 s sur une page sans aucune vidéo ni chaîne
+    // (évite le rattrapage ×2 / décrochage à la reprise d'une pause ou au lancement vidéo sur WebView Chromium).
     var anyBusy = false;
     if (!anyPlaying) {
       for (var bv = 0; bv < vids.length; bv++) {
         if (vids[bv].seeking || (!vids[bv].ended && vids[bv].networkState === 2 && vids[bv].readyState < 3)) { anyBusy = true; break; }
       }
     }
-    if (!anyPlaying && !anyBusy && !settings.test && (document.hidden || chains.length === 0)) {
+    if (!anyPlaying && !anyBusy && !settings.test && (document.hidden || (chains.length === 0 && vids.length === 0 && auds.length === 0))) {
       idleSuspendTicks++;
-      var suspendLimit = document.hidden ? 6 : 120;
+      var suspendLimit = document.hidden ? 16 : 120;
       if (idleSuspendTicks >= suspendLimit && ctx && ctx.state === "running") {
         ctx.suspend().catch(function () {});
       }

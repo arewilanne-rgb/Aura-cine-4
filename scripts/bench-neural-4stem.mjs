@@ -16,7 +16,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 
 const ASSERT = process.argv.includes("--assert");
 const ROOT = process.cwd();
@@ -27,28 +26,15 @@ function loadWorkletClass() {
   const src = fs.readFileSync(path.join(ROOT, "app/src/main/assets/aura/03-worklet-immersion.js"), "utf8");
   const trimmed = src.replace(/`;\s*$/, "");
   let Cls = null;
-  const ctx = {
-    sampleRate: FS,
-    AudioWorkletProcessor: class {
-      constructor() {
-        this.port = { onmessage: null, postMessage() {} };
-      }
-    },
-    registerProcessor: (_name, c) => {
-      Cls = c;
-    },
-    Math,
-    Float32Array,
-    Float64Array,
-    Int8Array,
-    Int32Array,
-    Uint8Array,
-    Uint16Array,
-    Object,
-    Array,
-    isFinite,
-  };
-  vm.runInNewContext(trimmed, ctx);
+  class MockAudioWorkletProcessor {
+    constructor() {
+      this.port = { onmessage: null, postMessage() {} };
+    }
+  }
+  const loader = new Function("sampleRate", "AudioWorkletProcessor", "registerProcessor", trimmed);
+  loader(FS, MockAudioWorkletProcessor, (_name, c) => {
+    Cls = c;
+  });
   if (!Cls) throw new Error("Failed to extract TraverseeImmersionWorklet");
   return Cls;
 }
@@ -368,6 +354,196 @@ check(
   (rOffBattle.activeStems.voice + rOffBattle.activeStems.sfx) > 0.55 && rOffBattle.activeStems.voice > 0.20,
   `V=${rOffBattle.activeStems.voice.toFixed(3)} SFX=${rOffBattle.activeStems.sfx.toFixed(3)} M=${rOffBattle.activeStems.music.toFixed(3)}`,
 );
+
+// 14. Full Complex 4-Stem Cinema Battle Mix (Voice + Epic Music + Heavy Impacts + Combat Ambience simultaneously)
+const N_COMPLEX = Math.round(FS * 3.0);
+const startComplex = Math.round(FS * 0.5);
+const cVoice = genVoice(N_COMPLEX, 0.20);
+const cSfx = genSfx(N_COMPLEX, 0.26);
+const cMusic = genMusic(N_COMPLEX, 0.17);
+const cAmb = genAmbience(N_COMPLEX, 0.11);
+const sigComplexBattle = {
+  L: new Float32Array(N_COMPLEX),
+  R: new Float32Array(N_COMPLEX),
+};
+const cGtSum = [0, 0, 0, 0];
+let cGtCnt = 0;
+for (let i = 0; i < N_COMPLEX; i++) {
+  const t = i / FS;
+  const impactMod = 0.65 + 0.55 * Math.max(0, Math.sin(2 * Math.PI * 1.25 * t));
+  const musicMod = 0.75 + 0.35 * Math.sin(2 * Math.PI * 0.55 * t);
+  const voiceMod = 0.70 + 0.45 * Math.max(0, Math.sin(2 * Math.PI * 0.85 * t + 0.4));
+  const l = cVoice.L[i] * voiceMod * 0.92 + cSfx.L[i] * impactMod + cMusic.L[i] * musicMod + cAmb.L[i];
+  const r = cVoice.R[i] * voiceMod * 1.08 + cSfx.R[i] * impactMod + cMusic.R[i] * musicMod + cAmb.R[i];
+  sigComplexBattle.L[i] = Math.max(-0.96, Math.min(0.96, l));
+  sigComplexBattle.R[i] = Math.max(-0.96, Math.min(0.96, r));
+}
+for (let pos = startComplex; pos + BLK <= N_COMPLEX; pos += BLK) {
+  let eV = 0, eX = 0, eM = 0, eA = 0;
+  for (let j = 0; j < BLK; j++) {
+    const idx = pos + j, t = idx / FS;
+    const im = 0.65 + 0.55 * Math.max(0, Math.sin(2 * Math.PI * 1.25 * t));
+    const mm = 0.75 + 0.35 * Math.sin(2 * Math.PI * 0.55 * t);
+    const vm = 0.70 + 0.45 * Math.max(0, Math.sin(2 * Math.PI * 0.85 * t + 0.4));
+    eV += 0.5 * ((cVoice.L[idx] * vm * 0.92) ** 2 + (cVoice.R[idx] * vm * 1.08) ** 2);
+    eX += 0.5 * ((cSfx.L[idx] * im) ** 2 + (cSfx.R[idx] * im) ** 2);
+    eM += 0.5 * ((cMusic.L[idx] * mm) ** 2 + (cMusic.R[idx] * mm) ** 2);
+    eA += 0.5 * (cAmb.L[idx] ** 2 + cAmb.R[idx] ** 2);
+  }
+  const tot = eV + eX + eM + eA;
+  if (tot > 1e-12) {
+    cGtSum[0] += eV / tot; cGtSum[1] += eX / tot; cGtSum[2] += eM / tot; cGtSum[3] += eA / tot;
+    cGtCnt++;
+  }
+}
+const cGt = cGtSum.map((v) => v / Math.max(1, cGtCnt));
+
+const rComplex = runWorklet(sigComplexBattle, { mode: "next" });
+let cAllFinite = true, cPeak = 0, cSq = 0;
+for (let i = startComplex; i < N_COMPLEX; i++) {
+  const lv = rComplex.outL[i], rv = rComplex.outR[i];
+  if (!Number.isFinite(lv) || !Number.isFinite(rv)) cAllFinite = false;
+  const a = Math.max(Math.abs(lv), Math.abs(rv));
+  if (a > cPeak) cPeak = a;
+  cSq += 0.5 * (lv * lv + rv * rv);
+}
+const cRms = Math.sqrt(cSq / Math.max(1, N_COMPLEX - startComplex));
+const cCrestDb = 20 * Math.log10((cPeak + 1e-12) / (cRms + 1e-12));
+const cPeakDb = 20 * Math.log10(cPeak + 1e-12);
+const cPred = [rComplex.activeStems.voice, rComplex.activeStems.sfx, rComplex.activeStems.music, rComplex.activeStems.amb];
+const cMae = cPred.reduce((acc, v, i) => acc + Math.abs(v - cGt[i]), 0) / 4;
+const rComplexV66 = runWorklet(sigComplexBattle, { mode: "v66" });
+const cV66StemSum = rComplexV66.stems.voice + rComplexV66.stems.sfx + rComplexV66.stems.music + rComplexV66.stems.amb;
+check(
+  "14. Complex 4-stem battle mix GT accuracy, headroom, clarity & isolation",
+  cAllFinite && cPeak <= 0.96 && cCrestDb >= 5.0 && rComplex.avgDlg > 0.25 && cMae < 0.12 && cV66StemSum === 0,
+  `MAE=${cMae.toFixed(3)} GT=${cGt.map(x => x.toFixed(2)).join("/")} PR=${cPred.map(x => x.toFixed(2)).join("/")} peak=${cPeakDb.toFixed(2)}dBFS crest=${cCrestDb.toFixed(1)}dB avgDlg=${rComplex.avgDlg.toFixed(3)} v66=${cV66StemSum}`,
+);
+
+// 15. Real-time AudioWorklet CPU performance guard on complex 4-stem battle mix (verifies TurboFan JIT stays active)
+{
+  const wPerf = new WorkletClass({ processorOptions: { heritage: false, streamAdapt: false } });
+  if (wPerf.port.onmessage) wPerf.port.onmessage({ data: { cal: { mode: "next" }, abMatch: false } });
+  const inL = new Float32Array(BLK), inR = new Float32Array(BLK);
+  const oL = new Float32Array(BLK), oR = new Float32Array(BLK);
+  const inp = [[inL, inR]], out = [[oL, oR]];
+  const params = {
+    immersion: [0.80], voice: [0.65], bloom: [0.70], reflections: [0.22],
+    subBody: [0.24], speakerMode: [1], dolby20: [0], volNorm: [0.60], lookMode: [0],
+  };
+  const warmBlks = Math.floor(FS / BLK);
+  for (let b = 0; b < warmBlks; b++) {
+    const pos = (b * BLK) % (N_COMPLEX - BLK);
+    inL.set(sigComplexBattle.L.subarray(pos, pos + BLK));
+    inR.set(sigComplexBattle.R.subarray(pos, pos + BLK));
+    wPerf.process(inp, out, params);
+  }
+  const audioSec = 4.0;
+  const runBlks = Math.floor((FS * audioSec) / BLK);
+  const t0 = performance.now();
+  for (let b = 0; b < runBlks; b++) {
+    const pos = (b * BLK) % (N_COMPLEX - BLK);
+    inL.set(sigComplexBattle.L.subarray(pos, pos + BLK));
+    inR.set(sigComplexBattle.R.subarray(pos, pos + BLK));
+    wPerf.process(inp, out, params);
+  }
+  const elapsedMs = performance.now() - t0;
+  const rtPct = (elapsedMs / (audioSec * 1000)) * 100;
+  check(
+    "15. Real-time Worklet CPU budget on complex battle mix (< 55% RT)",
+    rtPct < 55.0,
+    `${elapsedMs.toFixed(1)} ms for ${audioSec.toFixed(1)} s audio (${rtPct.toFixed(1)}% RT)`,
+  );
+}
+
+// 16. Dense multi-stem mixture ground-truth accuracy (Voice + Bass + Music + SFX + Ambience matrix)
+{
+  const N_MIX = Math.round(FS * 1.8);
+  const mV = genVoice(N_MIX, 0.16);
+  const mX = genSfx(N_MIX, 0.25);
+  const mM = genMusic(N_MIX, 0.16);
+  const mA = genAmbience(N_MIX, 0.14);
+  const mB = (() => {
+    const L = new Float32Array(N_MIX), R = new Float32Array(N_MIX);
+    let ph = 0;
+    const step = Math.round(FS * 0.6);
+    for (let i = 0; i < N_MIX; i++) {
+      const f = (Math.floor(i / step) & 1) ? 65.4 : 55.0;
+      ph += (2 * Math.PI * f) / FS;
+      const s = 0.22 * 0.42 * (0.75 * Math.sin(ph) + 0.22 * Math.sin(2 * ph + 0.3) + 0.08 * Math.sin(3 * ph));
+      L[i] = s; R[i] = s;
+    }
+    return { L, R };
+  })();
+  const mMB = {
+    L: Float32Array.from(mM.L, (v, i) => v + mB.L[i]),
+    R: Float32Array.from(mM.R, (v, i) => v + mB.R[i]),
+  };
+  const evalGtMix = (stems) => {
+    const L = new Float32Array(N_MIX), R = new Float32Array(N_MIX);
+    for (let s = 0; s < 4; s++) {
+      if (!stems[s]) continue;
+      for (let i = 0; i < N_MIX; i++) { L[i] += stems[s].L[i]; R[i] += stems[s].R[i]; }
+    }
+    for (let i = 0; i < N_MIX; i++) {
+      L[i] = Math.max(-0.96, Math.min(0.96, L[i]));
+      R[i] = Math.max(-0.96, Math.min(0.96, R[i]));
+    }
+    const r = runWorklet({ L, R }, { mode: "next" });
+    const startBlk = Math.floor((N_MIX / BLK) / 3);
+    const gtSum = [0, 0, 0, 0];
+    let cnt = 0;
+    for (let pos = startBlk * BLK; pos + BLK <= N_MIX; pos += BLK) {
+      const fe = [0, 0, 0, 0];
+      for (let s = 0; s < 4; s++) {
+        if (!stems[s]) continue;
+        let e = 0;
+        for (let j = 0; j < BLK; j++) e += 0.5 * (stems[s].L[pos + j] ** 2 + stems[s].R[pos + j] ** 2);
+        fe[s] = e;
+      }
+      const tot = fe[0] + fe[1] + fe[2] + fe[3];
+      if (tot / BLK > 1e-5) {
+        for (let s = 0; s < 4; s++) gtSum[s] += fe[s] / tot;
+        cnt++;
+      }
+    }
+    const gt = gtSum.map((v) => v / Math.max(1, cnt));
+    const pr = [r.activeStems.voice, r.activeStems.sfx, r.activeStems.music, r.activeStems.amb];
+    const mae = pr.reduce((a, v, i) => a + Math.abs(v - gt[i]), 0) / 4;
+    return { gt, pr, mae, dlg: r.avgDlg };
+  };
+
+  const rBass = evalGtMix([null, null, mB, null]);
+  const rVB = evalGtMix([mV, null, mB, null]);
+  const rVBM = evalGtMix([mV, null, mMB, null]);
+  const rVXM = evalGtMix([mV, mX, mM, null]);
+  const r4B = evalGtMix([mV, mX, mMB, mA]);
+  check(
+    "16a. Pure Sub/Bass classified as Music (zero Voice/SFX/Amb bleed)",
+    rBass.pr[2] > 0.92 && rBass.pr[0] < 0.05 && rBass.pr[1] < 0.05 && rBass.pr[3] < 0.05,
+    `PR=${rBass.pr.map(x => x.toFixed(2)).join("/")}`,
+  );
+  check(
+    "16b. Voice + Bass keeps exact share, strong dialogue & zero Ambience hallucination",
+    rVB.mae < 0.05 && rVB.dlg > 0.50 && rVB.pr[3] < 0.03,
+    `MAE=${rVB.mae.toFixed(3)} GT=${rVB.gt.map(x => x.toFixed(2)).join("/")} PR=${rVB.pr.map(x => x.toFixed(2)).join("/")} dlg=${rVB.dlg.toFixed(2)}`,
+  );
+  check(
+    "16c. Voice + Bass + Music keeps exact share & zero SFX/Amb hallucination",
+    rVBM.mae < 0.06 && rVBM.pr[1] < 0.04 && rVBM.pr[3] < 0.04,
+    `MAE=${rVBM.mae.toFixed(3)} GT=${rVBM.gt.map(x => x.toFixed(2)).join("/")} PR=${rVBM.pr.map(x => x.toFixed(2)).join("/")}`,
+  );
+  check(
+    "16d. Voice + SFX + Music keeps zero Ambience hallucination & detects all 3 stems",
+    rVXM.mae < 0.10 && rVXM.pr[3] < 0.06 && rVXM.pr[0] > 0.12 && rVXM.pr[1] > 0.08 && rVXM.pr[2] > 0.50,
+    `MAE=${rVXM.mae.toFixed(3)} GT=${rVXM.gt.map(x => x.toFixed(2)).join("/")} PR=${rVXM.pr.map(x => x.toFixed(2)).join("/")}`,
+  );
+  check(
+    "16e. 4-Stem + Bass tracks all 4 simultaneous stems accurately",
+    r4B.mae < 0.10 && r4B.pr[0] > 0.06 && r4B.pr[1] > 0.05 && r4B.pr[2] > 0.40 && r4B.pr[3] > 0.15,
+    `MAE=${r4B.mae.toFixed(3)} GT=${r4B.gt.map(x => x.toFixed(2)).join("/")} PR=${r4B.pr.map(x => x.toFixed(2)).join("/")}`,
+  );
+}
 
 console.log(`\nSummary: ${failures.length === 0 ? "ALL PASS" : `${failures.length} FAILED`}`);
 if (ASSERT && failures.length > 0) process.exit(1);

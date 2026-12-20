@@ -552,6 +552,183 @@ class NeuralStemSeparatorTest {
         }
     }
 
+    @Test
+    fun complexBattleMixSimultaneousStemsProtectsVoiceHeadroomAndCpuBudget() {
+        val frames = (fs * 3.0).toInt()
+        val start = (fs * 0.5).toInt()
+        val voice = genPureVoice(frames, gain = 0.20)
+        val sfx = genPureSfx(frames, gain = 0.26)
+        val music = genPureMusic(frames, gain = 0.17)
+        val amb = genPureAmbienceRain(frames, gain = 0.11)
+
+        // Full 4-stem simultaneous cinema battle mix: dramatic dialogue + epic orchestra + heavy combat impacts + rain/debris
+        val complexBattle = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val t = i / fs
+            val impactMod = 0.65 + 0.55 * max(0.0, sin(2.0 * PI * 1.25 * t))
+            val musicMod = 0.75 + 0.35 * sin(2.0 * PI * 0.55 * t)
+            val voiceMod = 0.70 + 0.45 * max(0.0, sin(2.0 * PI * 0.85 * t + 0.4))
+            val l = voice[i * 2] * voiceMod * 0.92 + sfx[i * 2] * impactMod + music[i * 2] * musicMod + amb[i * 2]
+            val r = voice[i * 2 + 1] * voiceMod * 1.08 + sfx[i * 2 + 1] * impactMod + music[i * 2 + 1] * musicMod + amb[i * 2 + 1]
+            complexBattle[i * 2] = l.coerceIn(-0.96, 0.96).toFloat()
+            complexBattle[i * 2 + 1] = r.coerceIn(-0.96, 0.96).toFloat()
+        }
+
+        val cfgNext = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.80f,
+            room = 0.70f,
+            voice = 0.65f,
+            abMatchEnabled = false,
+            sceneRespiration = AuraSceneRespiration.NATURAL,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+
+        // Warm-up + primary functional run
+        val (out, proc) = runProcessor(cfgNext, complexBattle)
+        var maxPeak = 0f
+        var sqAcc = 0.0
+        for (i in start until frames) {
+            val lv = out[i * 2]
+            val rv = out[i * 2 + 1]
+            assertTrue("Complex battle mix output must stay finite", lv.isFinite() && rv.isFinite())
+            val a = max(abs(lv), abs(rv))
+            if (a > maxPeak) maxPeak = a
+            sqAcc += 0.5 * (lv.toDouble() * lv + rv.toDouble() * rv)
+        }
+        val rmsVal = sqrt(sqAcc / max(1, frames - start))
+        val crestDb = 20.0 * kotlin.math.log10((maxPeak + 1e-12) / (rmsVal + 1e-12))
+        assertTrue("Complex battle mix must preserve true-peak headroom (peak=$maxPeak)", maxPeak <= 0.96f)
+        assertTrue("Complex battle mix must preserve dynamic punch (crestDb=$crestDb)", crestDb >= 5.0)
+        assertTrue("Complex battle mix must keep healthy RMS energy (rms=$rmsVal)", rmsVal > 0.05)
+
+        val stemSum = proc.lastStemVoice + proc.lastStemSfx + proc.lastStemMusic + proc.lastStemAmb
+        assertTrue(
+            "Complex battle mix must maintain active neural 4-stem separation (sum=$stemSum, V=${proc.lastStemVoice}, SFX=${proc.lastStemSfx}, M=${proc.lastStemMusic}, A=${proc.lastStemAmb})",
+            stemSum > 0.50f,
+        )
+        assertTrue(
+            "Complex battle mix must protect voice intelligibility without collapse (vocGate=${proc.lastVocGate})",
+            proc.lastVocGate > 0.25f,
+        )
+        assertEquals("Total latency must remain strictly 96 samples (2.0 ms @ 48 kHz)", 96, proc.totalLatencySamples)
+
+        // Steady-state native CPU efficiency check (2nd pass after JIT warm-up)
+        val t0 = System.nanoTime()
+        runProcessor(cfgNext, complexBattle)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+        val audioMs = (frames / fs) * 1000.0
+        val rtPct = (elapsedMs / audioMs) * 100.0
+        assertTrue(
+            "Native DSP complex battle mix must stay well under real-time CPU budget (elapsed=${"%.1f".format(elapsedMs)}ms for ${"%.0f".format(audioMs)}ms = ${"%.1f".format(rtPct)}% RT)",
+            rtPct < 45.0,
+        )
+
+        // Strict V66 / Current reference isolation on the exact same complex battle mix
+        for (refMode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT)) {
+            val (_, refProc) = runProcessor(cfgNext.copy(calMode = refMode), complexBattle)
+            assertEquals("$refMode must keep lastStemVoice == 0 on complex battle mix", 0f, refProc.lastStemVoice, 1e-7f)
+            assertEquals("$refMode must keep lastStemSfx == 0 on complex battle mix", 0f, refProc.lastStemSfx, 1e-7f)
+            assertEquals("$refMode must keep lastStemMusic == 0 on complex battle mix", 0f, refProc.lastStemMusic, 1e-7f)
+            assertEquals("$refMode must keep lastStemAmb == 0 on complex battle mix", 0f, refProc.lastStemAmb, 1e-7f)
+        }
+    }
+
+    @Test
+    fun multiStemDenseMixesMatchGroundTruthEnergyShares() {
+        val frames = (fs * 1.8).toInt()
+        val voice = genPureVoice(frames, gain = 0.16)
+        val sfx = genPureSfx(frames, gain = 0.25)
+        val music = genPureMusic(frames, gain = 0.16)
+        val amb = genPureAmbienceRain(frames, gain = 0.14)
+        val bass = FloatArray(frames * 2).also { buf ->
+            var ph = 0.0
+            val step = (fs * 0.6).toInt()
+            for (i in 0 until frames) {
+                val f = if (((i / step) and 1) == 1) 65.4 else 55.0
+                ph += 2.0 * PI * f / fs
+                val s = (0.22 * 0.42 * (0.75 * sin(ph) + 0.22 * sin(2.0 * ph + 0.3) + 0.08 * sin(3.0 * ph))).toFloat()
+                buf[i * 2] = s
+                buf[i * 2 + 1] = s
+            }
+        }
+        val musicPlusBass = FloatArray(frames * 2) { i -> music[i] + bass[i] }
+
+        fun evalMix(stems: Array<FloatArray?>): Triple<DoubleArray, DoubleArray, Double> {
+            val mix = FloatArray(frames * 2)
+            for (st in stems) {
+                if (st != null) {
+                    for (i in mix.indices) mix[i] += st[i]
+                }
+            }
+            for (i in mix.indices) mix[i] = mix[i].coerceIn(-0.96f, 0.96f)
+            val pred = runStftStemProbe(mix, activeOnly = true)
+            val start = frames / 3
+            val blk = 256
+            val gtSum = DoubleArray(4)
+            var cnt = 0
+            var pos = start
+            while (pos + blk <= frames) {
+                val fe = DoubleArray(4)
+                for (s in 0 until 4) {
+                    val st = stems[s] ?: continue
+                    var e = 0.0
+                    for (j in 0 until blk) {
+                        val l = st[(pos + j) * 2].toDouble()
+                        val r = st[(pos + j) * 2 + 1].toDouble()
+                        e += 0.5 * (l * l + r * r)
+                    }
+                    fe[s] = e
+                }
+                val tot = fe[0] + fe[1] + fe[2] + fe[3]
+                if (tot / blk > 1e-5) {
+                    for (s in 0 until 4) gtSum[s] += fe[s] / tot
+                    cnt++
+                }
+                pos += blk
+            }
+            val gt = DoubleArray(4) { s -> gtSum[s] / max(1, cnt) }
+            val mae = (0 until 4).sumOf { s -> abs(pred[s] - gt[s]) } / 4.0
+            return Triple(gt, pred, mae)
+        }
+
+        // 1. Pure Sub/Bass -> Music without Voice/SFX/Ambience hallucination
+        val (_, prBass, _) = evalMix(arrayOf(null, null, bass, null))
+        assertTrue(
+            "Pure Sub/Bass must classify cleanly as Music (PR=${prBass.contentToString()})",
+            prBass[2] > 0.90 && prBass[0] < 0.05 && prBass[1] < 0.05 && prBass[3] < 0.05,
+        )
+
+        // 2. Voice + Bass + Music -> tight GT match & zero SFX/Ambience hallucination
+        val (gtVbm, prVbm, maeVbm) = evalMix(arrayOf(voice, null, musicPlusBass, null))
+        assertTrue(
+            "Voice+Bass+Music MAE must stay < 0.07 with zero Amb/SFX bleed (MAE=$maeVbm, GT=${gtVbm.contentToString()}, PR=${prVbm.contentToString()})",
+            maeVbm < 0.07 && prVbm[1] < 0.05 && prVbm[3] < 0.05,
+        )
+
+        // 3. Voice + SFX + Music -> all 3 stems detected, zero Ambience hallucination
+        val (gtVxm, prVxm, maeVxm) = evalMix(arrayOf(voice, sfx, music, null))
+        assertTrue(
+            "Voice+SFX+Music MAE must stay < 0.11 with zero Amb bleed (MAE=$maeVxm, GT=${gtVxm.contentToString()}, PR=${prVxm.contentToString()})",
+            maeVxm < 0.11 && prVxm[3] < 0.06 && prVxm[0] > 0.12 && prVxm[1] > 0.07 && prVxm[2] > 0.45,
+        )
+
+        // 4. 4-Stem Battle (Voice + SFX + Music + Ambience)
+        val (gt4, pr4, mae4) = evalMix(arrayOf(voice, sfx, music, amb))
+        assertTrue(
+            "4-Stem Battle MAE must stay < 0.11 with all 4 stems active (MAE=$mae4, GT=${gt4.contentToString()}, PR=${pr4.contentToString()})",
+            mae4 < 0.11 && pr4[0] > 0.08 && pr4[1] > 0.05 && pr4[2] > 0.30 && pr4[3] > 0.18,
+        )
+
+        // 5. 4-Stem + Bass (Voice + SFX + Music + Sub/Bass + Ambience)
+        val (gt4b, pr4b, mae4b) = evalMix(arrayOf(voice, sfx, musicPlusBass, amb))
+        assertTrue(
+            "4-Stem+Bass MAE must stay < 0.11 with all 4 stems active (MAE=$mae4b, GT=${gt4b.contentToString()}, PR=${pr4b.contentToString()})",
+            mae4b < 0.11 && pr4b[0] > 0.06 && pr4b[1] > 0.05 && pr4b[2] > 0.40 && pr4b[3] > 0.15,
+        )
+    }
+
     private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {
         if (needle.isEmpty() || needle.size > haystack.size) return -1
         val limit = haystack.size - needle.size

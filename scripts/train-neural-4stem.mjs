@@ -128,21 +128,26 @@ function smoothStep(e0, e1, x) {
 
 function genVoiceClip(N, rng, variant) {
   const L = new Float32Array(N), R = new Float32Array(N);
-  const f0Base = variant === 0 ? 108 + rng() * 35 : variant === 1 ? 195 + rng() * 65 : 145 + rng() * 45;
-  const syllHz = 3.0 + rng() * 3.2;
+  const f0Base = variant === 0 ? 105 + rng() * 32
+    : variant === 1 ? 195 + rng() * 65
+      : variant === 4 ? 85 + rng() * 28 // deep baritone cinema voice
+        : variant === 5 ? 235 + rng() * 85 // high/female/shouted voice
+          : 142 + rng() * 48;
+  const syllHz = 2.8 + rng() * 3.8;
   const panR = rng();
-  const pan = panR < 0.65
+  const pan = panR < 0.62
     ? (rng() * 0.16 - 0.08)
-    : panR < 0.85
+    : panR < 0.84
       ? (rng() * 0.44 - 0.22)
-      : ((rng() < 0.5 ? -1 : 1) * (0.28 + rng() * 0.30)); // centered, moderate, or wide off-center whisper/callout
+      : ((rng() < 0.5 ? -1 : 1) * (0.28 + rng() * 0.34)); // centered, moderate, or wide off-center whisper/callout
   const gL = Math.cos((pan + 1) * Math.PI * 0.25);
   const gR = Math.sin((pan + 1) * Math.PI * 0.25);
   const whisper = variant === 3;
-  const warmVoice = variant === 2;
-  const f1 = 420 + rng() * 280;
-  const f2 = 1350 + rng() * 750;
-  const f3 = 2500 + rng() * 650;
+  const warmVoice = variant === 2 || variant === 4;
+  const commsVoice = variant === 6;
+  const f1 = commsVoice ? 650 + rng() * 200 : 420 + rng() * 280;
+  const f2 = commsVoice ? 1650 + rng() * 500 : 1350 + rng() * 750;
+  const f3 = commsVoice ? 2350 + rng() * 400 : 2500 + rng() * 650;
   const crispSyll = rng() < 0.55;
   let ph = rng() * 6.28, lp = 0, hp = 0, prev = 0, vLp = 0;
   const phaseOff = rng() * 6.28;
@@ -193,61 +198,101 @@ function genVoiceClip(N, rng, variant) {
 
 function genSfxClip(N, rng, variant) {
   const L = new Float32Array(N), R = new Float32Array(N);
-  // Sparse sharp impacts, explosions, gunshots, metallic clangs, off-screen panned hits
-  const hitPeriod = 0.22 + rng() * 0.35;
-  let nextHit = Math.floor((0.03 + rng() * 0.10) * FS);
+  // Sparse sharp impacts, explosions, centered-sub+lateral-crack cinema booms, rapid combat bursts,
+  // gunshots, metallic clangs, centered snare/rimshot
+  const rapidCombat = variant === 4;
+  const cinemaBoom = variant === 5;
+  const hitPeriod = rapidCombat
+    ? (0.09 + rng() * 0.14)
+    : cinemaBoom
+      ? (0.16 + rng() * 0.22)
+      : (0.18 + rng() * 0.30);
+  let nextHit = Math.floor((0.008 + rng() * 0.06) * FS);
   let active = false, hitAge = 0, hitPan = 0, hitKind = variant;
-  let subPh = 0, lp = 0, bp1 = 0, bp2 = 0, metallicF = 1800;
+  let subPh = 0, lp = 0, bp1 = 0, bp2 = 0, metallicF = 1800, hitGain = 1.0;
+  let sideSign = rng() < 0.5 ? 1 : -1;
+  let fSubBase = 68, fSubChirp = 45, tSubDec = 0.045, tCrackDec = 0.018, lpAlpha = 0.22, spillSide = 0.12;
   for (let i = 0; i < N; i++) {
     if (i >= nextHit) {
       active = true;
       hitAge = 0;
+      sideSign = -sideSign;
       const rk = rng();
-      hitKind = rk < 0.34 ? 0 : rk < 0.64 ? 1 : rk < 0.84 ? 2 : 3;
+      if (cinemaBoom) {
+        hitKind = 4; // dedicated centered sub punch + alternating lateral crisp crack
+      } else if (rapidCombat) {
+        hitKind = rk < 0.35 ? 0 : rk < 0.62 ? 4 : rk < 0.85 ? 1 : 3;
+      } else {
+        hitKind = rk < 0.26 ? 0 : rk < 0.52 ? 4 : rk < 0.72 ? 1 : rk < 0.86 ? 2 : 3;
+      }
       hitPan = hitKind === 3
-        ? (rng() * 0.16 - 0.08) // centered snare / rimshot
-        : (rng() < 0.78) ? ((rng() < 0.5 ? -1 : 1) * (0.45 + rng() * 0.50)) : (rng() * 0.36 - 0.18);
-      metallicF = 1400 + rng() * 3200;
-      nextHit = i + Math.floor((hitPeriod * (0.6 + rng() * 0.8)) * FS);
+        ? (rng() * 0.18 - 0.09)
+        : (rng() < 0.80) ? ((rng() < 0.5 ? -1 : 1) * (0.38 + rng() * 0.57)) : (rng() * 0.36 - 0.18);
+      metallicF = 1400 + rng() * 3400;
+      hitGain = 0.72 + rng() * 0.55;
+      fSubBase = 54 + rng() * 34;
+      fSubChirp = 32 + rng() * 52;
+      tSubDec = 0.036 + rng() * 0.046;
+      tCrackDec = 0.012 + rng() * 0.018;
+      lpAlpha = 0.16 + rng() * 0.14;
+      spillSide = 0.06 + rng() * 0.22;
+      subPh = 0;
+      nextHit = i + Math.floor((hitPeriod * (cinemaBoom ? (0.80 + rng() * 0.40) : (0.55 + rng() * 0.85))) * FS);
     }
-    let s = 0;
+    let outL = 0, outR = 0;
     if (active) {
       const dt = hitAge / FS;
       hitAge++;
       const w = rng() * 2 - 1;
-      lp += 0.18 * (w - lp);
-      if (hitKind === 0) {
-        // Explosion / heavy impact (fast transient + sub drop + broadband noise burst)
-        const eSub = Math.exp(-dt / 0.11);
-        const eCrack = Math.exp(-dt / 0.024);
-        subPh += (2 * Math.PI * (46 + 75 * eCrack)) / FS;
-        s = 0.55 * eSub * Math.sin(subPh) + 0.48 * eCrack * w + 0.25 * Math.exp(-dt / 0.065) * lp;
-        if (dt > 0.35) active = false;
-      } else if (hitKind === 1) {
-        // Gunshot / crack / footsteps (ultra-fast wideband transient)
-        const e = Math.exp(-dt / 0.015);
-        s = 0.72 * e * (w * 0.7 + (w - lp) * 0.6) + 0.35 * Math.exp(-dt / 0.032) * Math.sin(2 * Math.PI * 165 * dt);
-        if (dt > 0.12) active = false;
-      } else if (hitKind === 2) {
-        // Metallic clang / laser / sword / off-screen mechanical SFX
-        const e = Math.exp(-dt / 0.055);
-        const r = 0.3 * w + 1.15 * bp1 - 0.72 * bp2;
-        bp2 = bp1; bp1 = r;
-        s = e * (0.38 * Math.sin(2 * Math.PI * metallicF * dt) + 0.28 * Math.sin(2 * Math.PI * metallicF * 1.414 * dt) + 0.24 * r);
-        if (dt > 0.22) active = false;
+      lp += lpAlpha * (w - lp);
+      if (hitKind === 4) {
+        // Cinema LFE/explosion boom: mono-centered decaying sub punch + independent lateral broadband crack
+        const eSub = Math.exp(-dt / tSubDec);
+        const eCrack = Math.exp(-dt / tCrackDec);
+        const instF = fSubBase + fSubChirp * Math.exp(-dt / 0.012);
+        subPh += (2 * Math.PI * instF) / FS;
+        const punch = 0.86 * eSub * Math.sin(subPh);
+        const crack = 1.12 * eCrack * (w - lp);
+        outL = hitGain * (0.5 * punch + crack * (sideSign > 0 ? 1.0 : spillSide));
+        outR = hitGain * (0.5 * punch + crack * (sideSign < 0 ? 1.0 : spillSide));
+        if (dt > 0.30) active = false;
       } else {
-        // Centered crisp snare drum / rimshot (190 Hz shell + broadband wire snap)
-        const eBody = Math.exp(-dt / 0.028);
-        const eWire = Math.exp(-dt / 0.045);
-        s = 0.48 * eBody * Math.sin(2 * Math.PI * (185 + 35 * Math.exp(-dt / 0.008)) * dt) +
-          0.56 * eWire * (w - 0.75 * lp);
-        if (dt > 0.16) active = false;
+        let s = 0;
+        if (hitKind === 0) {
+          // Explosion / heavy impact (fast transient + sub drop + crisp broadband shockwave)
+          const eSub = Math.exp(-dt / (0.045 + 0.045 * (variant % 2)));
+          const eCrack = Math.exp(-dt / 0.020);
+          subPh += (2 * Math.PI * (52 + 65 * eCrack)) / FS;
+          s = hitGain * (0.52 * eSub * Math.sin(subPh) + 0.62 * eCrack * (w - 0.35 * lp) + 0.24 * Math.exp(-dt / 0.055) * lp);
+          if (dt > 0.30) active = false;
+        } else if (hitKind === 1) {
+          // Gunshot / crack / footsteps (ultra-fast wideband transient)
+          const e = Math.exp(-dt / 0.017);
+          s = hitGain * (0.76 * e * (w * 0.68 + (w - lp) * 0.65) + 0.38 * Math.exp(-dt / 0.032) * Math.sin(2 * Math.PI * 165 * dt));
+          if (dt > 0.12) active = false;
+        } else if (hitKind === 2) {
+          // Metallic clang / laser / sword / off-screen mechanical SFX
+          const e = Math.exp(-dt / 0.058);
+          const r = 0.3 * w + 1.15 * bp1 - 0.72 * bp2;
+          bp2 = bp1; bp1 = r;
+          s = hitGain * e * (0.38 * Math.sin(2 * Math.PI * metallicF * dt) + 0.28 * Math.sin(2 * Math.PI * metallicF * 1.414 * dt) + 0.26 * r);
+          if (dt > 0.22) active = false;
+        } else {
+          // Centered crisp snare drum / rimshot (190 Hz shell + broadband wire snap)
+          const eBody = Math.exp(-dt / 0.028);
+          const eWire = Math.exp(-dt / 0.045);
+          s = hitGain * (0.48 * eBody * Math.sin(2 * Math.PI * (185 + 35 * Math.exp(-dt / 0.008)) * dt) +
+            0.62 * eWire * (w - 0.72 * lp));
+          if (dt > 0.16) active = false;
+        }
+        const gL = Math.cos((hitPan + 1) * Math.PI * 0.25);
+        const gR = Math.sin((hitPan + 1) * Math.PI * 0.25);
+        outL = s * gL;
+        outR = s * gR;
       }
     }
-    const gL = Math.cos((hitPan + 1) * Math.PI * 0.25);
-    const gR = Math.sin((hitPan + 1) * Math.PI * 0.25);
-    L[i] = s * gL;
-    R[i] = s * gR;
+    L[i] = outL;
+    R[i] = outR;
   }
   return { L, R };
 }
@@ -308,6 +353,47 @@ function genMusicClip(N, rng, variant) {
       const v = 0.28 * atk * dec * s;
       L[i] = v * gL;
       R[i] = v * gR;
+    }
+    return { L, R };
+  }
+  if (variant === 8) {
+    // Deep sustained musical bass / sub-bass drone (45-105 Hz + warm 2nd/3rd harmonics, smooth steady envelope)
+    const fBase = [46.2, 55.0, 61.7, 65.4, 73.4, 82.4, 98.0][Math.floor(rng() * 7)];
+    const stepDur = Math.floor((0.45 + rng() * 0.50) * FS);
+    let ph = rng() * 6.28;
+    for (let i = 0; i < N; i++) {
+      const f = fBase * ((Math.floor(i / stepDur) & 1) === 0 ? 1.0 : 1.1892);
+      ph += (2 * Math.PI * f) / FS;
+      const swell = 0.86 + 0.14 * Math.sin(2 * Math.PI * 0.5 * (i / FS) + p0);
+      const s = 0.39 * swell * (0.72 * Math.sin(ph) + 0.22 * Math.sin(2 * ph + 0.3) + 0.08 * Math.sin(3 * ph + 0.7));
+      L[i] = s;
+      R[i] = s;
+    }
+    return { L, R };
+  }
+  if (variant >= 9) {
+    // Epic orchestra score + sustained deep bass foundation + upper string overtones (up to ~9 kHz)
+    const root = variant === 11
+      ? [110.0, 130.8, 146.8, 164.8, 196.0][Math.floor(rng() * 5)]
+      : [55.0, 65.4, 73.4, 82.4, 98.0][Math.floor(rng() * 5)];
+    const chord = [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16];
+    const det = chord.map(() => (rng() - 0.5) * 1.4);
+    const phs = chord.map(() => rng() * 6.28);
+    const swRate = 0.30 + rng() * 0.45;
+    for (let i = 0; i < N; i++) {
+      const t = i / FS;
+      const sw = 0.68 + 0.32 * Math.sin(2 * Math.PI * swRate * t + p0);
+      let sL = (variant === 11 ? 0.22 : 0.26) * Math.sin(2 * Math.PI * root * t + phs[0]);
+      let sR = (variant === 11 ? 0.22 : 0.26) * Math.sin(2 * Math.PI * root * t + phs[0] + 0.08);
+      for (let c = 1; c < chord.length; c++) {
+        const f = root * chord[c];
+        if (f > 9000) continue;
+        const w = 0.21 / Math.pow(c, 0.52);
+        sL += w * Math.sin(2 * Math.PI * f * t + phs[c]);
+        sR += w * Math.sin(2 * Math.PI * (f + det[c]) * t + phs[c] + 0.8 + 0.3 * c);
+      }
+      L[i] = sw * sL;
+      R[i] = sw * sR;
     }
     return { L, R };
   }
@@ -527,11 +613,16 @@ function extractSequence(stemsLR, mixL, mixR) {
 
     const y = new Float32Array(OUT_DIM);
     const wBand = new Float32Array(BANDS);
+    const bShare = new Float32Array(BANDS);
+    const gtStem = new Float32Array(STEMS);
+    let sumAllS = 0;
     for (let b = 0; b < BANDS; b++) {
       const sumS = stemBandE[0][b] + stemBandE[1][b] + stemBandE[2][b] + stemBandE[3][b];
+      sumAllS += sumS;
       if (sumS > 1e-14) {
         for (let st = 0; st < STEMS; st++) {
           y[b * STEMS + st] = stemBandE[st][b] / sumS;
+          gtStem[st] += stemBandE[st][b];
         }
         wBand[b] = 0.25 + 0.75 * clamp(bandE[b] / (totE * 0.15 + 1e-18), 0, 1);
       } else {
@@ -539,50 +630,81 @@ function extractSequence(stemsLR, mixL, mixR) {
         wBand[b] = 0.05;
       }
     }
+    const invAll = sumAllS > 1e-14 ? 1 / sumAllS : 0;
+    for (let b = 0; b < BANDS; b++) bShare[b] = invAll * (stemBandE[0][b] + stemBandE[1][b] + stemBandE[2][b] + stemBandE[3][b]);
+    for (let st = 0; st < STEMS; st++) gtStem[st] *= invAll;
 
     if (h >= 2) {
       feats.push(x);
       targets.push(y);
       weights.push(wBand);
+      if (!feats._bShares) { feats._bShares = []; feats._gtStems = []; }
+      feats._bShares.push(bShare);
+      feats._gtStems.push(gtStem);
     }
   }
-  return { feats, targets, weights };
+  return { feats, targets, weights, bShares: feats._bShares || [], gtStems: feats._gtStems || [] };
 }
 
 function buildDataset(numSeq, seed) {
   const rng = mkRng(seed);
   const seqs = [];
-  const seqLenSamples = FFT_N + HOP * 28; // ~26 hops (~140 ms causal sequence)
+  const seqLenSamples = FFT_N + HOP * 56; // ~54 hops (~288 ms causal sequence covering full impact->tail->impact + syllables)
   for (let i = 0; i < numSeq; i++) {
-    // Balanced mix recipes: pure stems (35%), 2-stem (30%), 3-stem (20%), full 4-stem cinema battle/score (15%)
+    // Balanced hard multi-stem cinema curriculum: 24% pure, 24% 2-stem, 24% 3-stem, 28% full 4-stem dense battles
     const r = rng();
     const active = [false, false, false, false];
-    if (r < 0.36) {
+    let isDenseBattle = false;
+    let hasSubBass = false;
+    if (r < 0.24) {
       active[i % 4] = true;
-    } else if (r < 0.68) {
-      const a = Math.floor(rng() * 4);
-      const b = (a + 1 + Math.floor(rng() * 3)) % 4;
-      active[a] = true; active[b] = true;
-    } else if (r < 0.86) {
-      const drop = Math.floor(rng() * 4);
+    } else if (r < 0.48) {
+      // Equal hard pairs: Voice+Music, Voice+SFX, SFX+Music, Voice+Amb, Music+Amb, SFX+Amb
+      const pairs = [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3]];
+      const pr = pairs[i % pairs.length];
+      active[pr[0]] = true; active[pr[1]] = true;
+      if (pr[0] === 0 && pr[1] === 2 && rng() < 0.26) hasSubBass = true;
+    } else if (r < 0.72) {
+      const drops = [3, 1, 2, 0]; // prioritize dropping Ambience (Voice+SFX+Music) so A never hallucinates
+      const drop = drops[Math.floor(rng() * (rng() < 0.55 ? 2 : 4))];
       for (let k = 0; k < 4; k++) active[k] = k !== drop;
+      if (active[0] && active[2] && rng() < 0.26) hasSubBass = true;
     } else {
       active.fill(true);
+      isDenseBattle = true;
+      hasSubBass = rng() < 0.28;
     }
 
     // Random overall gain (-24 dB .. 0 dB) to enforce strict level-invariance
     const globalGain = Math.pow(10, (-22 * rng()) / 20);
+    const musVar = hasSubBass ? 9 + Math.floor(rng() * 3) : Math.floor(rng() * 12);
+    const sfxVar = isDenseBattle
+      ? (rng() < 0.35 ? 5 : rng() < 0.65 ? 4 : Math.floor(rng() * 4))
+      : Math.floor(rng() * 6);
     const stems = [
-      active[0] ? genVoiceClip(seqLenSamples, rng, Math.floor(rng() * 4)) : { L: null, R: null },
-      active[1] ? genSfxClip(seqLenSamples, rng, Math.floor(rng() * 4)) : { L: null, R: null },
-      active[2] ? genMusicClip(seqLenSamples, rng, Math.floor(rng() * 8)) : { L: null, R: null },
+      active[0] ? genVoiceClip(seqLenSamples, rng, Math.floor(rng() * 7)) : { L: null, R: null },
+      active[1] ? genSfxClip(seqLenSamples, rng, sfxVar) : { L: null, R: null },
+      active[2] ? genMusicClip(seqLenSamples, rng, musVar) : { L: null, R: null },
       active[3] ? genAmbienceClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
     ];
+    // On dense battles, occasionally layer a separate bassline into Music stem (realistic cinema mix)
+    if (hasSubBass && stems[2].L) {
+      const bass = genMusicClip(seqLenSamples, rng, 8);
+      const bG = 0.45 + rng() * 0.55;
+      for (let n = 0; n < seqLenSamples; n++) {
+        stems[2].L[n] += bass.L[n] * bG;
+        stems[2].R[n] += bass.R[n] * bG;
+      }
+    }
     const mixL = new Float32Array(seqLenSamples);
     const mixR = new Float32Array(seqLenSamples);
     for (let st = 0; st < STEMS; st++) {
       if (!stems[st].L) continue;
-      const g = globalGain * (0.45 + rng() * 0.95);
+      // Realistic cinema stem balance: keep Ambience varied & SFX clearly present in battles
+      const gScale = isDenseBattle
+        ? (st === 3 ? (0.10 + rng() * 0.48) : st === 0 ? (0.55 + rng() * 0.95) : st === 1 ? (0.52 + rng() * 0.98) : (0.38 + rng() * 0.88))
+        : (st === 1 ? (0.50 + rng() * 1.00) : (0.40 + rng() * 1.00));
+      const g = globalGain * gScale;
       const sl = stems[st].L, sr = stems[st].R;
       for (let n = 0; n < seqLenSamples; n++) {
         sl[n] *= g; sr[n] *= g;
@@ -590,7 +712,10 @@ function buildDataset(numSeq, seed) {
         mixR[n] += sr[n];
       }
     }
-    seqs.push(extractSequence(stems, mixL, mixR));
+    const seq = extractSequence(stems, mixL, mixR);
+    seq.active = active;
+    seq.numActive = active[0] + active[1] + active[2] + active[3];
+    seqs.push(seq);
   }
   return seqs;
 }
@@ -753,19 +878,45 @@ function trainSequence(model, seq) {
     }
   }
 
-  // BPTT
+  // BPTT with composite loss:
+  //   1) Per-band energy-weighted IRM Cross-Entropy
+  //   2) Energy-weighted global 4-stem posterior MSE (kills 3x Ambience/SFX bias in dense mixes!)
+  //   3) Zero-stem anti-hallucination penalty (when gtStem[s] < 0.005)
   let dhNext = new Float32Array(HID_DIM);
   const scaleT = 1 / (T * BANDS);
+  const postW = 1.00; // global stem posterior gradient weight
+  const absHallW = 0.50; // extra penalty for hallucinating absent stems
+  const stemRecallW = [1.05, 1.32, 0.98, 0.92]; // mild recall boost for transient SFX & Voice in dense mixes
+  const predStem = new Float32Array(STEMS);
+  const dPost = new Float32Array(STEMS);
   for (let t = T - 1; t >= 0; t--) {
     const st = cache[t];
     const tgt = seq.targets[t];
     const wb = seq.weights[t];
+    const bs = seq.bShares[t];
+    const gs = seq.gtStems[t];
+    predStem.fill(0);
+    for (let b = 0; b < BANDS; b++) {
+      const o = b * STEMS, bsb = bs[b];
+      for (let s = 0; s < STEMS; s++) predStem[s] += bsb * st.probs[o + s];
+    }
+    for (let s = 0; s < STEMS; s++) {
+      const err = predStem[s] - gs[s];
+      const hallPen = (gs[s] < 0.005 && err > 0) ? absHallW : 0;
+      const rW = (gs[s] > 0.04 && err < 0) ? stemRecallW[s] : 1.0;
+      dPost[s] = (postW * rW * err + hallPen * err) / T;
+    }
     const dLogits = new Float32Array(OUT_DIM);
     for (let b = 0; b < BANDS; b++) {
       const w = wb[b] * scaleT;
+      const bsb = bs[b];
       const o = b * STEMS;
+      // Jacobian of softmax for global posterior term: p_s * (dPost_s - sum_k p_k * dPost_k)
+      let dotP = 0;
+      for (let s = 0; s < STEMS; s++) dotP += st.probs[o + s] * dPost[s];
       for (let s = 0; s < STEMS; s++) {
-        const g = w * (st.probs[o + s] - tgt[o + s]);
+        const p = st.probs[o + s];
+        const g = w * (p - tgt[o + s]) + bsb * p * (dPost[s] - dotP);
         dLogits[o + s] = g;
         model.b_out.grad[o + s] += g;
       }
@@ -893,22 +1044,32 @@ function quantizeModelInt8(model) {
 
 function evaluateModel(model, valSeqs) {
   let maeSum = 0, maeCnt = 0;
+  let postMaeSum = 0, postMaeCnt = 0;
+  let densePostMaeSum = 0, densePostMaeCnt = 0;
+  const denseBias = [0, 0, 0, 0];
+  let denseFrames = 0;
   let domCorrect = 0, domTotal = 0;
   const stemCorrect = [0, 0, 0, 0];
   const stemTotal = [0, 0, 0, 0];
+  const predStem = new Float32Array(STEMS);
   for (const seq of valSeqs) {
     let h = new Float32Array(HID_DIM);
+    const isDense = (seq.numActive || 0) >= 3;
     for (let t = 0; t < seq.feats.length; t++) {
       const st = forwardStep(model, seq.feats[t], h);
       h = st.hOut;
       const tgt = seq.targets[t];
       const wb = seq.weights[t];
+      const bs = seq.bShares[t];
+      const gs = seq.gtStems[t];
+      predStem.fill(0);
       for (let b = 0; b < BANDS; b++) {
         const o = b * STEMS;
         let bestT = 0, bestP = 0;
         for (let s = 0; s < STEMS; s++) {
           maeSum += Math.abs(st.probs[o + s] - tgt[o + s]);
           maeCnt++;
+          predStem[s] += bs[b] * st.probs[o + s];
           if (tgt[o + s] > tgt[o + bestT]) bestT = s;
           if (st.probs[o + s] > st.probs[o + bestP]) bestP = s;
         }
@@ -921,10 +1082,26 @@ function evaluateModel(model, valSeqs) {
           }
         }
       }
+      if (t >= 6) {
+        for (let s = 0; s < STEMS; s++) {
+          const err = predStem[s] - gs[s];
+          postMaeSum += Math.abs(err);
+          postMaeCnt++;
+          if (isDense) {
+            densePostMaeSum += Math.abs(err);
+            densePostMaeCnt++;
+            denseBias[s] += err;
+          }
+        }
+        if (isDense) denseFrames++;
+      }
     }
   }
   return {
     mae: maeSum / Math.max(1, maeCnt),
+    postMae: postMaeSum / Math.max(1, postMaeCnt),
+    densePostMae: densePostMaeSum / Math.max(1, densePostMaeCnt),
+    denseBias: denseBias.map((v) => v / Math.max(1, denseFrames)),
     acc: domCorrect / Math.max(1, domTotal),
     perStemAcc: stemCorrect.map((c, i) => c / Math.max(1, stemTotal[i])),
   };
@@ -1102,53 +1279,72 @@ function buildOnnxModelInt8(qWeights, biases) {
 
 // --- Main Training & Export Pipeline ---
 
-console.log("=== Training AuraStemNet-v1 (Causal INT8 4-Stem Separator) ===");
+console.log("=== Training AuraStemNet-v2.1 (Causal INT8 4-Stem Separator — Balanced Multi-Stem + Cinema Boom Curriculum) ===");
 const t0 = Date.now();
-const trainSeqs = buildDataset(480, 202601);
-const valSeqs = buildDataset(100, 999999);
+const trainSeqs = buildDataset(800, 202612);
+const valSeqs = buildDataset(180, 999888);
 console.log(`Dataset generated in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} seqs, val=${valSeqs.length} seqs)`);
 
-const model = initModel(4242);
-const EPOCHS = 36;
-const BATCH = 12;
+const model = initModel(2026);
+const EPOCHS = 42;
+const BATCH = 16;
 let stepNum = 0;
 const rngShuffle = mkRng(12345);
 const idxArr = trainSeqs.map((_, i) => i);
+let bestScore = Infinity;
+let bestSnapshot = null;
+
+function cloneWeights(m) {
+  const copy = {};
+  for (const [k, p] of Object.entries(m)) {
+    copy[k] = { rows: p.rows, cols: p.cols, data: new Float32Array(p.data) };
+  }
+  return copy;
+}
 
 for (let ep = 1; ep <= EPOCHS; ep++) {
   for (let i = idxArr.length - 1; i > 0; i--) {
     const j = Math.floor(rngShuffle() * (i + 1));
     const tmp = idxArr[i]; idxArr[i] = idxArr[j]; idxArr[j] = tmp;
   }
-  const lr = 0.012 * (0.15 + 0.85 * 0.5 * (1 + Math.cos((Math.PI * (ep - 1)) / EPOCHS)));
-  let epLoss = 0, epMae = 0;
+  const lr = 0.011 * (0.08 + 0.92 * 0.5 * (1 + Math.cos((Math.PI * (ep - 1)) / EPOCHS)));
+  let epLoss = 0;
   for (let b0 = 0; b0 < idxArr.length; b0 += BATCH) {
     const end = Math.min(idxArr.length, b0 + BATCH);
     for (let k = b0; k < end; k++) {
       const r = trainSequence(model, trainSeqs[idxArr[k]]);
       epLoss += r.loss;
-      epMae += r.mae;
     }
     stepNum++;
     stepAdam(model, lr, stepNum, end - b0);
   }
+  const val = evaluateModel(model, valSeqs);
+  const minStemAcc = Math.min(...val.perStemAcc);
+  const score = val.mae + 0.85 * val.densePostMae + 0.35 * val.postMae + 0.22 * (1 - minStemAcc);
+  if (score < bestScore) {
+    bestScore = score;
+    bestSnapshot = cloneWeights(model);
+  }
   if (ep === 1 || ep % 3 === 0 || ep === EPOCHS) {
-    const val = evaluateModel(model, valSeqs);
     console.log(
-      `Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | trainLoss=${(epLoss / idxArr.length).toFixed(4)} | ` +
-      `valMAE=${val.mae.toFixed(4)} | valAcc=${(val.acc * 100).toFixed(1)}% ` +
+      `Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | loss=${(epLoss / idxArr.length).toFixed(4)} | ` +
+      `mae=${val.mae.toFixed(4)} postMAE=${val.postMae.toFixed(4)} denseMAE=${val.densePostMae.toFixed(4)} | ` +
+      `acc=${(val.acc * 100).toFixed(1)}% ` +
       `[V:${(val.perStemAcc[0] * 100).toFixed(0)}% X:${(val.perStemAcc[1] * 100).toFixed(0)}% ` +
-      `M:${(val.perStemAcc[2] * 100).toFixed(0)}% A:${(val.perStemAcc[3] * 100).toFixed(0)}%]`
+      `M:${(val.perStemAcc[2] * 100).toFixed(0)}% A:${(val.perStemAcc[3] * 100).toFixed(0)}%] ` +
+      `bias=[${val.denseBias.map((v) => (v >= 0 ? "+" : "") + v.toFixed(2)).join(",")}]`
     );
   }
 }
 
-const fpVal = evaluateModel(model, valSeqs);
-const { qWeights, biases, deqModel } = quantizeModelInt8(model);
+const bestModel = bestSnapshot || model;
+const fpVal = evaluateModel(bestModel, valSeqs);
+const { qWeights, biases, deqModel } = quantizeModelInt8(bestModel);
 const int8Val = evaluateModel(deqModel, valSeqs);
-console.log(`\nQuantization check (INT8 vs FP32):`);
-console.log(`  FP32 valMAE=${fpVal.mae.toFixed(5)} acc=${(fpVal.acc * 100).toFixed(2)}%`);
-console.log(`  INT8 valMAE=${int8Val.mae.toFixed(5)} acc=${(int8Val.acc * 100).toFixed(2)}% (deltaMAE=${(int8Val.mae - fpVal.mae).toFixed(5)})`);
+console.log(`\nQuantization check (INT8 vs FP32, best checkpoint):`);
+console.log(`  FP32 valMAE=${fpVal.mae.toFixed(5)} densePostMAE=${fpVal.densePostMae.toFixed(5)} acc=${(fpVal.acc * 100).toFixed(2)}%`);
+console.log(`  INT8 valMAE=${int8Val.mae.toFixed(5)} densePostMAE=${int8Val.densePostMae.toFixed(5)} acc=${(int8Val.acc * 100).toFixed(2)}% (deltaMAE=${(int8Val.mae - fpVal.mae).toFixed(5)})`);
+console.log(`  INT8 dense bias [V,X,M,A]: [${int8Val.denseBias.map((v) => (v >= 0 ? "+" : "") + v.toFixed(3)).join(", ")}]`);
 
 // Export 1: Standards-compliant ONNX IR v9 / Opset 15 INT8 QDQ file
 const onnxBuf = buildOnnxModelInt8(qWeights, biases);

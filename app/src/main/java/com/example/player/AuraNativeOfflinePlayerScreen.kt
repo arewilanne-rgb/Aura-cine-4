@@ -201,7 +201,18 @@ fun AuraNativeOfflinePlayerScreen(
                 onTelemetrySnapshot(isPlayingAtomic.get(), snapshot)
             },
             telemetryCsvLogger = telemetryCsvLogger,
-        )
+        ).also { proc ->
+            // Seed current settings immediately before ExoPlayer prepares so first audio frames never jump config
+            proc.updateConfig(
+                AuraNativeDspProcessor.DspConfig.from(
+                    settings = uiState.settings,
+                    isExternalOutput = uiState.telemetry.isExternalOutput,
+                    isLandscape = uiState.telemetry.isLandscape,
+                    volumeDb = uiState.telemetry.volumeDb,
+                    liveHeadPose = uiState.liveHeadPose,
+                )
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -306,8 +317,9 @@ fun AuraNativeOfflinePlayerScreen(
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        // Local offline media: keep deep 15s-50s read-ahead while starting playback & seek almost immediately
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 1_800)
+            .setBufferDurationsMs(15_000, 50_000, 350, 700)
             .build()
 
         ExoPlayer.Builder(context, renderersFactory)

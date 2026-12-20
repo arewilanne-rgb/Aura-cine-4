@@ -11,7 +11,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "interactive" }); }
+    try { ctx = new AC({ latencyHint: "playback" }); }
     catch (e) { ctx = new AC(); }
     if (ctx && typeof ctx.addEventListener === "function") {
       ctx.addEventListener("statechange", function () {
@@ -1722,8 +1722,8 @@ pico.instantiate_detection_memory = function(size)
     };
   }
 
-  // 19.6 : journal de synchronisation.
-  var syncLog = {stall:0, stallMs:0, jump:0, ours:0, rebuild:0, wait:0, events:[]}, syncState = null, syncOursAt = 0;
+  // 19.6 : journal de synchronisation + garde anti-rattrapage ×2 WebView.
+  var syncLog = {stall:0, stallMs:0, jump:0, ours:0, rebuild:0, wait:0, events:[]}, syncState = null, syncOursAt = 0, syncRunawayTicks = 0, lastRunawayFixAt = 0;
   function syncEvent(kind, detail) {
     syncLog.events.push((new Date()).toLocaleTimeString("fr-FR") + " " + kind + (detail ? " (" + detail + ")" : ""));
     if (syncLog.events.length > 12) syncLog.events.shift();
@@ -1731,26 +1731,45 @@ pico.instantiate_detection_memory = function(size)
   function syncSeekByUs() { syncOursAt = performance.now(); syncLog.ours++; syncEvent("recherche par AuraCine (relais de la vidéo)"); }
   function syncWatch() {
     try {
-      if (!ctx || ctx.state !== "running" || !chains.length) { syncState = null; return; }
+      if (!ctx || ctx.state !== "running" || !chains.length) { syncState = null; syncRunawayTicks = 0; return; }
       var v = null;
       for (var i = 0; i < chains.length; i++) {
         var el = chains[i] && chains[i].el;
         if (el && el.tagName === "VIDEO" && !el.paused && !el.ended) { v = el; break; }
       }
-      if (!v) { syncState = null; return; }
+      if (!v) { syncState = null; syncRunawayTicks = 0; return; }
       if (!v.__auraSync) {
         v.__auraSync = true;
-        v.addEventListener("waiting", function () { syncLog.wait++; syncEvent("lecteur en attente de données"); });
-        v.addEventListener("seeking", function () { if (performance.now() - syncOursAt > 1500) syncState = null; });
+        v.addEventListener("waiting", function () { syncLog.wait++; syncRunawayTicks = 0; syncEvent("lecteur en attente de données"); });
+        v.addEventListener("seeking", function () { syncRunawayTicks = 0; if (performance.now() - syncOursAt > 1500) syncState = null; });
       }
       var now = performance.now(), a = ctx.currentTime, t = v.currentTime, rate = v.playbackRate || 1;
       if (syncState && syncState.v === v && v.readyState >= 3) {
-        var wall = (now - syncState.now) / 1000, audio = a - syncState.a;
+        var wall = (now - syncState.now) / 1000, audio = a - syncState.a, mediaDt = t - syncState.t;
         if (wall > 0.15 && wall < 2 && wall - audio > 0.06) { syncLog.stall++; syncLog.stallMs += Math.round(1000 * (wall - audio)); syncEvent("décrochage du son", Math.round(1000 * (wall - audio)) + " ms"); }
         var off = t - a * rate, d = off - syncState.off;
         if (wall < 2 && Math.abs(d) > 0.08 && v.seeking === false) { syncLog.jump++; syncEvent("saut de l’image", (d > 0 ? "+" : "") + Math.round(1000 * d) + " ms"); }
+        // Garde anti-rattrapage ×2 Chromium WebView : si l'horloge vidéo file > 1,42× le temps réel sans accélération demandée
+        if (!v.seeking && !v.hasAttribute("data-aura-ad-active") && rate <= 1.05 && wall >= 0.35 && wall <= 1.8 && mediaDt > wall * rate * 1.42 + 0.12) {
+          syncRunawayTicks++;
+          if (syncRunawayTicks >= 2 && now - lastRunawayFixAt > 8000) {
+            syncRunawayTicks = 0;
+            lastRunawayFixAt = now;
+            syncOursAt = now;
+            syncLog.ours++;
+            syncEvent("rattrapage ×2 neutralisé", (mediaDt / wall).toFixed(2) + "×");
+            try {
+              var snap = v.currentTime;
+              if (Number.isFinite(snap) && snap > 0.1) v.currentTime = snap;
+            } catch (err) {}
+            syncState = null;
+            return;
+          }
+        } else {
+          syncRunawayTicks = 0;
+        }
       }
-      syncState = {v:v, now:now, a:a, off:t - a * rate};
+      syncState = {v:v, now:now, a:a, t:t, off:t - a * rate};
     } catch (e) {}
   }
   // syncWatch est piloté par la boucle principale (zéro timer redondant en veille / arrière-plan)
