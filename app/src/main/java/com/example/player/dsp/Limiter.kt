@@ -69,6 +69,7 @@ class Limiter : DspStage {
     private var fatigueHpShieldSm = 0.0
     private var biteAtk = 0.0026; private var biteRel = 0.00023
     private var biteEnv = 0.0; private var biteMidEnv = 0.0; private var biteCutSm = 0.0
+    private var biteMidEnvL = 0.0; private var biteMidEnvR = 0.0
     private var deessAtk = 0.008; private var deessRel = 0.00055
     private var deessEnvL = 0.0; private var deessEnvR = 0.0
     private var deessDuckL = 0.0; private var deessDuckR = 0.0
@@ -321,6 +322,7 @@ class Limiter : DspStage {
         fatigueFastEnv = 0.0; fatigueSlowEnv = 0.0; fatigueShieldSm = 0.0; calmAirMixSm = 0.0
         fatigueHpFastEnv = 0.0; fatigueHpSlowEnv = 0.0; fatigueHpShieldSm = 0.0
         biteEnv = 0.0; biteMidEnv = 0.0; biteCutSm = 0.0
+        biteMidEnvL = 0.0; biteMidEnvR = 0.0
         deessEnvL = 0.0; deessEnvR = 0.0; deessDuckL = 0.0; deessDuckR = 0.0
         fatigueDose = 0.0
         excLpL = 0.0; excLpR = 0.0; excEnv = 0.0
@@ -554,8 +556,9 @@ class Limiter : DspStage {
         }
 
         // [LOOP 7] Long-Duration Ear-Fatigue Shield Suite (Next/Custom only; strictly 0.00 dB on V66/CURRENT)
+        // Strict cumulative 2.5-7 kHz attenuation budget: <= -4.0 dB (0.369) on speakers, <= -3.0 dB (0.292) on headphones.
         if (frame.isNextOrCustom) {
-            // Surgical 5.0 kHz "Bite" Guard (active ONLY when HF/mid ratio indicates harsh metallic aggression; 0 dB on 1 kHz/calm speech)
+            // Surgical 5.0 kHz "Bite" Guard (Q=1.4, max -2.2 dB only on abnormal HF/mid ratio; 0 dB on 1 kHz/calm speech)
             val bL = biteBand.processL(outL)
             val bR = biteBand.processR(outR)
             val mRefL = biteMidRef.processL(outL)
@@ -565,27 +568,30 @@ class Limiter : DspStage {
             } else {
                 max(abs(bL), abs(bR))
             }
-            val mRefAbs = max(abs(mRefL), abs(mRefR))
+            val mRefAbsL = abs(mRefL)
+            val mRefAbsR = abs(mRefR)
+            val mRefAbs = max(mRefAbsL, mRefAbsR)
             biteEnv += (if (bAbs > biteEnv) biteAtk else biteRel) * (bAbs - biteEnv)
             biteMidEnv += (if (mRefAbs > biteMidEnv) biteAtk else biteRel) * (mRefAbs - biteMidEnv)
+            biteMidEnvL += (if (mRefAbsL > biteMidEnvL) biteAtk else biteRel) * (mRefAbsL - biteMidEnvL)
+            biteMidEnvR += (if (mRefAbsR > biteMidEnvR) biteAtk else biteRel) * (mRefAbsR - biteMidEnvR)
             val biteRatio = biteEnv / (biteMidEnv + 0.008)
             val biteTgt = l7.BITE_MAX_CUT *
                 smoothStep(0.65, 1.25, biteRatio) *
                 smoothStep(0.075, 0.18, biteEnv)
             biteCutSm += (if (biteTgt > biteCutSm) biteAtk else biteRel) * (biteTgt - biteCutSm)
-            if (biteCutSm > 1e-4) {
-                outL -= biteCutSm * bL
-                outR -= biteCutSm * bR
-            }
 
-            // Cumulative fatigue dose integrator (tau_up = 30 s, tau_down = 18 s) above -18 dBFS in 2.2-5.8 kHz
+            // Cumulative fatigue dose integrator (tau_up = 30 s, tau_down = 18 s) fused with sfHarshAssist above -18 dBFS in 2.2-5.8 kHz
             val doseExc = max(fatigueSlowEnv, max(fatigueHpSlowEnv, biteEnv * 0.90))
             val doseTgt = smoothStep(l7.DOSE_REF_LIN, l7.DOSE_REF_LIN * 2.4, doseExc)
             fatigueDose += (if (doseTgt > fatigueDose) doseUpAlpha else doseDownAlpha) * (doseTgt - fatigueDose)
-            val doseThreshScale = 1.0 - l7.DOSE_MAX_THRESH_SHIFT * fatigueDose
+            val fusedDose = (fatigueDose + 0.35 * frame.sfHarshAssist).coerceIn(0.0, 1.0)
+            val doseThreshScale = 1.0 - l7.DOSE_MAX_THRESH_SHIFT * fusedDose
+            val harshAssistScale = 1.0 - DspTuning.L8_StreamAdapt.HARSH_THR_DROP_MAX * frame.sfHarshAssist
+            val rawDoseCut = l7.DOSE_MAX_TILT_CUT * fusedDose
 
             if (!frame.isExternalEffective) {
-                // Speakers: <44 Hz cone excursion guard + 3.1 kHz glare shield + calm >10 kHz air sheen
+                // Speakers: <44 Hz cone excursion guard + 3.1 kHz glare shield + 5 kHz bite + 30 s dose under strict -4.0 dB cap
                 excLpL += excLpA * (outL - excLpL)
                 excLpR += excLpA * (outR - excLpR)
                 val excAbs = max(abs(excLpL), abs(excLpR))
@@ -604,7 +610,6 @@ class Limiter : DspStage {
                 fatigueFastEnv += (if (fAbs > fatigueFastEnv) fatigueFastAtk else fatigueFastRel) * (fAbs - fatigueFastEnv)
                 fatigueSlowEnv += (if (fAbs > fatigueSlowEnv) fatigueSlowAtk else fatigueSlowRel) * (fAbs - fatigueSlowEnv)
                 val fatigueDriver = max(fatigueFastEnv * 0.56, fatigueSlowEnv * 1.28)
-                val harshAssistScale = 1.0 - DspTuning.L8_StreamAdapt.HARSH_THR_DROP_MAX * frame.sfHarshAssist
                 val shieldTgt = l7.FATIGUE_MAX_CUT *
                     smoothStep(
                         l7.FATIGUE_DRIVER_LO * doseThreshScale * harshAssistScale,
@@ -612,11 +617,8 @@ class Limiter : DspStage {
                         fatigueDriver,
                     )
                 fatigueShieldSm += (if (shieldTgt > fatigueShieldSm) fatigueFastAtk else fatigueFastRel) * (shieldTgt - fatigueShieldSm)
-                if (fatigueShieldSm > 1e-4) {
-                    outL -= fatigueShieldSm * fL
-                    outR -= fatigueShieldSm * fR
-                }
-                // Adaptive ratio-driven 1.95 kHz tablet de-box (opens on dense boxy crowd congestion, 0 dB on calm 1 kHz / 620 Hz)
+
+                // Adaptive ratio-driven 1.95 kHz tablet de-box (opens on dense boxy crowd congestion, protects clean bright voices)
                 val l5 = DspTuning.L5_SideAndSpatial
                 val dL = deboxBand.processL(outL)
                 val dR = deboxBand.processR(outR)
@@ -627,16 +629,47 @@ class Limiter : DspStage {
                 deboxEnv += (if (dAbs > deboxEnv) deboxAtk else deboxRel) * (dAbs - deboxEnv)
                 deboxBodyEnv += (if (dbAbs > deboxBodyEnv) deboxAtk else deboxRel) * (dbAbs - deboxBodyEnv)
                 val deboxRatio = deboxEnv / (deboxBodyEnv + 0.006)
+                val deboxSpeechEase = 1.0 - 0.65 * frame.vocGateSmooth * (1.0 - smoothStep(0.14, 0.28, deboxEnv))
                 val deboxTgt = l5.DEBOX_MAX_CUT *
+                    deboxSpeechEase *
                     smoothStep(l5.DEBOX_RATIO_LO, l5.DEBOX_RATIO_HI, deboxRatio) *
                     smoothStep(0.035, 0.095, deboxEnv)
                 deboxCutSm += (if (deboxTgt > deboxCutSm) deboxAtk else deboxRel) * (deboxTgt - deboxCutSm)
-                if (deboxCutSm > 1e-4) {
-                    outL -= deboxCutSm * dL
-                    outR -= deboxCutSm * dR
+
+                // Enforce strict <= -4.00 dB (0.365) cumulative 2.5-7 kHz anti-fatigue cut budget on speakers (incl. debox skirt)
+                val cumSpkRaw = fatigueShieldSm + biteCutSm + rawDoseCut + 0.55 * deboxCutSm
+                val spkBudgetScale = if (cumSpkRaw > l7.MAX_CUMULATIVE_FATIGUE_CUT_SPK) {
+                    l7.MAX_CUMULATIVE_FATIGUE_CUT_SPK / cumSpkRaw
+                } else {
+                    1.0
                 }
-                // Silky >10 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare)
-                val airTgt = l7.CALM_AIR_MAX_MIX * (1.0 - smoothStep(0.03, 0.18, fatigueShieldSm)) * (1.0 - 0.65 * fatigueDose)
+                val effFatSpk = fatigueShieldSm * spkBudgetScale
+                val effBiteSpk = biteCutSm * spkBudgetScale
+                val effDoseSpk = rawDoseCut * spkBudgetScale
+                val effDeboxSpk = deboxCutSm * spkBudgetScale
+                if (effFatSpk > 1e-4) {
+                    outL -= effFatSpk * fL
+                    outR -= effFatSpk * fR
+                }
+                if (effBiteSpk > 1e-4) {
+                    outL -= effBiteSpk * bL
+                    outR -= effBiteSpk * bR
+                }
+                if (effDeboxSpk > 1e-4) {
+                    outL -= effDeboxSpk * dL
+                    outR -= effDeboxSpk * dR
+                }
+
+                // Gentle >3 kHz cumulative dose softening (within strict -4.0 dB speaker budget)
+                doseTiltLpL += doseTiltLpA * (outL - doseTiltLpL)
+                doseTiltLpR += doseTiltLpA * (outR - doseTiltLpR)
+                if (effDoseSpk > 1e-4) {
+                    outL -= effDoseSpk * (outL - doseTiltLpL)
+                    outR -= effDoseSpk * (outR - doseTiltLpR)
+                }
+
+                // Silky >10 kHz air sheen on calm/intimate scenes (smoothly slewed on mode changes, eases off during glare & black silence)
+                val airTgt = l7.CALM_AIR_MAX_MIX * frame.quietFloorGate * (1.0 - smoothStep(0.03, 0.18, effFatSpk)) * (1.0 - 0.65 * fatigueDose)
                 calmAirMixSm += fatigueFastRel * (airTgt - calmAirMixSm)
                 val airL = calmAirBand.processL(outL)
                 val airR = calmAirBand.processR(outR)
@@ -647,7 +680,7 @@ class Limiter : DspStage {
                 fatigueHpFastEnv *= 0.98; fatigueHpSlowEnv *= 0.98; fatigueHpShieldSm *= 0.98
                 deessEnvL *= 0.98; deessEnvR *= 0.98; deessDuckL *= 0.98; deessDuckR *= 0.98
             } else {
-                // Headphones: 3.4 kHz presence fatigue shield (+2 dB threshold, -2.5 dB max) + stereo L/R 6.6 kHz de-esser
+                // Headphones: 3.4 kHz presence fatigue shield (+2 dB threshold, -2.5 dB max) + 5 kHz bite + 30 s dose under strict -3.0 dB cap + stereo L/R 6.6 kHz de-esser
                 val hpL = fatigueHpBand.processL(outL)
                 val hpR = fatigueHpBand.processR(outR)
                 val hpAbs = max(abs(hpL), abs(hpR))
@@ -655,43 +688,59 @@ class Limiter : DspStage {
                 fatigueHpSlowEnv += (if (hpAbs > fatigueHpSlowEnv) fatigueSlowAtk else fatigueSlowRel) * (hpAbs - fatigueHpSlowEnv)
                 val hpDriver = max(fatigueHpFastEnv * 0.56, fatigueHpSlowEnv * 1.24)
                 val hpTgt = l7.FATIGUE_HP_MAX_CUT *
-                    smoothStep(l7.FATIGUE_HP_DRIVER_LO * doseThreshScale, l7.FATIGUE_HP_DRIVER_HI * doseThreshScale, hpDriver)
+                    smoothStep(
+                        l7.FATIGUE_HP_DRIVER_LO * doseThreshScale * harshAssistScale,
+                        l7.FATIGUE_HP_DRIVER_HI * doseThreshScale * harshAssistScale,
+                        hpDriver,
+                    )
                 fatigueHpShieldSm += (if (hpTgt > fatigueHpShieldSm) fatigueFastAtk else fatigueFastRel) * (hpTgt - fatigueHpShieldSm)
-                if (fatigueHpShieldSm > 1e-4) {
-                    outL -= fatigueHpShieldSm * hpL
-                    outR -= fatigueHpShieldSm * hpR
-                }
 
                 // Independent L/R 6.6 kHz stereo de-esser (0.00 dB on 1 kHz / normal vocals; tames panned cymbals & sibilance)
+                // Folded inside the strict <= -3.0 dB (0.292) per-channel cumulative 2.5-7 kHz headphone anti-fatigue cap.
                 val sL = deessHpL.process(outL)
                 val sR = deessHpR.process(outR)
                 val asL = abs(sL); val asR = abs(sR)
                 deessEnvL += (if (asL > deessEnvL) deessAtk else deessRel) * (asL - deessEnvL)
                 deessEnvR += (if (asR > deessEnvR) deessAtk else deessRel) * (asR - deessEnvR)
                 val dTgtL = l7.DEESS_HP_MAX_CUT *
-                    smoothStep(0.45, 0.95, deessEnvL / (biteMidEnv + 0.006)) *
+                    smoothStep(0.45, 0.95, deessEnvL / (biteMidEnvL + 0.006)) *
                     smoothStep(0.014, 0.048, deessEnvL)
                 val dTgtR = l7.DEESS_HP_MAX_CUT *
-                    smoothStep(0.45, 0.95, deessEnvR / (biteMidEnv + 0.006)) *
+                    smoothStep(0.45, 0.95, deessEnvR / (biteMidEnvR + 0.006)) *
                     smoothStep(0.014, 0.048, deessEnvR)
                 deessDuckL += (if (dTgtL > deessDuckL) deessAtk else deessRel) * (dTgtL - deessDuckL)
                 deessDuckR += (if (dTgtR > deessDuckR) deessAtk else deessRel) * (dTgtR - deessDuckR)
-                if (deessDuckL > 1e-4) outL -= deessDuckL * sL
-                if (deessDuckR > 1e-4) outR -= deessDuckR * sR
+
+                // Enforce strict <= -3.0 dB (0.292) cumulative 2.5-7 kHz anti-fatigue cut budget per channel on headphones
+                val cumHpL = fatigueHpShieldSm + biteCutSm + deessDuckL + rawDoseCut
+                val cumHpR = fatigueHpShieldSm + biteCutSm + deessDuckR + rawDoseCut
+                val hpBdgL = if (cumHpL > l7.MAX_CUMULATIVE_FATIGUE_CUT_HP) l7.MAX_CUMULATIVE_FATIGUE_CUT_HP / cumHpL else 1.0
+                val hpBdgR = if (cumHpR > l7.MAX_CUMULATIVE_FATIGUE_CUT_HP) l7.MAX_CUMULATIVE_FATIGUE_CUT_HP / cumHpR else 1.0
+                val effFatHpL = fatigueHpShieldSm * hpBdgL
+                val effFatHpR = fatigueHpShieldSm * hpBdgR
+                val effBiteHpL = biteCutSm * hpBdgL
+                val effBiteHpR = biteCutSm * hpBdgR
+                val effDeessL = deessDuckL * hpBdgL
+                val effDeessR = deessDuckR * hpBdgR
+                val effDoseHpL = rawDoseCut * hpBdgL
+                val effDoseHpR = rawDoseCut * hpBdgR
+                if (effFatHpL > 1e-4) outL -= effFatHpL * hpL
+                if (effFatHpR > 1e-4) outR -= effFatHpR * hpR
+                if (effBiteHpL > 1e-4) outL -= effBiteHpL * bL
+                if (effBiteHpR > 1e-4) outR -= effBiteHpR * bR
+                if (effDeessL > 1e-4) outL -= effDeessL * sL
+                if (effDeessR > 1e-4) outR -= effDeessR * sR
+
+                // Gentle >3 kHz cumulative dose softening (within strict -3.0 dB headphone budget)
+                doseTiltLpL += doseTiltLpA * (outL - doseTiltLpL)
+                doseTiltLpR += doseTiltLpA * (outR - doseTiltLpR)
+                if (effDoseHpL > 1e-4) outL -= effDoseHpL * (outL - doseTiltLpL)
+                if (effDoseHpR > 1e-4) outR -= effDoseHpR * (outR - doseTiltLpR)
 
                 excLpL *= 0.98; excLpR *= 0.98; excEnv *= 0.98
                 deboxEnv *= 0.98; deboxBodyEnv *= 0.98; deboxCutSm *= 0.98
                 fatigueFastEnv *= 0.98; fatigueSlowEnv *= 0.98; fatigueShieldSm *= 0.98
                 calmAirMixSm *= 0.98
-            }
-
-            // Gentle >3 kHz cumulative dose softening (-1.2 dB max, only after sustained loud action)
-            doseTiltLpL += doseTiltLpA * (outL - doseTiltLpL)
-            doseTiltLpR += doseTiltLpA * (outR - doseTiltLpR)
-            val doseCut = l7.DOSE_MAX_TILT_CUT * fatigueDose
-            if (doseCut > 1e-4) {
-                outL -= doseCut * (outL - doseTiltLpL)
-                outR -= doseCut * (outR - doseTiltLpR)
             }
         } else {
             excLpL *= 0.98; excLpR *= 0.98; excEnv *= 0.98
@@ -699,6 +748,7 @@ class Limiter : DspStage {
             fatigueFastEnv *= 0.98; fatigueSlowEnv *= 0.98; fatigueShieldSm *= 0.98
             fatigueHpFastEnv *= 0.98; fatigueHpSlowEnv *= 0.98; fatigueHpShieldSm *= 0.98
             biteEnv *= 0.98; biteMidEnv *= 0.98; biteCutSm *= 0.98
+            biteMidEnvL *= 0.98; biteMidEnvR *= 0.98
             deessEnvL *= 0.98; deessEnvR *= 0.98; deessDuckL *= 0.98; deessDuckR *= 0.98
             fatigueDose *= 0.995
             calmAirMixSm *= 0.98
@@ -784,7 +834,7 @@ class Limiter : DspStage {
             val winMinGain = if (dqHead != dqTail) dqGain[dqHead] else 1.0
 
             // Program-dependent dual-time-constant release: 20 ms on brief peaks (<15 ms), blending to 250 ms on sustained limiting
-            if (winMinGain < 0.985) {
+            if (winMinGain < 0.995) {
                 limGrHoldSamples = min(limGrHoldSamples + 1.0, limHoldTransitionSamples * 3.0)
             } else {
                 limGrHoldSamples = max(0.0, limGrHoldSamples - 2.0)
@@ -819,8 +869,8 @@ class Limiter : DspStage {
             frame.refLatencyAlignedR = frame.refAlignedR
         }
 
-        frame.outL = softLimit(dcL)
-        frame.outR = softLimit(dcR)
+        frame.outL = softLimit(dcL, frame.isNextOrCustom)
+        frame.outR = softLimit(dcR, frame.isNextOrCustom)
     }
 
     /** Control-rate (/64) BS.1770 A/B loudness gain slew update. */
@@ -850,6 +900,21 @@ class Limiter : DspStage {
             }
             abGainLin = 1.0
         }
+    }
+
+    /**
+     * Reads a single comb-free latency-glided sample from the dry reference lookahead buffer.
+     * `delaySamples == 0.0` returns the latest `refAligned` sample (`rawL/R`); `delaySamples == lookaheadSamples`
+     * returns the exact latency-aligned `refLatencyAligned` sample. Never sums two time-shifted copies.
+     */
+    fun readDryRefL(delaySamples: Double): Double {
+        val latest = (laWrite - 1) and laMask
+        return readDelaySingleTap(laRefL, latest, laMask, delaySamples.coerceIn(0.0, lookaheadSamples.toDouble()))
+    }
+
+    fun readDryRefR(delaySamples: Double): Double {
+        val latest = (laWrite - 1) and laMask
+        return readDelaySingleTap(laRefR, latest, laMask, delaySamples.coerceIn(0.0, lookaheadSamples.toDouble()))
     }
 
     /** Tracks final output crest, true 4x polyphase True-Peak, L/R correlation, and stereo width. */
@@ -915,11 +980,19 @@ class Limiter : DspStage {
         return min(sL, sR).coerceIn(0.0, 1.0)
     }
 
-    private fun softLimit(x: Double): Float {
+    private fun softLimit(x: Double, isNextOrCustom: Boolean = false): Float {
         if (!x.isFinite()) return 0f
         val ax = abs(x)
-        val kneeStart = DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_KNEE
-        val head = DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_HEAD
+        val kneeStart = if (isNextOrCustom) {
+            DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_KNEE_NEXT
+        } else {
+            DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_KNEE
+        }
+        val head = if (isNextOrCustom) {
+            DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_HEAD_NEXT
+        } else {
+            DspTuning.L7_HeadroomAndFatigue.SOFT_LIMIT_HEAD
+        }
         if (ax <= kneeStart) return x.toFloat()
         val knee = kneeStart + head * tanh((ax - kneeStart) / head)
         return (if (x >= 0.0) knee else -knee).toFloat()

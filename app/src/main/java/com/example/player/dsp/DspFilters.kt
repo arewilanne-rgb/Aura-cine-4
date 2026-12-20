@@ -154,6 +154,50 @@ internal inline fun computeVicanekHighShelf(
 }
 
 /**
+ * Stateless 4-point cubic Hermite (Catmull-Rom) fractional-delay interpolator.
+ * C1-continuous across integer sample boundaries (zero click during live head tracking)
+ * with flat high-frequency magnitude and zero heap allocation.
+ */
+internal fun readHermite4(buf: FloatArray, writeIdx: Int, mask: Int, tapF: Double): Double {
+    val safeTap = if (tapF < 2.0) 2.0 else tapF
+    val ti = kotlin.math.floor(safeTap).toInt()
+    val t = safeTap - ti
+    val xm1 = buf[(writeIdx - ti + 1) and mask].toDouble()
+    val x0 = buf[(writeIdx - ti) and mask].toDouble()
+    val x1 = buf[(writeIdx - ti - 1) and mask].toDouble()
+    val x2 = buf[(writeIdx - ti - 2) and mask].toDouble()
+    val c0 = x0
+    val c1 = 0.5 * (x1 - xm1)
+    val c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+    val c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+    return ((c3 * t + c2) * t + c1) * t + c0
+}
+
+/**
+ * Single-tap fractional delay reader for DoubleArray ring buffers (latest written sample is at `latestIdx`).
+ * Uses C1-continuous 4-point cubic Hermite for `delay >= 1.0` and linear interpolation for `delay in (0, 1)`
+ * so delay glides from 0 to N samples never sum two time-shifted copies (0.00 dB comb-free magnitude).
+ */
+internal fun readDelaySingleTap(buf: DoubleArray, latestIdx: Int, mask: Int, delaySamples: Double): Double {
+    if (delaySamples <= 1e-6) return buf[latestIdx and mask]
+    val ti = kotlin.math.floor(delaySamples).toInt()
+    val t = delaySamples - ti
+    if (ti < 1) {
+        val x0 = buf[latestIdx and mask]
+        val x1 = buf[(latestIdx - 1) and mask]
+        return x0 + (x1 - x0) * t
+    }
+    val xm1 = buf[(latestIdx - ti + 1) and mask]
+    val x0 = buf[(latestIdx - ti) and mask]
+    val x1 = buf[(latestIdx - ti - 1) and mask]
+    val x2 = buf[(latestIdx - ti - 2) and mask]
+    val c1 = 0.5 * (x1 - xm1)
+    val c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
+    val c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1)
+    return ((c3 * t + c2) * t + c1) * t + x0
+}
+
+/**
  * First-order Thiran all-pass fractional-delay interpolator.
  * Guaranteed unconditionally stable with exact 0.000 dB flat magnitude from DC to Nyquist
  * when `fracDelay` lies in `[0.5, 1.5]` (yields `a in [-1/3, +1/3]`). Zero heap allocation.

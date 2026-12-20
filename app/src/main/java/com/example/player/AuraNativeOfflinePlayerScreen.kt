@@ -210,6 +210,13 @@ fun AuraNativeOfflinePlayerScreen(
         }
     }
 
+    DisposableEffect(dspProcessor, context) {
+        dspProcessor.attachAndroidContext(context.applicationContext)
+        onDispose {
+            dspProcessor.releaseNeuralBackend()
+        }
+    }
+
     // Push live settings, head pose & audio device state to native DSP processor
     LaunchedEffect(
         uiState.settings,

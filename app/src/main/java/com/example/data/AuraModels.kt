@@ -206,6 +206,12 @@ data class AuraTelemetry(
     val speakerChangeScore: Float = 0f,
     val truePeakDb: Float = -96f,
     val xtcUs: Float = 137f,
+    val stemVoice: Float = 0f,
+    val stemSfx: Float = 0f,
+    val stemMusic: Float = 0f,
+    val stemAmb: Float = 0f,
+    val neuralBackend: String = "",
+    val neuralInferenceUs: Long = 0L,
     val csvSampleCount: Int = 0,
     val events: List<String> = emptyList(),
 )

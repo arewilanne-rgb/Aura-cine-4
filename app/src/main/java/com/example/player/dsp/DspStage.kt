@@ -296,6 +296,7 @@ class DspFrame {
     var isBaselineLook: Boolean = true
     var isExternalEffective: Boolean = false
     var isLandscape: Boolean = true
+    var nightModeActive: Boolean = false
     var abMatchEnabled: Boolean = true
     var abMatchLocked: Boolean = false
     var hrtfActive: Boolean = false
@@ -376,6 +377,8 @@ class DspFrame {
     var barkDuckLowMid: Double = 0.0
     var barkDuckMid: Double = 0.0
     var barkDuckHiMid: Double = 0.0
+    var stftOrchComplex: Double = 0.0
+    var quietFloorGate: Double = 1.0
 
     // Discrete 5.1 / 6.1 / 7.1 stems (zero-alloc; active only when inCh >= 6 && isNextOrCustom)
     var hasDiscreteMultichannel: Boolean = false
@@ -402,6 +405,17 @@ class DspFrame {
     // [LOOP 9] Automatic Pure-Music score (0..1; slow rise 1.2 s, fast speech retreat 0.25 s; 0.0 on V66/CURRENT)
     var musicPureScore: Double = 0.0
 
+    // [LOOP 10] On-Device AI 4-Stem Separation posteriors & sub-band masks (0.0 on V66/CURRENT)
+    var stemVoice: Double = 0.0
+    var stemSfx: Double = 0.0
+    var stemMusic: Double = 0.0
+    var stemAmb: Double = 0.0
+    var stemVoiceMaskMid: Double = 0.0
+    var stemSfxMaskHi: Double = 0.0
+    var stemMusicMaskFull: Double = 0.0
+    var stemAmbMaskDiffuse: Double = 0.0
+    var stemAmbMaskDome: Double = 0.0
+
     // Spatial comfort & live head tracking state (Lot 11)
     var liveHeadActive: Boolean = false
     var liveFaceDetected: Boolean = true
@@ -419,6 +433,7 @@ class DspFrame {
     // Slow emotional scene arc (Next/Custom only; 0.0 on V66/CURRENT)
     var sceneIntimacy: Double = 0.0
     var sceneCrescendo: Double = 0.0
+    var stageBloom: Double = 0.0
     var midOut: Double = 0.0
 
     // Inter-stage state written by SidePlane
