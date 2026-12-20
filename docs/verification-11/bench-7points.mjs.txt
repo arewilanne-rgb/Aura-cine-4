@@ -1,0 +1,45 @@
+=== AURA CINE NEXT — 7-POINT FORENSIC BENCHMARK (SYNTHETIC COMPARABLE SCENES) ===
+Protocol: imm=0.54 voice=0.66 bloom=0.49 refl=0.07 sub=0.1584 spk=1 d20=1 vol=0.6 look=0 s8u=1 ab=1
+
+[A_combat]
+  LUFS        : src=-17.31 | v66=-16.77 | next=-16.80 | delta(Next-v66)=-0.04 LU
+  LRA (LU)    : src=19.53 | v66=19.81 | next=18.75 | quiet15%=+0.59 dB | loud15%=-0.50 dB
+  Side/Mid dB : v66=+1.07 | next=+2.68 (vs v66: 1.62 dB) | nextHP=+0.42
+  TruePeak    : next(ab=1)=-1.17 dBTP | next(ab=0)=-1.16 dBTP | nextHP=-1.17 dBTP
+[B_dialogue]
+  LUFS        : src=-29.77 | v66=-27.79 | next=-27.92 | delta(Next-v66)=-0.13 LU
+  LRA (LU)    : src=12.52 | v66=15.39 | next=16.14 | quiet15%=-0.95 dB | loud15%=-0.72 dB
+  Side/Mid dB : v66=-3.00 | next=-1.69 (vs v66: 1.32 dB) | nextHP=-2.11
+  TruePeak    : next(ab=1)=-11.28 dBTP | next(ab=0)=-8.85 dBTP | nextHP=-11.73 dBTP
+[C_music]
+  LUFS        : src=-15.42 | v66=-15.49 | next=-15.88 | delta(Next-v66)=-0.38 LU
+  LRA (LU)    : src=10.78 | v66=10.73 | next=9.29 | quiet15%=+1.28 dB | loud15%=+0.15 dB
+  Side/Mid dB : v66=+2.39 | next=+3.24 (vs v66: 0.85 dB) | nextHP=+3.24
+  TruePeak    : next(ab=1)=-1.35 dBTP | next(ab=0)=-1.17 dBTP | nextHP=-1.72 dBTP
+[D_holdout]
+  LUFS        : src=-23.83 | v66=-24.05 | next=-23.61 | delta(Next-v66)=0.44 LU
+  LRA (LU)    : src=3.13 | v66=3.34 | next=2.80 | quiet15%=+0.38 dB | loud15%=-0.47 dB
+  Side/Mid dB : v66=+0.16 | next=-1.35 (vs v66: -1.52 dB) | nextHP=-0.70
+  TruePeak    : next(ab=1)=-9.21 dBTP | next(ab=0)=-6.39 dBTP | nextHP=-10.57 dBTP
+
+=== POINT 4 : IMPULSE LATENCY & GRAPH ALIGNMENT (SAMPLES) ===
+  @44100Hz: next=600(pred=600,err=0) | strictRef=600 | v66=512(pred=512,err=0) | refBypass=512(pred=512,err=0)
+  @48000Hz: next=608(pred=608,err=0) | strictRef=608 | v66=512(pred=512,err=0) | refBypass=512(pred=512,err=0)
+  @96000Hz: next=1216(pred=1216,err=0) | strictRef=1216 | v66=1024(pred=1024,err=0) | refBypass=1024(pred=1024,err=0)
+
+=== POINT 5 : BASS VS IMPACT TAXONOMY & CONTROLS (NEXT, ab=0) ===
+  Contrabass_55Hz_held   tdA=0 | bAtt=0.034 | dlg=0 | outPk=0.4501
+  Kick_60Hz_hits         tdA=0.124 | bAtt=1 | dlg=0 | outPk=0.7758
+  Explosion_burst        tdA=0.355 | bAtt=1 | dlg=0.019 | outPk=0.8733
+  Engine_drone_70Hz      tdA=0 | bAtt=0.042 | dlg=0 | outPk=0.2545
+  Sub_riser_slow         tdA=0 | bAtt=0.218 | dlg=0 | outPk=0.5229
+  Deep_voice_105Hz       tdA=0 | bAtt=0.458 | dlg=1 | outPk=0.246
+  Voice+Kick & Attack/Body: {"tight":{"avgBAtt":0.1434,"maxBAtt":0.996,"maxDlg":1,"tdDecA":0.9987381705145341,"bDec":0.9992768819463379},"full":{"avgBAtt":0.2462,"maxBAtt":0.996,"maxDlg":1,"tdDecA":0.9996212838522834,"bDec":0.9997589025254586}}
+
+=== POINT 6 : STEREO MOTION & AURASCENE TRAJECTORY ===
+  {"maxJumpDuringSweep":0.0053,"cutReachPct":90.7,"monoLeakDb":-141.4,"rightBiasDb":4.58,"latBeforeOcc":0.65,"latEndOcc":0.026,"speakerCount":1}
+
+=== POINT 7 : ADAPTIVE CPU QUALITY TIER & GOVERNOR ===
+  {"nonFinite":0,"maxSwitchStep":0.0235,"midDiffTier2vs0Db":0.035,"minTierBt180":2,"tierAfterBriefSpike":2,"tierAfterSustainedMild":1,"tierAfterHeavy":0,"tierAfterCalm1":1,"applyCalls":3}
+
+All 7-point forensic behavioral assertions PASSED.

@@ -1,0 +1,28 @@
+
+=== AURA CINE WEBVIEW DSP — IMPACT REPORT & MARGIN RADAR ===
+
+Status   Loop    Scenario                      Value       Limit              Margin    Delta vs Base 
+----------------------------------------------------------------------------------------------------
+[ OK ]   L1/L2   Soft Voice 1.45 kHz Lift      6.5019      >= 0.8 dB          285%      +0.0307       
+[ OK ]   L1/L2   Soft Voice 2.65 kHz Lift      6.1371      >= 0.5 dB          282%      +0.0307       
+[ OK ]   L4/L7   Hot Custom Emotion THD        0.0316      <= 1.5 %           98%       +0.0000       
+[ OK ]   L4/L7   Hot Custom Output Peak        0.8733      <= 0.905 lin       63%       -0.0000       
+[ OK ]   L7      Pure 1 kHz Transparency THD   0.0089      <= 0.15 %          94%       +0.0000       
+[ OK ]   L1      20 dB Whisper-to-Shout Dyn    20.1242     [19.5, 20.85] dB   92%       +0.0000       
+[ OK ]   L4      82 Hz Musical Bass (Solo)     1.8280      >= 0.6 dB          82%       -0.0000       
+[ OK ]   L4      82 Hz Musical Bass (+Dlg)     2.1860      >= 0.2 dB          132%      -0.1222       
+[ OK ]   L3/L4   38 Hz Excursion Next/v66      0.8713      <= 0.92 x          24%       -0.0000       
+[ OK ]   L5      Indoor Replica Tail vs v66    -1.9953     <= 1.5 dB          175%      -0.0055       
+[ OK ]   L3/L6   BS.1770 A/B Spread            0.0164      <= 1 LU            98%       +0.0133       
+[ OK ]   L2      Percussive Impact tdA         0.9995      >= 0.35            130%      -0.0000       
+[ OK ]   L2      Anti-Riser Hit/Riser Ratio    14.3886     >= 1.45 x          863%      +0.0000       
+[ OK ]   L3      v66 Voice During Bass Hit     0.9763      >= 0.94 x          36%       -0.0000       
+[ OK ]   L2      Anti-Phase Music Dlg Leak     0.0000      <= 0.02            100%      +0.0000       
+[ OK ]   L7      3.45 kHz Fatigue Shield       0.1514      >= 0.08            36%       -0.0000       
+
+--- Strict Mode Isolation Guard (v66 Pur & Actuel Golden Fingerprints) ---
+  [ OK ] V66 invariant (maxDrift=0.00e+0, rmsMid=0.1354365, rmsSide=0.0443532)
+  [ OK ] CURRENT invariant (maxDrift=0.00e+0, rmsMid=0.1281236, rmsSide=0.0446413)
+
+Summary: 16 passed, 0 narrow-margin warnings (<15%), 0 failures, 0 isolation violations.
+

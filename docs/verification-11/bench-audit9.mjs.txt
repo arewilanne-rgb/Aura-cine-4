@@ -1,0 +1,25 @@
+=== AURA CINE NEXT — AUDIT (9) FORENSIC VERIFICATION HARNESS ===
+
+--- 1. REALISTIC COMBAT WITH RUMBLE LULLS (0 dB, -3 dB, -6 dB, -10 dB) ---
+  [  0 dB] LRA src=12.81 v66=13.86 next=14.48 | quiet15%=-0.85 dB loud15%=-0.32 dB | S/M v66=0.8 next=2.49 | A/B=-0.199 LU | TP=-1.17 dBTP | 1stHit=+1.02 dB
+  [ -3 dB] LRA src=12.81 v66=16.12 next=16.68 | quiet15%=-0.69 dB loud15%=-0.35 dB | S/M v66=-0.79 next=0.71 | A/B=-0.669 LU | TP=-1.3 dBTP | 1stHit=+4.82 dB
+  [ -6 dB] LRA src=12.81 v66=17.47 next=19.14 | quiet15%=-2.03 dB loud15%=-0.66 dB | S/M v66=-1.41 next=-0.96 | A/B=0.298 LU | TP=-1.62 dBTP | 1stHit=+5.98 dB
+  [-10 dB] LRA src=12.81 v66=18.68 next=23 | quiet15%=-4.58 dB loud15%=-0.91 dB | S/M v66=-1.71 next=-3.14 | A/B=2.628 LU | TP=-1.48 dBTP | 1stHit=+6.75 dB
+
+--- 2. ORCHESTRAL SWELL & LOUD MUSIC PRESERVATION (-6 dB & 0 dB) ---
+  [Orch -6 dB, src=-22.98 LUFS] LRA src=8.53 v66=8.33 next=8.76 | S/M v66=4.24 next=5.57 | A/B=0.209 LU
+  [Orch  0 dB, src=-16.98 LUFS] LRA src=8.53 v66=8.62 next=8.96 | S/M v66=4.22 next=5.88 | A/B=0.215 LU
+
+--- 3. LATENCY ALIGNMENT @ 44.1 / 48 / 96 kHz ---
+  @44100Hz: next=600(pred=600,err=0,+envErr=0) | custom=600(pred=600,err=0) | strictRef=600 | v66=512(pred=512,err=0) | ref=512(pred=512,err=0)
+  @48000Hz: next=608(pred=608,err=0,+envErr=0) | custom=608(pred=608,err=0) | strictRef=608 | v66=512(pred=512,err=0) | ref=512(pred=512,err=0)
+  @96000Hz: next=1216(pred=1216,err=0,+envErr=0) | custom=1216(pred=1216,err=0) | strictRef=1216 | v66=1024(pred=1024,err=0) | ref=1024(pred=1024,err=0)
+
+--- 4. EXPLOSION ONLY VS EXPLOSION + VOICE ---
+  Explosion_only      : {"maxTdA":1,"maxBAtt":1,"maxDlg":0.004,"msAbove08":0,"msAbove05":0,"midGainDb":3.59,"sideGainDb":2.2}
+  Explosion_plus_Voice: {"maxTdA":1,"maxBAtt":1,"maxDlg":0.95,"msAbove08":562.7,"msAbove05":770.7,"midGainDb":3.61,"sideGainDb":1.92}
+
+--- 5. CPU GOVERNOR @ 180ms BLUETOOTH + VELVET 16/12/8 CONTINUITY ---
+  {"minTierBt180":2,"tierAfterBrief":2,"tierAfterMild":1,"tierAfterHeavy":0,"tierAfterRecoveryBt180":2,"applyCalls":4,"velvetSwitchStep":0.1988,"velvetSteadyStep":0.194,"velvetStepRatio":1.03}
+
+All Audit (9) forensic assertions PASSED.

@@ -236,7 +236,7 @@
     stereo.channelCount = 2; stereo.channelCountMode = "explicit";
     stereo.channelInterpretation = "speakers";
     var protector = protectEnvelope ? binding.makeProcessor("aura-envelope-headroom", { numberOfInputs:3, numberOfOutputs:1, outputChannelCount:[2], channelCount:1, channelCountMode:"explicit", channelInterpretation:"speakers" }) : null;
-    var immersionNode = protectEnvelope ? binding.makeProcessor("traversee-immersion", { numberOfInputs:2, numberOfOutputs:1, outputChannelCount:[2], channelCount:2, channelCountMode:"max", channelInterpretation:"discrete" }) : null;
+    var immersionNode = protectEnvelope ? binding.makeProcessor("traversee-immersion", { processorOptions:{heritage:true}, numberOfInputs:2, numberOfOutputs:1, outputChannelCount:[2], channelCount:2, channelCountMode:"max", channelInterpretation:"discrete" }) : null;
     if (immersionNode) immersionNode.port.onmessage = function (event) {
       binding.immersionStats = event.data;
       binding.immersionStatsTime = ac.currentTime;

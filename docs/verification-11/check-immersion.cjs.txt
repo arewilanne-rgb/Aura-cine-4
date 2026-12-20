@@ -1,0 +1,9 @@
+
+=== check-immersion.cjs : Self-Contained Worklet, Scene-Cut & Velvet 68/32 Check ===
+
+  PASS  1. Extracted TraverseeImmersionWorklet without F_IMM ReferenceError
+  PASS  2. Scene-cut ctrl[5] reaction: 83.1% in 16 ms (vs 29.9% without signal)
+  PASS  3. Velvet 68/32 equal-level split (68.0% early / 32.0% late, total=1.0000) & indoor dialogue tail controlled (delta=-2.00 dB)
+
+All check-immersion.cjs checks passed.
+

@@ -1,0 +1,41 @@
+
+=== Aura Ciné WebView Modular & DSP Regression Suite ===
+
+  PASS  1. Modular assembly (5 files) compiles with valid JS syntax
+  PASS  2. P0 Traversée HUD is whitelisted across ad-shield, click-hijack & early attachShadow hook
+  PASS  3. TraverseeImmersionWorklet produces 0-NaN finite output across all 4 modes
+  PASS  4. Singing vs speech detector activates on steady vibrato singing voice
+  PASS  5. Depth DSP reacts cleanly to scene-cut impulse on ctrl[5]
+  PASS  6. Calm-to-impact dynamic contrast stays wide in Aura Next
+  PASS  7. BS.1770 A/B equal-loudness matcher aligns Aura Next to v66 Pur (< 1.0 LU)
+  PASS  8. Tab S8 Ultra 4-speaker EQ active in Next on speakers & 0-diff bypassed on headphones and v66/Actuel
+  PASS  9. Surgical Grave Voix (110–450 Hz) enriches centered dialogue with zero non-vocal mix degradation
+  PASS  10. Stacking Aura Next + Tab S8 Ultra + Grave Voix 150% preserves Crest Factor & Z-axis contrast
+  PASS  11. v66+ vocal signature in Aura Next boosts 1.4–2.8 kHz vocal articulation & shields against Tab S8 Ultra cuts
+  PASS  12. Scene-cut ctrl[5] reaches ~83% displacement in 16 ms (vs ~30% without) & Velvet splits 68/32 at equal level
+  PASS  13. Predictive multi-band Gain Sharing yields immersion headroom on 0 dBFS climaxes without squashing direct signal
+  PASS  14. Anti-Riser impact discriminator triggers on true percussive hits while rejecting slow risers, with separate Attack/Body controls
+  PASS  15. Speaker-change tracking, personalized Head-Pose XTC, 3 HRTF profiles, Strict Reference Bypass & Objective Telemetry
+  PASS  16. Sound Look works in Cinema/Aura3D build() and keeps distinct character under BS.1770 abMatch=true
+  PASS  17. Voices retain expressive clarity over bass/music across Emotion & Concert looks while bass stays tight
+  PASS  18. Expanded 3D module widens holographic stage & overhead lift without thining <200 Hz bass or coloring centered speech
+  PASS  19. Sustained 3.5s dialogue maintains stable dlgConf and level under BS.1770 abMatch=true
+  PASS  20. Bark STFT side weights transition smoothly without brick-wall jumps across band borders
+  PASS  21. Sharp transient hit causes zero post-hit dip pumping in high/mid bus
+  PASS  22. Current and v66 Pure keep sustained dialogue level stable under BS.1770 and reject slow swells (no pumping)
+  PASS  23. Cinema bass hits punch cleanly while leaving simultaneous centered voice un-pumped in Current & v66
+  PASS  24. Anti-fatigue shield tames harsh 3.45 kHz dialogue peaks and Web player post-stage avoids 1.8 kHz / 98 Hz stacking
+  PASS  25. Caractère Voix 160% boosts centered speech (incl. quieter dialogue) across v66/Actuel/Next without music leak
+  PASS  26. Traversée HUD pill displays Caractère Voix, stays active in all modes, and never forces mode switch
+  PASS  27. Bridge forwards xtcCalUs & headOffset and worklet applies acoustic XTC trim in Aura Next
+  PASS  28. 5-band Room Auto-EQ shapes speakers, bypasses headphones/off with 0-diff, and is wired in bridge & HUD
+  PASS  29. Dynamic Scene Respiration SPECTACULAR > NATURAL > OFF on wide stereo while centered dialogue stays rock-solid
+  PASS  30. Dual-Band Holographic XTC widens low-mid (420 Hz) and presence (3.2 kHz) off-screen in Aura Next with 0-diff headphone bypass
+  PASS  31. Full-spectrum speaker refinements preserve 20 dB vocal dynamics, tame sustained 3.5 kHz glare, and guard <55 Hz excursion
+  PASS  32. True Peak 4x real polyphase (-1.0 dBTP, 2.0 ms lookahead, exact strictRef alignment)
+  PASS  33. Adaptive bass harmonic self-backoff, freed <340 Hz / >3.2 kHz ambience & musical depth
+  PASS  34. Stereo traversal refinements (slow pan cameraLike + brief occlusion coasting + AuraScene band-selective duck)
+  PASS  35. Startup 2x catch-up guard, continuous musical bass under dialogue, and lateral SFX articulation
+
+Completed: 35 tests passed.
+

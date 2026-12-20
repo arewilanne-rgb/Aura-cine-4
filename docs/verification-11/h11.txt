@@ -1,0 +1,27 @@
+44100 v66 1 { peak: 0.940955638885498, diff: 0, motion: 0 }
+44100 current 1 { peak: 0.9360385537147522, diff: 0, motion: 0 }
+44100 custom 1 { peak: 0.8733019232749939, diff: 0, motion: 0 }
+44100 next 0 { peak: 0.8733019828796387, diff: 0, motion: 0 }
+44100 next 1 {
+  peak: 0.8733019828796387,
+  diff: 1.1460315883159637,
+  motion: 0.9999996723887028
+}
+48000 v66 1 { peak: 0.9392054080963135, diff: 0, motion: 0 }
+48000 current 1 { peak: 0.935535192489624, diff: 0, motion: 0 }
+48000 custom 1 { peak: 0.8733019828796387, diff: 0, motion: 0 }
+48000 next 0 { peak: 0.8733019828796387, diff: 0, motion: 0 }
+48000 next 1 {
+  peak: 0.8733019828796387,
+  diff: 1.1132141649723053,
+  motion: 0.9999996723887032
+}
+96000 v66 1 { peak: 0.9341230392456055, diff: 0, motion: 0 }
+96000 current 1 { peak: 0.9332068562507629, diff: 0, motion: 0 }
+96000 custom 1 { peak: 0.8733019828796387, diff: 0, motion: 0 }
+96000 next 0 { peak: 0.8733019828796387, diff: 0, motion: 0 }
+96000 next 1 {
+  peak: 0.8733019828796387,
+  diff: 1.11090686917305,
+  motion: 0.9999999650653952
+}
