@@ -1856,11 +1856,13 @@ test("35. Startup 2x catch-up guard, continuous musical bass under dialogue, and
   const graphSrc = moduleSources[3];
   const shieldSrc = moduleSources[4];
 
-  // A) Startup 2x catch-up prevention: defer createMediaElementSource until AudioContext is running & worklets ready
+  // A) Startup 2x catch-up prevention: defer createMediaElementSource until AudioContext is running,
+  //    then attach immediately via pass-through without blocking on worklet load.
   assert.ok(
     shieldSrc.includes("var pendingAttach =") &&
-      shieldSrc.includes("waitWorkletsThenOpen") &&
-      shieldSrc.includes('ac.state === "running"'),
+      shieldSrc.includes('ac.state === "running"') &&
+      shieldSrc.includes("runOpen()") &&
+      shieldSrc.includes('ac.addEventListener("statechange", onRunning)'),
     "Expected suspended-AudioContext attach deferral in 05-hud-and-shield.js"
   );
   assert.ok(
