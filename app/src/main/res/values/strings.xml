@@ -232,4 +232,16 @@
     <string name="studio_drawer_expand">Déplier la section</string>
     <string name="studio_drawer_collapse">Replier la section</string>
     <string name="toggle_night_mode">Nuit douce (voix calmes, pics apaisés)</string>
+    <string name="neural_4stem_title">Séparation IA 4-Stems</string>
+    <string name="neural_4stem_voice">Voix</string>
+    <string name="neural_4stem_sfx">SFX</string>
+    <string name="neural_4stem_music">Orchestre</string>
+    <string name="neural_4stem_amb">Ambiance</string>
+    <string name="neural_4stem_standby">En veille sur v66 Pur / Actuel (isolation stricte)</string>
+    <string name="neural_4stem_badge_npu">NPU NNAPI</string>
+    <string name="neural_4stem_badge_xnn">ONNX XNNPACK</string>
+    <string name="neural_4stem_badge_onnx_cpu">ONNX CPU</string>
+    <string name="neural_4stem_badge_cpu">INT8 Causal</string>
+    <string name="neural_4stem_badge_web">Worklet INT8</string>
+    <string name="neural_4stem_latency_us">%1$d µs</string>
 </resources>

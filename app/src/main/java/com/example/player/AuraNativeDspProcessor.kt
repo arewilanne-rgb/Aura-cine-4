@@ -185,7 +185,7 @@ class AuraNativeDspProcessor(
     @Volatile var lastStemSfx: Float = 0f; private set
     @Volatile var lastStemMusic: Float = 0f; private set
     @Volatile var lastStemAmb: Float = 0f; private set
-    @Volatile var neuralBackendName: String = "kotlin-int8-sync"; private set
+    @Volatile var neuralBackendName: String = "INT8-Causal-CPU"; private set
     @Volatile var lastNeuralInferenceUs: Long = 0L; private set
 
     private val chain = DspChain()

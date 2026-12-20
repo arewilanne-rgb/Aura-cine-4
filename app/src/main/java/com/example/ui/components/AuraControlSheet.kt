@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.RestartAlt
@@ -685,6 +688,17 @@ fun AuraControlSheet(
                             )
                         }
 
+                        // [LOOP 10] Real-Time On-Device AI 4-Stem Monitor (Voix · SFX · Orchestre · Ambiance)
+                        AuraNeural4StemMonitor(
+                            isNextOrCustom = settings.calMode == AuraCalMode.NEXT || settings.calMode == AuraCalMode.CUSTOM,
+                            stemVoice = telemetry.stemVoice,
+                            stemSfx = telemetry.stemSfx,
+                            stemMusic = telemetry.stemMusic,
+                            stemAmb = telemetry.stemAmb,
+                            neuralBackend = telemetry.neuralBackend,
+                            inferenceUs = telemetry.neuralInferenceUs,
+                        )
+
                         if (telemetry.eqSummary.isNotBlank()) {
                             Text(
                                 text = telemetry.eqSummary,
@@ -1177,6 +1191,186 @@ private fun DiagMetricPill(
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                 color = if (highlight) colorScheme.error else colorScheme.primary,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuraNeural4StemMonitor(
+    isNextOrCustom: Boolean,
+    stemVoice: Float,
+    stemSfx: Float,
+    stemMusic: Float,
+    stemAmb: Float,
+    neuralBackend: String,
+    inferenceUs: Long,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+
+    val engineBadge = when {
+        neuralBackend.contains("NNAPI", ignoreCase = true) -> stringResource(R.string.neural_4stem_badge_npu)
+        neuralBackend.contains("XNNPACK", ignoreCase = true) -> stringResource(R.string.neural_4stem_badge_xnn)
+        neuralBackend.contains("ONNX-CPU", ignoreCase = true) -> stringResource(R.string.neural_4stem_badge_onnx_cpu)
+        neuralBackend.contains("Worklet", ignoreCase = true) -> stringResource(R.string.neural_4stem_badge_web)
+        else -> stringResource(R.string.neural_4stem_badge_cpu)
+    }
+    val isNpu = neuralBackend.contains("NNAPI", ignoreCase = true)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(
+            1.dp,
+            if (isNextOrCustom) colorScheme.primary.copy(alpha = 0.30f) else colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("neural_4stem_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Memory,
+                        contentDescription = null,
+                        tint = if (isNextOrCustom) colorScheme.primary else colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.neural_4stem_title),
+                        style = typography.labelLarge,
+                        color = colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isNextOrCustom) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isNpu) colorScheme.tertiaryContainer else colorScheme.primaryContainer.copy(alpha = 0.75f),
+                    ) {
+                        val badgeText = if (inferenceUs > 0L) {
+                            "$engineBadge · ${stringResource(R.string.neural_4stem_latency_us, inferenceUs)}"
+                        } else {
+                            engineBadge
+                        }
+                        Text(
+                            text = badgeText,
+                            style = typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (isNpu) colorScheme.onTertiaryContainer else colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .testTag("neural_4stem_backend_badge")
+                        )
+                    }
+                }
+            }
+
+            if (!isNextOrCustom) {
+                Text(
+                    text = stringResource(R.string.neural_4stem_standby),
+                    style = typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeuralStemBar(
+                        label = stringResource(R.string.neural_4stem_voice),
+                        value = stemVoice,
+                        barColor = colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NeuralStemBar(
+                        label = stringResource(R.string.neural_4stem_sfx),
+                        value = stemSfx,
+                        barColor = colorScheme.tertiary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NeuralStemBar(
+                        label = stringResource(R.string.neural_4stem_music),
+                        value = stemMusic,
+                        barColor = colorScheme.secondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NeuralStemBar(
+                        label = stringResource(R.string.neural_4stem_amb),
+                        value = stemAmb,
+                        barColor = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeuralStemBar(
+    label: String,
+    value: Float,
+    barColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    val animated by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = spring(stiffness = 280f, dampingRatio = 0.85f),
+        label = "stem_bar_$label"
+    )
+    val colorScheme = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${(clamped * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = barColor,
+                maxLines = 1
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(colorScheme.surfaceContainerHighest)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animated.coerceAtLeast(0.02f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(barColor)
             )
         }
     }

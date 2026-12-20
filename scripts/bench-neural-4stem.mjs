@@ -332,5 +332,42 @@ for (const m of ["v66", "current"]) {
   check(`11. Strict ${m} isolation (zero neural state)`, sumRef === 0, `stemSum=${sumRef}`);
 }
 
+// 12. Centered solo cello (L=R, harmonic, slow vibrato, no syllabic mod) must classify as Music, NOT Voice
+const sigCenteredCello = (() => {
+  const L = new Float32Array(N), R = new Float32Array(N);
+  let ph = 0;
+  for (let i = 0; i < N; i++) {
+    const t = i / FS;
+    const vib = 1 + 0.008 * Math.sin(2 * Math.PI * 5.2 * t);
+    ph += (2 * Math.PI * 196.0 * vib) / FS;
+    const swell = 0.75 + 0.25 * Math.sin(2 * Math.PI * 0.4 * t);
+    const s = 0.12 * swell * (
+      Math.sin(ph) + 0.55 * Math.sin(2 * ph + 0.4) +
+      0.30 * Math.sin(3 * ph + 0.9) + 0.18 * Math.sin(4 * ph + 1.3)
+    );
+    L[i] = s;
+    R[i] = s;
+  }
+  return { L, R };
+})();
+const rCello = runWorklet(sigCenteredCello, { mode: "next" });
+check(
+  "12. Centered solo cello classified as Music (zero Voice false positive)",
+  rCello.activeStems.music > rCello.activeStems.voice && rCello.activeStems.voice < 0.35,
+  `V=${rCello.activeStems.voice.toFixed(3)} SFX=${rCello.activeStems.sfx.toFixed(3)} M=${rCello.activeStems.music.toFixed(3)} A=${rCello.activeStems.amb.toFixed(3)}`,
+);
+
+// 13. Off-center whisper panned right during lateral explosion
+const sigOffCenterWhisperBattle = {
+  L: Float32Array.from(sigVoice.L, (v, i) => Math.max(-0.95, Math.min(0.95, 0.35 * v + sigSfx.L[i]))),
+  R: Float32Array.from(sigVoice.R, (v, i) => Math.max(-0.95, Math.min(0.95, 0.85 * v + sigSfx.R[i]))),
+};
+const rOffBattle = runWorklet(sigOffCenterWhisperBattle, { mode: "next" });
+check(
+  "13. Off-center whisper over explosion detects active Voice + SFX",
+  (rOffBattle.activeStems.voice + rOffBattle.activeStems.sfx) > 0.55 && rOffBattle.activeStems.voice > 0.20,
+  `V=${rOffBattle.activeStems.voice.toFixed(3)} SFX=${rOffBattle.activeStems.sfx.toFixed(3)} M=${rOffBattle.activeStems.music.toFixed(3)}`,
+);
+
 console.log(`\nSummary: ${failures.length === 0 ? "ALL PASS" : `${failures.length} FAILED`}`);
 if (ASSERT && failures.length > 0) process.exit(1);

@@ -1860,7 +1860,7 @@
     if ((cpuGov.tier === 2 && (mild || heavy)) || (cpuGov.tier === 1 && heavy)) {
       cpuGov.downTicks++;
       cpuGov.upTicks = 0;
-      var neededDown = heavy ? 2 : 4;
+      var neededDown = heavy ? 3 : 4;
       if (cpuGov.downTicks >= neededDown) {
         nextTier = Math.max(0, cpuGov.tier - 1);
         cpuGov.downTicks = 0;

@@ -3,7 +3,6 @@ package com.example.player.dsp
 import android.content.Context
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 import kotlin.math.exp
 
@@ -12,27 +11,41 @@ import kotlin.math.exp
  *
  * Real-time safety contract:
  * - Zero heap allocations and zero locks on the audio thread.
- * - When an Android [Context] is attached, runs `aura_stem4_int8.onnx` on a dedicated background
- *   NPU/NNAPI worker thread (`Aura-NPU-Stem4`) communicating via a lock-free double-buffered mailbox
- *   (~21-32 ms causal latency including STFT hop).
- * - In standalone/JVM test mode (no async worker), runs the bit-identical zero-alloc INT8 causal GRU
- *   inline synchronously (< 0.06 ms/hop) for 100% deterministic unit verification.
+ * - Uses mathematically tear-free lock-free SPSC triple-buffered mailboxes (3 input slots + 3 output slots)
+ *   with monotonic reset generation tracking so the audio thread and `Aura-NPU-Stem4` worker thread NEVER
+ *   read/write the same slot simultaneously, even if an NPU/NNAPI call stalls longer than one STFT hop.
+ * - When an Android [Context] is attached, runs `aura_stem4_int8.onnx` on the dedicated background NPU/NNAPI
+ *   worker thread (~21-32 ms causal latency including STFT hop).
+ * - In standalone/JVM test mode (no async worker), runs the bit-identical zero-alloc INT8 causal GRU inline
+ *   synchronously (< 0.06 ms/hop) for 100% deterministic verification.
  */
 class NeuralStemSeparator {
     private val backend = OnnxNpuStemBackend()
 
-    // Lock-free double-buffered SPSC mailbox (audio thread -> NPU worker -> audio thread)
-    private val inFeatSlots = Array(2) { FloatArray(AuraStemNetWeights.IN_DIM) }
-    private val inBandEnergySlots = Array(2) { FloatArray(AuraStemNetWeights.BANDS) }
-    private val outMaskSlots = Array(2) { FloatArray(AuraStemNetWeights.OUT_DIM) { 0.25f } }
-    private val outPostSlots = Array(2) { FloatArray(AuraStemNetWeights.STEMS) { 0.25f } }
-    private val scratchMasks = FloatArray(AuraStemNetWeights.OUT_DIM)
+    // Lock-free SPSC triple-buffered mailboxes (3 slots: producer private, atomic mailbox, consumer private)
+    private val inFeatSlots = Array(3) { FloatArray(AuraStemNetWeights.IN_DIM) }
+    private val inBandEnergySlots = Array(3) { FloatArray(AuraStemNetWeights.BANDS) }
+    private val inGenSlots = IntArray(3)
 
-    private val activeInSlot = AtomicInteger(0)
-    private val submitSeq = AtomicLong(0L)
-    private val publishedOutSlot = AtomicInteger(0)
+    private val outMaskSlots = Array(3) { FloatArray(AuraStemNetWeights.OUT_DIM) { 0.25f } }
+    private val outPostSlots = Array(3) { FloatArray(AuraStemNetWeights.STEMS) { 0.25f } }
+    private val outGenSlots = IntArray(3)
+
+    // Audio-thread private slot indices (touched exclusively on audio thread / sync path)
+    private var audioInWriteSlot = 0
+    private var audioOutReadSlot = 2
+
+    // Worker-thread private slot indices (touched exclusively on Aura-NPU-Stem4 worker thread)
+    private var workerInReadSlot = 2
+    private var workerOutWriteSlot = 0
+
+    // Atomic mailbox slots: lower 2 bits = slot index (0..2), bit 2 (DIRTY_BIT) = new payload ready
+    private val mailboxIn = AtomicInteger(1)
+    private val mailboxOut = AtomicInteger(1)
+
+    // Monotonic reset generation so stale pre-reset NPU inferences never bleed back after seek/flush
+    private val resetGen = AtomicInteger(0)
     private val workerRunning = AtomicBoolean(false)
-    private val pendingReset = AtomicBoolean(false)
 
     @Volatile
     private var workerThread: Thread? = null
@@ -85,39 +98,62 @@ class NeuralStemSeparator {
     }
 
     /**
-     * Initializes ONNX Runtime Android NNAPI NPU backend and starts the lock-free worker thread.
+     * Initializes ONNX Runtime Android NNAPI NPU backend and starts the lock-free triple-buffered worker thread.
      * Safe to invoke from main/UI or IO thread; never blocks the audio thread.
      */
     fun attachAndroidContext(context: Context) {
+        startAsyncWorker(appContext = context.applicationContext, simulatedDelayNs = 0L)
+    }
+
+    /**
+     * Starts the lock-free background worker thread for JVM concurrency/stress tests (without Android Context).
+     */
+    internal fun startAsyncWorkerForTest(simulatedDelayNs: Long = 0L) {
+        startAsyncWorker(appContext = null, simulatedDelayNs = simulatedDelayNs)
+    }
+
+    private fun startAsyncWorker(appContext: Context?, simulatedDelayNs: Long) {
         if (workerRunning.get()) return
-        val appCtx = context.applicationContext
         if (!workerRunning.compareAndSet(false, true)) return
         val t = Thread({
-            // Initialize ONNX Runtime NNAPI session on the dedicated worker thread (never stalls UI/audio)
-            backend.initializeFromAssets(appCtx)
-            var lastSeenSeq = 0L
+            if (appContext != null) {
+                // Initialize ONNX Runtime NNAPI session on the dedicated worker thread (never stalls UI/audio)
+                backend.initializeFromAssets(appContext)
+            }
+            var workerGen = -1
             while (workerRunning.get()) {
-                val seq = submitSeq.get()
-                if (seq == lastSeenSeq) {
+                val mb = mailboxIn.get()
+                if ((mb and DIRTY_BIT) == 0) {
                     LockSupport.parkNanos(2_000_000L) // 2 ms idle park
                     continue
                 }
-                lastSeenSeq = seq
-                if (pendingReset.getAndSet(false)) {
+                // Atomically claim the latest published input slot and hand back our previous private slot
+                workerInReadSlot = mailboxIn.getAndSet(workerInReadSlot) and SLOT_MASK
+
+                val slotGen = inGenSlots[workerInReadSlot]
+                if (slotGen != workerGen) {
                     backend.reset()
+                    workerGen = slotGen
                 }
-                val readSlot = activeInSlot.get()
-                val feats = inFeatSlots[readSlot]
-                val bandE = inBandEnergySlots[readSlot]
+
+                val feats = inFeatSlots[workerInReadSlot]
+                val bandE = inBandEnergySlots[workerInReadSlot]
+                val outMasks = outMaskSlots[workerOutWriteSlot]
+                val outPosts = outPostSlots[workerOutWriteSlot]
+
                 val t0 = System.nanoTime()
-                backend.infer(feats, scratchMasks)
+                backend.infer(feats, outMasks)
+                if (simulatedDelayNs > 0L) {
+                    LockSupport.parkNanos(simulatedDelayNs)
+                }
                 val elapsedUs = (System.nanoTime() - t0) * 1e-3f
                 lastInferenceUs = if (lastInferenceUs <= 0f) elapsedUs else (lastInferenceUs * 0.85f + elapsedUs * 0.15f)
 
-                val nextOut = publishedOutSlot.get() xor 1
-                System.arraycopy(scratchMasks, 0, outMaskSlots[nextOut], 0, AuraStemNetWeights.OUT_DIM)
-                computePosteriors(scratchMasks, bandE, outPostSlots[nextOut])
-                publishedOutSlot.set(nextOut)
+                computePosteriors(outMasks, bandE, outPosts)
+                outGenSlots[workerOutWriteSlot] = slotGen
+
+                // Atomically publish completed output slot and reclaim the free slot from the mailbox
+                workerOutWriteSlot = mailboxOut.getAndSet(workerOutWriteSlot or DIRTY_BIT) and SLOT_MASK
             }
             backend.close()
         }, "Aura-NPU-Stem4").apply {
@@ -129,9 +165,13 @@ class NeuralStemSeparator {
     }
 
     fun shutdown() {
+        val t = workerThread
         workerRunning.set(false)
-        workerThread?.let { LockSupport.unpark(it) }
         workerThread = null
+        if (t != null) {
+            LockSupport.unpark(t)
+            runCatching { t.join(250L) }
+        }
     }
 
     fun reset() {
@@ -144,14 +184,20 @@ class NeuralStemSeparator {
         musicMaskFull = 0.25
         ambMaskDiffuse = 0.25
         ambMaskDome = 0.25
-        for (s in 0..1) {
-            outMaskSlots[s].fill(0.25f)
-            outPostSlots[s].fill(0.25f)
-        }
-        if (workerRunning.get()) {
-            pendingReset.set(true)
-        } else {
+        val newGen = resetGen.incrementAndGet()
+        if (!workerRunning.get()) {
+            // Safe to clear buffers directly when worker is not running
+            for (s in 0 until 3) {
+                outMaskSlots[s].fill(0.25f)
+                outPostSlots[s].fill(0.25f)
+                outGenSlots[s] = newGen
+            }
             backend.reset()
+        } else {
+            // In async mode, clear only our exclusively-owned audio read slot; worker ignores/flushes stale gens
+            outMaskSlots[audioOutReadSlot].fill(0.25f)
+            outPostSlots[audioOutReadSlot].fill(0.25f)
+            outGenSlots[audioOutReadSlot] = newGen
         }
     }
 
@@ -162,30 +208,40 @@ class NeuralStemSeparator {
      * @param activeGate Smooth signal floor gate (0 in silence, 1 on active audio).
      */
     fun processHop(features: FloatArray, bandEnergy: FloatArray, activeGate: Double) {
+        val curGen = resetGen.get()
         if (workerRunning.get()) {
-            // Lock-free publish into inactive slot + unpark NPU worker
-            val writeSlot = activeInSlot.get() xor 1
-            System.arraycopy(features, 0, inFeatSlots[writeSlot], 0, AuraStemNetWeights.IN_DIM)
-            System.arraycopy(bandEnergy, 0, inBandEnergySlots[writeSlot], 0, AuraStemNetWeights.BANDS)
-            activeInSlot.set(writeSlot)
-            submitSeq.incrementAndGet()
+            // 1. Write into exclusively-owned audioInWriteSlot, then atomically swap into mailboxIn
+            val wSlot = audioInWriteSlot
+            System.arraycopy(features, 0, inFeatSlots[wSlot], 0, AuraStemNetWeights.IN_DIM)
+            System.arraycopy(bandEnergy, 0, inBandEnergySlots[wSlot], 0, AuraStemNetWeights.BANDS)
+            inGenSlots[wSlot] = curGen
+            audioInWriteSlot = mailboxIn.getAndSet(wSlot or DIRTY_BIT) and SLOT_MASK
             workerThread?.let { LockSupport.unpark(it) }
+
+            // 2. If worker has published a newer output, atomically swap it into our private audioOutReadSlot
+            val mbOut = mailboxOut.get()
+            if ((mbOut and DIRTY_BIT) != 0) {
+                audioOutReadSlot = mailboxOut.getAndSet(audioOutReadSlot) and SLOT_MASK
+            }
         } else {
             // Deterministic zero-alloc synchronous INT8 path (JVM tests / standalone DspChain)
+            val rSlot = audioOutReadSlot
+            val outMasks = outMaskSlots[rSlot]
+            val outPosts = outPostSlots[rSlot]
             val t0 = System.nanoTime()
-            backend.infer(features, scratchMasks)
+            backend.infer(features, outMasks)
             val elapsedUs = (System.nanoTime() - t0) * 1e-3f
             lastInferenceUs = if (lastInferenceUs <= 0f) elapsedUs else (lastInferenceUs * 0.85f + elapsedUs * 0.15f)
-            val slot = publishedOutSlot.get()
-            System.arraycopy(scratchMasks, 0, outMaskSlots[slot], 0, AuraStemNetWeights.OUT_DIM)
-            computePosteriors(scratchMasks, bandEnergy, outPostSlots[slot])
+            computePosteriors(outMasks, bandEnergy, outPosts)
+            outGenSlots[rSlot] = curGen
         }
 
-        val outSlot = publishedOutSlot.get()
-        val masks = outMaskSlots[outSlot]
-        val posts = outPostSlots[outSlot]
+        val rSlot = audioOutReadSlot
+        val validGen = outGenSlots[rSlot] == curGen
+        val masks = outMaskSlots[rSlot]
+        val posts = outPostSlots[rSlot]
 
-        val g = activeGate.coerceIn(0.0, 1.0)
+        val g = if (validGen) activeGate.coerceIn(0.0, 1.0) else 0.0
         val tV = posts[0].toDouble() * g
         val tX = posts[1].toDouble() * g
         val tM = posts[2].toDouble() * g
@@ -231,7 +287,7 @@ class NeuralStemSeparator {
     /** Returns the latest soft mask [0..1] for [band] (0..15) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */
     fun maskAt(band: Int, stem: Int): Float {
         if (band !in 0 until AuraStemNetWeights.BANDS || stem !in 0 until AuraStemNetWeights.STEMS) return 0.25f
-        return outMaskSlots[publishedOutSlot.get()][band * AuraStemNetWeights.STEMS + stem]
+        return outMaskSlots[audioOutReadSlot][band * AuraStemNetWeights.STEMS + stem]
     }
 
     private fun computePosteriors(masks: FloatArray, bandEnergy: FloatArray, outPost: FloatArray) {
@@ -253,5 +309,10 @@ class NeuralStemSeparator {
         outPost[1] = (p1 / eSum).toFloat().coerceIn(0f, 1f)
         outPost[2] = (p2 / eSum).toFloat().coerceIn(0f, 1f)
         outPost[3] = (p3 / eSum).toFloat().coerceIn(0f, 1f)
+    }
+
+    companion object {
+        private const val SLOT_MASK = 0x3
+        private const val DIRTY_BIT = 0x4
     }
 }

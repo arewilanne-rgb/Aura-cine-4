@@ -586,7 +586,13 @@
     if (!st) return;
     var gDb = isFinite(+st.abGainDb) ? Math.round(+st.abGainDb * 10) / 10 : 0;
     var sc = st.scene || "";
-    var key = gDb.toFixed(1) + "|" + (st.abMatch | 0) + "|" + sc + "|" + calState.mode;
+    var isNextLike = calState.mode === "next" || calState.mode === "custom";
+    var sv = isNextLike && isFinite(+st.stemVoice) ? Math.max(0, Math.min(100, Math.round(+st.stemVoice))) : 0;
+    var sx = isNextLike && isFinite(+st.stemSfx) ? Math.max(0, Math.min(100, Math.round(+st.stemSfx))) : 0;
+    var sm = isNextLike && isFinite(+st.stemMusic) ? Math.max(0, Math.min(100, Math.round(+st.stemMusic))) : 0;
+    var sa = isNextLike && isFinite(+st.stemAmb) ? Math.max(0, Math.min(100, Math.round(+st.stemAmb))) : 0;
+    var key = gDb.toFixed(1) + "|" + (st.abMatch | 0) + "|" + sc + "|" + calState.mode + "|" +
+      Math.round(sv / 5) + "," + Math.round(sx / 5) + "," + Math.round(sm / 5) + "," + Math.round(sa / 5);
     if (key === lastAbReportKey) return;
     lastAbReportKey = key;
     try {
@@ -596,7 +602,12 @@
         lock: abState.lock,
         ref: abState.ref,
         scene: sc,
-        mode: calState.mode
+        mode: calState.mode,
+        stemVoice: sv,
+        stemSfx: sx,
+        stemMusic: sm,
+        stemAmb: sa,
+        neuralBackend: isNextLike ? "WebWorklet-INT8" : ""
       }));
     } catch (e) {}
   }

@@ -450,6 +450,108 @@ class NeuralStemSeparatorTest {
         assertArrayEquals("Reset must restore exact deterministic GRU trajectory", out1, out2, 1e-7f)
     }
 
+    @Test
+    fun centeredCelloAndOffCenterWhisperOverExplosionAreHandledCleanly() {
+        val frames = (fs * 1.4).toInt()
+        val cfgNext = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.75f,
+            room = 0.65f,
+            voice = 0.65f,
+            abMatchEnabled = false,
+            sceneRespiration = AuraSceneRespiration.NATURAL,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+
+        // 1. Centered solo cello (196 Hz + harmonics, coherent L=R, slow vibrato, no syllabic mod)
+        // Must NOT be misclassified as Voice (must keep Orchestra/Music clean)
+        val cello = FloatArray(frames * 2)
+        var ph = 0.0
+        for (i in 0 until frames) {
+            val t = i / fs
+            val vib = 1.0 + 0.008 * sin(2.0 * PI * 5.2 * t)
+            ph += 2.0 * PI * 196.0 * vib / fs
+            val swell = 0.75 + 0.25 * sin(2.0 * PI * 0.4 * t)
+            val s = 0.12 * swell * (
+                sin(ph) +
+                    0.55 * sin(2.0 * ph + 0.4) +
+                    0.30 * sin(3.0 * ph + 0.9) +
+                    0.18 * sin(4.0 * ph + 1.3)
+                )
+            cello[i * 2] = s.toFloat()
+            cello[i * 2 + 1] = s.toFloat()
+        }
+        val pCello = runStftStemProbe(cello)
+        assertTrue(
+            "Centered cello must NOT trigger dominant Voice stem (V=${pCello[0]}, SFX=${pCello[1]}, M=${pCello[2]}, A=${pCello[3]})",
+            pCello[0] < 0.35 && pCello[2] > pCello[0],
+        )
+
+        // 2. Off-center whisper (asymmetric pan ~35% right) during lateral explosion burst
+        val whisper = genPureVoice(frames, gain = 0.08)
+        val explosion = genPureSfx(frames, gain = 0.24)
+        val offCenterBattle = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val w = whisper[i * 2]
+            offCenterBattle[i * 2] = (w * 0.55f + explosion[i * 2]).coerceIn(-0.95f, 0.95f)
+            offCenterBattle[i * 2 + 1] = (w * 1.15f + explosion[i * 2 + 1]).coerceIn(-0.95f, 0.95f)
+        }
+        val (battleOut, battleProc) = runProcessor(cfgNext, offCenterBattle)
+        var maxPeak = 0f
+        for (v in battleOut) {
+            assertTrue("Off-center whisper + explosion output must be finite", v.isFinite())
+            val a = abs(v)
+            if (a > maxPeak) maxPeak = a
+        }
+        assertTrue("Off-center whisper + explosion must respect true-peak headroom (peak=$maxPeak)", maxPeak <= 0.95f)
+        assertTrue(
+            "Off-center whisper + explosion must detect active neural stems (V=${battleProc.lastStemVoice}, SFX=${battleProc.lastStemSfx})",
+            battleProc.lastStemVoice + battleProc.lastStemSfx > 0.35f,
+        )
+    }
+
+    @Test
+    fun asyncTripleBufferWorkerStressTestHasZeroTearingAndCleanReset() {
+        val sep = NeuralStemSeparator()
+        sep.prepare(hopDurationSec = 512.0 / 48_000.0)
+        // Simulate jittery ~0.4 ms NPU inference on background thread while audio thread hammers processHop + reset
+        sep.startAsyncWorkerForTest(simulatedDelayNs = 400_000L)
+        try {
+            val featA = FloatArray(AuraStemNetWeights.IN_DIM) { i -> ((i % 5) - 2) * 0.18f }
+            val featB = FloatArray(AuraStemNetWeights.IN_DIM) { i -> ((i % 7) - 3) * 0.14f }
+            val bandE = FloatArray(AuraStemNetWeights.BANDS) { 0.05f }
+
+            for (step in 0 until 240) {
+                if (step == 120) {
+                    sep.reset()
+                    assertEquals("Reset must zero stemVoice immediately", 0.0, sep.stemVoice, 1e-9)
+                    assertEquals("Reset must zero stemSfx immediately", 0.0, sep.stemSfx, 1e-9)
+                }
+                val f = if ((step and 1) == 0) featA else featB
+                sep.processHop(f, bandE, activeGate = 1.0)
+                // Every published band softmax must always sum to 1.0 (zero slot tearing!)
+                for (b in 0 until AuraStemNetWeights.BANDS) {
+                    val m0 = sep.maskAt(b, 0)
+                    val m1 = sep.maskAt(b, 1)
+                    val m2 = sep.maskAt(b, 2)
+                    val m3 = sep.maskAt(b, 3)
+                    assertTrue(m0.isFinite() && m1.isFinite() && m2.isFinite() && m3.isFinite())
+                    val sum = m0 + m1 + m2 + m3
+                    assertEquals("Triple-buffered band $b softmax must never tear (step=$step)", 1.0f, sum, 1e-4f)
+                }
+                assertTrue(sep.stemVoice.isFinite() && sep.stemSfx.isFinite() && sep.stemMusic.isFinite() && sep.stemAmb.isFinite())
+                if (step % 25 == 0) Thread.sleep(2L)
+            }
+            // Wait briefly for worker to finish at least one post-reset inference and verify non-zero inference timing
+            Thread.sleep(15L)
+            sep.processHop(featA, bandE, activeGate = 1.0)
+            assertTrue("Async worker must record positive inference latency", sep.lastInferenceUs > 0f)
+        } finally {
+            sep.shutdown()
+        }
+    }
+
     private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {
         if (needle.isEmpty() || needle.size > haystack.size) return -1
         val limit = haystack.size - needle.size

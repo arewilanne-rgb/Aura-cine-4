@@ -130,38 +130,57 @@ function genVoiceClip(N, rng, variant) {
   const L = new Float32Array(N), R = new Float32Array(N);
   const f0Base = variant === 0 ? 108 + rng() * 35 : variant === 1 ? 195 + rng() * 65 : 145 + rng() * 45;
   const syllHz = 3.0 + rng() * 3.2;
-  const pan = (rng() < 0.7) ? (rng() * 0.14 - 0.07) : (rng() * 0.50 - 0.25); // centered or +/-25% off-center
+  const panR = rng();
+  const pan = panR < 0.65
+    ? (rng() * 0.16 - 0.08)
+    : panR < 0.85
+      ? (rng() * 0.44 - 0.22)
+      : ((rng() < 0.5 ? -1 : 1) * (0.28 + rng() * 0.30)); // centered, moderate, or wide off-center whisper/callout
   const gL = Math.cos((pan + 1) * Math.PI * 0.25);
   const gR = Math.sin((pan + 1) * Math.PI * 0.25);
-  const whisper = variant === 2;
+  const whisper = variant === 3;
+  const warmVoice = variant === 2;
   const f1 = 420 + rng() * 280;
   const f2 = 1350 + rng() * 750;
   const f3 = 2500 + rng() * 650;
-  let ph = rng() * 6.28, lp = 0, hp = 0, prev = 0;
+  const crispSyll = rng() < 0.55;
+  let ph = rng() * 6.28, lp = 0, hp = 0, prev = 0, vLp = 0;
   const phaseOff = rng() * 6.28;
   for (let i = 0; i < N; i++) {
     const t = i / FS;
-    const f0 = f0Base * (1 + 0.14 * Math.sin(2 * Math.PI * (0.7 + 0.4 * variant) * t + phaseOff));
+    const f0 = f0Base * (1 + 0.14 * Math.sin(2 * Math.PI * (0.7 + 0.35 * (variant % 3)) * t + phaseOff));
     ph += (2 * Math.PI * f0) / FS;
-    const syl = Math.pow(Math.max(0, Math.sin(2 * Math.PI * syllHz * t + phaseOff)), 1.35);
-    const pause = Math.sin(2 * Math.PI * 0.55 * t + phaseOff) > -0.55 ? 1 : 0.05;
-    const env = (0.08 + 0.92 * syl) * pause;
+    let env;
+    if (crispSyll) {
+      const s0 = 0.5 + 0.5 * Math.sin(2 * Math.PI * syllHz * t + phaseOff);
+      env = s0 > 0.22 ? (s0 - 0.22) / 0.78 : 0.0;
+    } else {
+      const syl = Math.pow(Math.max(0, Math.sin(2 * Math.PI * syllHz * t + phaseOff)), 1.35);
+      const pause = Math.sin(2 * Math.PI * 0.55 * t + phaseOff) > -0.55 ? 1 : 0.04;
+      env = (0.06 + 0.94 * syl) * pause;
+    }
     const w = rng() * 2 - 1;
     const d = w - prev; prev = w;
     lp += 0.35 * (d - lp); hp += 0.14 * (lp - hp);
     const breath = (lp - hp) * 0.45;
     let v = 0;
     if (!whisper) {
-      for (let h = 1; h <= 18; h++) {
+      const maxH = warmVoice ? 12 : 18;
+      for (let h = 1; h <= maxH; h++) {
         const fh = f0 * h;
         if (fh > 7500) break;
-        const wF = (0.14 / Math.sqrt(h)) +
-          0.55 * Math.exp(-0.5 * Math.pow((fh - f1) / 160, 2)) +
-          0.50 * Math.exp(-0.5 * Math.pow((fh - f2) / 310, 2)) +
-          0.32 * Math.exp(-0.5 * Math.pow((fh - f3) / 420, 2));
+        const wF = (0.16 / Math.sqrt(h)) +
+          0.65 * Math.exp(-0.5 * Math.pow((fh - f1) / 155, 2)) +
+          0.55 * Math.exp(-0.5 * Math.pow((fh - f2) / 300, 2)) +
+          0.32 * Math.exp(-0.5 * Math.pow((fh - f3) / 400, 2));
         v += wF * Math.sin(h * ph + 0.37 * h * h);
       }
-      v = v * 0.22 + breath * 0.18;
+      if (warmVoice) {
+        vLp += 0.20 * (v - vLp);
+        v = vLp * 0.24 + breath * 0.04;
+      } else {
+        v = v * 0.22 + breath * 0.16;
+      }
     } else {
       v = breath * 0.85 + 0.08 * Math.sin(ph) + 0.14 * Math.sin(2 * Math.PI * f2 * t) * (0.5 + 0.5 * w);
     }
@@ -183,8 +202,11 @@ function genSfxClip(N, rng, variant) {
     if (i >= nextHit) {
       active = true;
       hitAge = 0;
-      hitKind = (variant + Math.floor(rng() * 3)) % 3;
-      hitPan = (rng() < 0.75) ? ((rng() < 0.5 ? -1 : 1) * (0.45 + rng() * 0.50)) : (rng() * 0.4 - 0.2);
+      const rk = rng();
+      hitKind = rk < 0.34 ? 0 : rk < 0.64 ? 1 : rk < 0.84 ? 2 : 3;
+      hitPan = hitKind === 3
+        ? (rng() * 0.16 - 0.08) // centered snare / rimshot
+        : (rng() < 0.78) ? ((rng() < 0.5 ? -1 : 1) * (0.45 + rng() * 0.50)) : (rng() * 0.36 - 0.18);
       metallicF = 1400 + rng() * 3200;
       nextHit = i + Math.floor((hitPeriod * (0.6 + rng() * 0.8)) * FS);
     }
@@ -206,13 +228,20 @@ function genSfxClip(N, rng, variant) {
         const e = Math.exp(-dt / 0.015);
         s = 0.72 * e * (w * 0.7 + (w - lp) * 0.6) + 0.35 * Math.exp(-dt / 0.032) * Math.sin(2 * Math.PI * 165 * dt);
         if (dt > 0.12) active = false;
-      } else {
+      } else if (hitKind === 2) {
         // Metallic clang / laser / sword / off-screen mechanical SFX
         const e = Math.exp(-dt / 0.055);
         const r = 0.3 * w + 1.15 * bp1 - 0.72 * bp2;
         bp2 = bp1; bp1 = r;
         s = e * (0.38 * Math.sin(2 * Math.PI * metallicF * dt) + 0.28 * Math.sin(2 * Math.PI * metallicF * 1.414 * dt) + 0.24 * r);
         if (dt > 0.22) active = false;
+      } else {
+        // Centered crisp snare drum / rimshot (190 Hz shell + broadband wire snap)
+        const eBody = Math.exp(-dt / 0.028);
+        const eWire = Math.exp(-dt / 0.045);
+        s = 0.48 * eBody * Math.sin(2 * Math.PI * (185 + 35 * Math.exp(-dt / 0.008)) * dt) +
+          0.56 * eWire * (w - 0.75 * lp);
+        if (dt > 0.16) active = false;
       }
     }
     const gL = Math.cos((hitPan + 1) * Math.PI * 0.25);
@@ -225,11 +254,67 @@ function genSfxClip(N, rng, variant) {
 
 function genMusicClip(N, rng, variant) {
   const L = new Float32Array(N), R = new Float32Array(N);
+  const p0 = rng() * 6.28;
+  if (variant === 6) {
+    // Centered solo cello / bowed low strings (coherent L≈R, smooth vibrato, warm decaying harmonics, NO syllabic mod)
+    const f0 = [98.0, 110.0, 130.8, 146.8, 164.8, 196.0, 220.0][Math.floor(rng() * 7)];
+    const vibRate = 4.6 + rng() * 1.4;
+    const vibDepth = 0.004 + rng() * 0.006;
+    const swellRate = 0.25 + rng() * 0.45;
+    const pan = rng() * 0.10 - 0.05;
+    const gL = Math.cos((pan + 1) * Math.PI * 0.25);
+    const gR = Math.sin((pan + 1) * Math.PI * 0.25);
+    const hWeights = [1.0, 0.55 + rng() * 0.15, 0.30 + rng() * 0.10, 0.18 + rng() * 0.08, 0.09, 0.05];
+    const hPh = hWeights.map(() => rng() * 6.28);
+    let ph = rng() * 6.28;
+    for (let i = 0; i < N; i++) {
+      const t = i / FS;
+      const vib = 1 + vibDepth * Math.sin(2 * Math.PI * vibRate * t + p0);
+      ph += (2 * Math.PI * f0 * vib) / FS;
+      const swell = 0.72 + 0.28 * Math.sin(2 * Math.PI * swellRate * t + p0);
+      let s = 0;
+      for (let h = 0; h < hWeights.length; h++) {
+        s += hWeights[h] * Math.sin((h + 1) * ph + hPh[h]);
+      }
+      s *= 0.22 * swell;
+      L[i] = s * gL;
+      R[i] = s * gR;
+    }
+    return { L, R };
+  }
+  if (variant === 7) {
+    // Centered solo piano / acoustic chord (coherent L≈R, polyphonic harmonic sustain, zero syllabic formant modulation)
+    const root = [130.8, 146.8, 164.8, 196.0, 220.0, 261.6][Math.floor(rng() * 6)];
+    const notes = [1.0, 1.25, 1.5, 2.0, 2.5];
+    const pan = rng() * 0.14 - 0.07;
+    const gL = Math.cos((pan + 1) * Math.PI * 0.25);
+    const gR = Math.sin((pan + 1) * Math.PI * 0.25);
+    const strikePeriod = Math.floor((0.60 + rng() * 0.55) * FS);
+    const phs = notes.map(() => rng() * 6.28);
+    for (let i = 0; i < N; i++) {
+      const age = (i % strikePeriod) / FS;
+      const atk = Math.min(1, age / 0.018);
+      const dec = 0.28 + 0.72 * Math.exp(-age / 0.65);
+      const t = i / FS;
+      let s = 0;
+      for (let n = 0; n < notes.length; n++) {
+        const fn = root * notes[n];
+        s += (0.28 / (1 + 0.25 * n)) * (
+          Math.sin(2 * Math.PI * fn * t + phs[n]) +
+          0.42 * Math.exp(-age / 0.22) * Math.sin(2 * Math.PI * 2 * fn * t + phs[n]) +
+          0.18 * Math.exp(-age / 0.12) * Math.sin(2 * Math.PI * 3 * fn * t + phs[n])
+        );
+      }
+      const v = 0.28 * atk * dec * s;
+      L[i] = v * gL;
+      R[i] = v * gR;
+    }
+    return { L, R };
+  }
   const root = [65.4, 73.4, 82.4, 98.0, 110.0, 130.8][Math.floor(rng() * 6)];
   const antiPhase = variant === 2;
   const wide = antiPhase ? 1.0 : (0.55 + rng() * 0.45);
   const swellRate = 0.25 + rng() * 0.55;
-  const p0 = rng() * 6.28;
   const chord = [1, 1.5, 2, 2.5, 3, 4, 5, 6];
   const detunes = chord.map(() => (rng() - 0.5) * 1.8);
   const phases = chord.map(() => rng() * 6.28);
@@ -488,9 +573,9 @@ function buildDataset(numSeq, seed) {
     // Random overall gain (-24 dB .. 0 dB) to enforce strict level-invariance
     const globalGain = Math.pow(10, (-22 * rng()) / 20);
     const stems = [
-      active[0] ? genVoiceClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
-      active[1] ? genSfxClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
-      active[2] ? genMusicClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
+      active[0] ? genVoiceClip(seqLenSamples, rng, Math.floor(rng() * 4)) : { L: null, R: null },
+      active[1] ? genSfxClip(seqLenSamples, rng, Math.floor(rng() * 4)) : { L: null, R: null },
+      active[2] ? genMusicClip(seqLenSamples, rng, Math.floor(rng() * 8)) : { L: null, R: null },
       active[3] ? genAmbienceClip(seqLenSamples, rng, Math.floor(rng() * 3)) : { L: null, R: null },
     ];
     const mixL = new Float32Array(seqLenSamples);
@@ -1019,12 +1104,12 @@ function buildOnnxModelInt8(qWeights, biases) {
 
 console.log("=== Training AuraStemNet-v1 (Causal INT8 4-Stem Separator) ===");
 const t0 = Date.now();
-const trainSeqs = buildDataset(360, 202601);
-const valSeqs = buildDataset(80, 999999);
+const trainSeqs = buildDataset(480, 202601);
+const valSeqs = buildDataset(100, 999999);
 console.log(`Dataset generated in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} seqs, val=${valSeqs.length} seqs)`);
 
 const model = initModel(4242);
-const EPOCHS = 26;
+const EPOCHS = 36;
 const BATCH = 12;
 let stepNum = 0;
 const rngShuffle = mkRng(12345);
@@ -1171,4 +1256,17 @@ internal object AuraStemNetWeights {
 const ktPath = path.join(ROOT, "app/src/main/java/com/example/player/dsp/AuraStemNetWeights.kt");
 fs.writeFileSync(ktPath, ktCode, "utf8");
 console.log(`Wrote Kotlin weights  : ${path.relative(ROOT, ktPath)}`);
+
+// Export 4: Sync NEURAL4STEM_MODEL in WebView AudioWorklet (03-worklet-immersion.js)
+const workletPath = path.join(ROOT, "app/src/main/assets/aura/03-worklet-immersion.js");
+let workletSrc = fs.readFileSync(workletPath, "utf8");
+const scalesJs = Array.from(scales).map((v) => Number(v.toPrecision(7))).join(",");
+const biasScaleJs = Number(biasScale.toPrecision(7));
+const modelRe = /(scales:Object\.freeze\(\[)[^\]]*(\]\),\s*\n\s*biasScale:)[^,]*(,\s*\n\s*wB64:")[^"]*(",\s*\n\s*bB64:")[^"]*(")/;
+if (!modelRe.test(workletSrc)) {
+  throw new Error("Could not locate NEURAL4STEM_MODEL block in 03-worklet-immersion.js");
+}
+workletSrc = workletSrc.replace(modelRe, `$1${scalesJs}$2${biasScaleJs}$3${weightsB64}$4${biasB64}$5`);
+fs.writeFileSync(workletPath, workletSrc, "utf8");
+console.log(`Synced WebView weights: ${path.relative(ROOT, workletPath)}`);
 console.log("Done!");

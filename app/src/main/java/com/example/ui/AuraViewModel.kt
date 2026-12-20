@@ -555,7 +555,40 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             current.abScene
                         }
-                        next = next.copy(abGainDb = gainDb, abScene = scene)
+                        val stemVoice = if (obj.has("stemVoice")) {
+                            (obj.optDouble("stemVoice", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
+                        } else {
+                            current.stemVoice
+                        }
+                        val stemSfx = if (obj.has("stemSfx")) {
+                            (obj.optDouble("stemSfx", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
+                        } else {
+                            current.stemSfx
+                        }
+                        val stemMusic = if (obj.has("stemMusic")) {
+                            (obj.optDouble("stemMusic", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
+                        } else {
+                            current.stemMusic
+                        }
+                        val stemAmb = if (obj.has("stemAmb")) {
+                            (obj.optDouble("stemAmb", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
+                        } else {
+                            current.stemAmb
+                        }
+                        val neuralBackend = if (obj.has("neuralBackend")) {
+                            obj.optString("neuralBackend", current.neuralBackend)
+                        } else {
+                            current.neuralBackend
+                        }
+                        next = next.copy(
+                            abGainDb = gainDb,
+                            abScene = scene,
+                            stemVoice = stemVoice,
+                            stemSfx = stemSfx,
+                            stemMusic = stemMusic,
+                            stemAmb = stemAmb,
+                            neuralBackend = neuralBackend,
+                        )
                         if (obj.optBoolean("user", false)) {
                             val refMode = if (obj.optString("ref", state.settings.abRefMode.wireValue) == AuraCalMode.CURRENT.wireValue) {
                                 AuraCalMode.CURRENT

@@ -36,6 +36,9 @@ class OnnxNpuStemBackend {
     var isNpuAccelerated: Boolean = false
         private set
 
+    @Volatile
+    private var consecutiveRuntimeErrors: Int = 0
+
     // Pre-allocated direct buffers for zero-copy ONNX Runtime tensor wrapping on worker thread
     private val featBuf: FloatBuffer = ByteBuffer
         .allocateDirect(AuraStemNetWeights.IN_DIM * 4)
@@ -66,15 +69,16 @@ class OnnxNpuStemBackend {
     fun initializeFromBytes(modelBytes: ByteArray): Boolean {
         if (ortSession != null) return true
         val env = runCatching { OrtEnvironment.getEnvironment() }.getOrNull() ?: return false
+        consecutiveRuntimeErrors = 0
 
         // 1. Try NNAPI Execution Provider (Qualcomm Hexagon NPU / GPU on Tab S8 Ultra)
         val nnapiSession = runCatching {
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(1)
-                addNnapi(EnumSet.noneOf(NNAPIFlags::class.java))
+            OrtSession.SessionOptions().use { opts ->
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                opts.setIntraOpNumThreads(1)
+                opts.addNnapi(EnumSet.noneOf(NNAPIFlags::class.java))
+                env.createSession(modelBytes, opts)
             }
-            env.createSession(modelBytes, opts)
         }.getOrNull()
         if (nnapiSession != null) {
             ortEnv = env
@@ -86,12 +90,12 @@ class OnnxNpuStemBackend {
 
         // 2. Try XNNPACK Execution Provider (ARM NEON INT8/FP32 fast path)
         val xnnSession = runCatching {
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(1)
-                addXnnpack(mapOf("intra_op_num_threads" to "1"))
+            OrtSession.SessionOptions().use { opts ->
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                opts.setIntraOpNumThreads(1)
+                opts.addXnnpack(mapOf("intra_op_num_threads" to "1"))
+                env.createSession(modelBytes, opts)
             }
-            env.createSession(modelBytes, opts)
         }.getOrNull()
         if (xnnSession != null) {
             ortEnv = env
@@ -103,11 +107,11 @@ class OnnxNpuStemBackend {
 
         // 3. Try ONNX Runtime CPU Execution Provider
         val cpuSession = runCatching {
-            val opts = OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(1)
+            OrtSession.SessionOptions().use { opts ->
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                opts.setIntraOpNumThreads(1)
+                env.createSession(modelBytes, opts)
             }
-            env.createSession(modelBytes, opts)
         }.getOrNull()
         if (cpuSession != null) {
             ortEnv = env
@@ -163,9 +167,16 @@ class OnnxNpuStemBackend {
             }
         }.isSuccess
 
-        if (!ok) {
-            // Seamless resilience if NNAPI/ORT encounters a transient runtime error
+        if (ok) {
+            consecutiveRuntimeErrors = 0
+        } else {
+            // Seamless stateful handoff to bit-identical Kotlin INT8 kernel on transient NNAPI/ORT error
+            fallbackNet.setHiddenState(hState)
             fallbackNet.infer(features, outMasks)
+            fallbackNet.copyHiddenStateTo(hState)
+            if (++consecutiveRuntimeErrors >= MAX_CONSECUTIVE_ORT_ERRORS) {
+                close()
+            }
         }
     }
 
@@ -174,11 +185,13 @@ class OnnxNpuStemBackend {
         runCatching { ortSession?.close() }
         ortSession = null
         ortEnv = null
+        consecutiveRuntimeErrors = 0
         backendName = "INT8-Causal-CPU"
         isNpuAccelerated = false
     }
 
     companion object {
         const val DEFAULT_MODEL_ASSET = "aura/aura_stem4_int8.onnx"
+        private const val MAX_CONSECUTIVE_ORT_ERRORS = 3
     }
 }

@@ -98,9 +98,14 @@ class CausalStemNetInt8 {
         hState.fill(0f)
     }
 
-    /** Copies the current 32-dim causal GRU state into [dst] (for ONNX parity testing). */
+    /** Copies the current 32-dim causal GRU state into [dst] (for ONNX parity testing & fallback handoff). */
     fun copyHiddenStateTo(dst: FloatArray) {
         System.arraycopy(hState, 0, dst, 0, hidDim)
+    }
+
+    /** Restores the 32-dim causal GRU state from [src] without heap allocation (used on ONNX runtime fallback). */
+    fun setHiddenState(src: FloatArray) {
+        System.arraycopy(src, 0, hState, 0, hidDim)
     }
 
     /**
