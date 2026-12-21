@@ -244,4 +244,10 @@
     <string name="neural_4stem_badge_cpu">INT8 Causal</string>
     <string name="neural_4stem_badge_web">Worklet INT8</string>
     <string name="neural_4stem_latency_us">%1$d µs</string>
+    <string name="hud_objects_4d_label">Objets 4D</string>
+    <string name="cd_hud_objects_4d">Afficher ou masquer l’indicateur discret Objets 4D</string>
+    <string name="stem_voice_short">V</string>
+    <string name="stem_sfx_short">X</string>
+    <string name="stem_music_short">M</string>
+    <string name="stem_amb_short">A</string>
 </resources>

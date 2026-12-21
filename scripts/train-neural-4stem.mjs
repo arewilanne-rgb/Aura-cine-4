@@ -33,7 +33,7 @@ const HOP = 256;
 const HALF = FFT_N >> 1;
 
 const IN_DIM = 56;
-const HID_DIM = 32;
+const HID_DIM = 48;
 const BANDS = 16;
 const STEMS = 4; // 0: Voice, 1: SFX, 2: Orchestra/Music, 3: Ambience/Rain/Crowd
 const OUT_DIM = BANDS * STEMS; // 64
@@ -54,8 +54,8 @@ function mkRng(seed = 20261220) {
   };
 }
 
-// Dual-resolution radix-2 FFT contexts: 512/256 (WebView Worklet) & 1024/512 (Android Kotlin STFT @ 48 kHz)
-function makeStftCtx(fftN) {
+// Dual-resolution radix-2 FFT contexts: 512/256 (WebView Worklet, aCoh=32ms) & 1024/512 (Android Kotlin STFT @ 48 kHz, aCoh=56ms)
+function makeStftCtx(fftN, cohTau = 0.032) {
   const half = fftN >> 1;
   const hop = half;
   const br = new Uint16Array(fftN);
@@ -85,10 +85,10 @@ function makeStftCtx(fftN) {
       }
     }
   }
-  return { fftN, hop, half, br, cos, sin, win, binBand };
+  return { fftN, hop, half, cohTau, br, cos, sin, win, binBand };
 }
-const STFT_512 = makeStftCtx(512);
-const STFT_1024 = makeStftCtx(1024);
+const STFT_512 = makeStftCtx(512, 0.032);
+const STFT_1024 = makeStftCtx(1024, 0.056);
 
 function fftStereo(re, im, ctx = STFT_512) {
   const { fftN, half, br, cos, sin } = ctx;
@@ -474,7 +474,7 @@ function extractSequence(stemsLR, mixL, mixR, ctx = STFT_512) {
   const prevBandE = new Float64Array(BANDS);
   const pll = new Float64Array(half), prr = new Float64Array(half);
   const plrRe = new Float64Array(half), plrIm = new Float64Array(half);
-  const aCoh = Math.exp(-(hop / FS) / 0.032), bCoh = 1 - aCoh;
+  const aCoh = Math.exp(-(hop / FS) / (ctx.cohTau || 0.032)), bCoh = 1 - aCoh;
   let syllFast = 0, syllSlow = 0, syllMod = 0;
   let envFast = 0, envSlow = 0;
   const aSyllF = 1 - Math.exp(-(hop / FS) / 0.018);
@@ -663,14 +663,14 @@ function buildDataset(numSeq, seed) {
     if (r < 0.24) {
       active[i % 4] = true;
     } else if (r < 0.48) {
-      // Equal hard pairs: Voice+Music, Voice+SFX, SFX+Music, Voice+Amb, Music+Amb, SFX+Amb
-      const pairs = [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3]];
+      // Equal hard pairs with extra Voice+Music/SubBass anchor coverage
+      const pairs = [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3], [0, 2]];
       const pr = pairs[i % pairs.length];
       active[pr[0]] = true; active[pr[1]] = true;
       if (pr[0] === 0 && pr[1] === 2) {
         const rb = rng();
-        if (rb < 0.32) isPureBassPair = true;
-        else if (rb < 0.64) hasSubBass = true;
+        if (rb < 0.65) isPureBassPair = true;
+        else if (rb < 0.85) hasSubBass = true;
       }
     } else if (r < 0.72) {
       const drops = [3, 1, 2, 0]; // prioritize dropping Ambience (Voice+SFX+Music) so A never hallucinates
@@ -687,9 +687,11 @@ function buildDataset(numSeq, seed) {
     const globalGain = Math.pow(10, (-22 * rng()) / 20);
     const isPureMusic = active[2] && !active[0] && !active[1] && !active[3];
     const isPureSfx = active[1] && !active[0] && !active[2] && !active[3];
-    const musVar = (isPureMusic && rng() < 0.28) || isPureBassPair
+    const musVar = (isPureMusic && rng() < 0.24) || isPureBassPair
       ? 8
-      : (hasSubBass ? 9 + Math.floor(rng() * 3) : Math.floor(rng() * 12));
+      : (isPureMusic && rng() < 0.30)
+        ? 3
+        : (hasSubBass ? 9 + Math.floor(rng() * 3) : Math.floor(rng() * 12));
     const sfxVar = isDenseBattle
       ? (rng() < 0.35 ? 5 : rng() < 0.65 ? 4 : Math.floor(rng() * 4))
       : (isPureSfx && rng() < 0.40 ? 5 : Math.floor(rng() * 6));
@@ -710,12 +712,18 @@ function buildDataset(numSeq, seed) {
     }
     const mixL = new Float32Array(seqLenSamples);
     const mixR = new Float32Array(seqLenSamples);
+    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.25;
     for (let st = 0; st < STEMS; st++) {
       if (!stems[st].L) continue;
-      // Realistic cinema stem balance: keep Ambience varied & SFX clearly present in battles
+      // Realistic cinema stem balance: keep Ambience varied & SFX clearly present in battles,
+      // plus realistic soft-dialogue-under-loud-score/SFX mixes without ambience.
       const gScale = isDenseBattle
         ? (st === 3 ? (0.10 + rng() * 0.48) : st === 0 ? (0.55 + rng() * 0.95) : st === 1 ? (0.52 + rng() * 0.98) : (0.38 + rng() * 0.88))
-        : (st === 1 ? (0.50 + rng() * 1.00) : (0.40 + rng() * 1.00));
+        : isPureBassPair
+          ? (st === 0 ? (0.25 + rng() * 0.65) : (0.75 + rng() * 0.65))
+          : softVoiceMix
+            ? (st === 0 ? (0.28 + rng() * 0.28) : st === 1 ? (0.45 + rng() * 0.55) : (0.78 + rng() * 0.48))
+            : (st === 1 ? (0.50 + rng() * 1.00) : (0.40 + rng() * 1.00));
       const g = globalGain * gScale;
       const sl = stems[st].L, sr = stems[st].R;
       for (let n = 0; n < seqLenSamples; n++) {
@@ -1011,10 +1019,18 @@ function sampleRealMusic(pool, N, rng, forceBass = false) {
   const start = item.activeStarts[Math.floor(rng() * item.activeStarts.length)];
   const { L, R } = readRealSlice(item, start, N);
   const flip = rng() < 0.5;
-  const wide = item.isBachSolo && rng() < 0.45 ? 0.0 : (0.70 + rng() * 0.55); // include centered mono solo instruments
+  const wide = (item.isBachSolo && rng() < 0.45) || (forceBass && rng() < 0.40) ? 0.0 : (0.70 + rng() * 0.55);
+  const subOnly = forceBass && rng() < 0.25;
+  let lpL1 = 0, lpL2 = 0, lpR1 = 0, lpR2 = 0;
+  const aSub = 1 - Math.exp((-2 * Math.PI * 135) / FS);
   for (let i = 0; i < N; i++) {
-    const l = flip ? R[i] : L[i];
-    const r = flip ? L[i] : R[i];
+    let l = flip ? R[i] : L[i];
+    let r = flip ? L[i] : R[i];
+    if (subOnly) {
+      lpL1 += aSub * (l - lpL1); lpL2 += aSub * (lpL1 - lpL2);
+      lpR1 += aSub * (r - lpR1); lpR2 += aSub * (lpR1 - lpR2);
+      l = lpL2 * 1.45; r = lpR2 * 1.45;
+    }
     const mid = 0.5 * (l + r);
     const sid = 0.5 * (l - r) * wide;
     L[i] = mid + sid;
@@ -1083,11 +1099,14 @@ function buildRealDataset(pool, numSeq, seed) {
     ];
     const mixL = new Float32Array(seqLenSamples);
     const mixR = new Float32Array(seqLenSamples);
+    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.25;
     for (let st = 0; st < STEMS; st++) {
       if (!stems[st].L) continue;
       const gScale = isDenseBattle
         ? (st === 3 ? (0.14 + rng() * 0.48) : st === 0 ? (0.55 + rng() * 0.95) : st === 1 ? (0.50 + rng() * 0.95) : (0.40 + rng() * 0.88))
-        : (st === 1 ? (0.48 + rng() * 1.00) : (0.42 + rng() * 0.98));
+        : softVoiceMix
+          ? (st === 0 ? (0.28 + rng() * 0.28) : st === 1 ? (0.45 + rng() * 0.55) : (0.78 + rng() * 0.48))
+          : (st === 1 ? (0.48 + rng() * 1.00) : (0.42 + rng() * 0.98));
       const g = globalGain * gScale;
       const sl = stems[st].L, sr = stems[st].R;
       for (let n = 0; n < seqLenSamples; n++) {
@@ -1314,10 +1333,14 @@ function trainSequence(model, seq) {
   const dx1Pre = new Float32Array(HID_DIM);
   const scaleT = 1 / (T * BANDS);
   const postW = 1.00; // global stem posterior gradient weight
-  const absHallW = 0.78; // extra penalty for hallucinating absent stems
-  const stemRecallW = REAL_DATA_DIR ? [1.48, 1.24, 1.05, 0.82] : [1.05, 1.32, 0.98, 0.92];
+  const absHallW = 1.35; // extra penalty for hallucinating absent stems in global posterior
+  const stemRecallW = REAL_DATA_DIR ? [1.46, 1.26, 1.16, 0.66] : [1.05, 1.32, 1.06, 0.84];
+  const bandRecallW = REAL_DATA_DIR ? [1.38, 1.14, 1.14, 0.76] : [1.05, 1.10, 1.04, 0.94];
+  const bandHallW = REAL_DATA_DIR ? [1.22, 1.25, 1.00, 3.00] : [0.80, 0.90, 0.80, 1.40];
   const predStem = new Float32Array(STEMS);
   const dPost = new Float32Array(STEMS);
+  const aTgt = new Float32Array(STEMS);
+  const dHall = new Float32Array(STEMS);
   for (let t = T - 1; t >= 0; t--) {
     const st = cache[t];
     const tgt = seq.targets[t];
@@ -1340,11 +1363,22 @@ function trainSequence(model, seq) {
       const bsb = bs[b];
       const o = b * STEMS;
       // Jacobian of softmax for global posterior term: p_s * (dPost_s - sum_k p_k * dPost_k)
-      let dotP = 0;
-      for (let s = 0; s < STEMS; s++) dotP += st.probs[o + s] * dPost[s];
+      // Plus unbiased asymmetric per-band CE weighting & exact zero-sum per-band absent-stem suppression
+      let dotP = 0, sumAT = 0, dotHall = 0;
+      for (let s = 0; s < STEMS; s++) {
+        const p = st.probs[o + s], ts = tgt[o + s];
+        dotP += p * dPost[s];
+        const bw = (ts > 0.05 && p < ts) ? bandRecallW[s] : 1.0;
+        const at = bw * ts;
+        aTgt[s] = at;
+        sumAT += at;
+        const dhVal = (gs[s] < 0.005 && ts < 0.005 && p > 0.005) ? bandHallW[s] * p : 0;
+        dHall[s] = dhVal;
+        dotHall += p * dhVal;
+      }
       for (let s = 0; s < STEMS; s++) {
         const p = st.probs[o + s];
-        const g = w * (p - tgt[o + s]) + bsb * p * (dPost[s] - dotP);
+        const g = w * (sumAT * p - aTgt[s] + p * (dHall[s] - dotHall)) + bsb * p * (dPost[s] - dotP);
         dLogits[o + s] = g;
         model.b_out.grad[o + s] += g;
       }
@@ -1403,7 +1437,7 @@ function trainSequence(model, seq) {
   return { loss: loss / (T * BANDS), mae: maeSum / maeCnt };
 }
 
-function stepAdam(model, lr, stepNum, batchSize, weightDecay = 1e-4) {
+function stepAdam(model, lr, stepNum, batchSize, weightDecay = 3.5e-4) {
   const b1 = 0.9, b2 = 0.999, eps = 1e-8;
   const bc1 = 1 - Math.pow(b1, stepNum);
   const bc2 = 1 - Math.pow(b2, stepNum);
@@ -1767,19 +1801,22 @@ const resIdx = cliArgs.indexOf("--resume-json");
 const RESUME_JSON_PATH = resIdx >= 0 && cliArgs[resIdx + 1] ? cliArgs[resIdx + 1] : null;
 const lrIdx = cliArgs.indexOf("--lr");
 const CLI_LR = lrIdx >= 0 && cliArgs[lrIdx + 1] ? Number(cliArgs[lrIdx + 1]) : null;
+const seedIdx = cliArgs.indexOf("--seed");
+const CLI_SEED = seedIdx >= 0 && cliArgs[seedIdx + 1] ? Number(cliArgs[seedIdx + 1]) : 202621;
+let anchorSeqs = null;
 
 if (REAL_DATA_DIR) {
-  console.log("\n=== Training AuraStemNet-v2 (Real Audio Hybrid: 69% Real / 31% Acoustic Anchors) ===");
-  const realTrainSeqs = buildRealDataset(realTrainPool, 1080, 202621);
-  const anchorSeqs = buildDataset(480, 202612);
+  console.log("\n=== Training AuraStemNet-v3 (H=48 Real Audio Hybrid: 66% Real / 34% Acoustic Anchors) ===");
+  const realTrainSeqs = buildRealDataset(realTrainPool, 1080, CLI_SEED);
+  anchorSeqs = buildDataset(560, CLI_SEED - 9);
   trainSeqs = realTrainSeqs.concat(anchorSeqs);
   EPOCHS = CLI_EPOCHS || (RESUME_JSON_PATH ? 14 : 36);
   BASE_LR = CLI_LR || (RESUME_JSON_PATH ? 0.0045 : 0.011);
-  TRAINING_CORPUS = "EARS-48k + ESC-50 + MUSDB18-7 + Bach10 (69% real / 31% anchor)";
+  TRAINING_CORPUS = "EARS-48k + ESC-50 + MUSDB18-7 + Bach10 (69% real / 31% anchor, refreshed)";
   console.log(`Dataset ready in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} [${realTrainSeqs.length} real + ${anchorSeqs.length} anchors], realVal=${realValSeqs.length}, synthVal=${synthValSeqs.length}, resume=${RESUME_JSON_PATH || "scratch"})`);
 } else {
-  console.log("=== Training AuraStemNet-v2.1 (Causal INT8 4-Stem Separator — Balanced Multi-Stem + Cinema Boom Curriculum) ===");
-  trainSeqs = buildDataset(800, 202612);
+  console.log("=== Training AuraStemNet-v3 (Causal INT8 4-Stem Separator — Balanced Multi-Stem + Cinema Boom Curriculum) ===");
+  trainSeqs = buildDataset(800, CLI_SEED);
   EPOCHS = CLI_EPOCHS || 42;
   BASE_LR = CLI_LR || (RESUME_JSON_PATH ? 0.0045 : 0.011);
   TRAINING_CORPUS = "synthetic";
@@ -1787,17 +1824,6 @@ if (REAL_DATA_DIR) {
 }
 
 const model = initModel(2026);
-if (RESUME_JSON_PATH) {
-  const { model: loaded } = loadModelFromJson(RESUME_JSON_PATH);
-  for (const [k, p] of Object.entries(model)) {
-    p.data.set(loaded[k].data);
-  }
-  console.log(`Loaded warm-start weights from ${RESUME_JSON_PATH}`);
-}
-const BATCH = 16;
-let stepNum = 0;
-const rngShuffle = mkRng(12345);
-const idxArr = trainSeqs.map((_, i) => i);
 let bestScore = Infinity;
 let bestSnapshot = null;
 
@@ -1809,7 +1835,26 @@ function cloneWeights(m) {
   return copy;
 }
 
+if (RESUME_JSON_PATH) {
+  const { model: loaded } = loadModelFromJson(RESUME_JSON_PATH);
+  for (const [k, p] of Object.entries(model)) {
+    p.data.set(loaded[k].data);
+  }
+  const initSynth = evaluateModel(model, synthValSeqs);
+  const initReal = realValSeqs ? evaluateModel(model, realValSeqs) : null;
+  const initCombo = initReal ? (0.75 * evalScore(initReal) + 0.25 * evalScore(initSynth)) : evalScore(initSynth);
+  console.log(`Loaded warm-start weights from ${RESUME_JSON_PATH} (init combo=${initCombo.toFixed(4)})`);
+}
+const BATCH = 16;
+let stepNum = 0;
+const rngShuffle = mkRng(12345 + (CLI_SEED & 0xffff));
+const idxArr = trainSeqs.map((_, i) => i);
+
 for (let ep = 1; ep <= EPOCHS; ep++) {
+  if (REAL_DATA_DIR && ep > 1 && (ep - 1) % 7 === 0) {
+    const freshReal = buildRealDataset(realTrainPool, 1080, CLI_SEED + ep * 131);
+    trainSeqs = freshReal.concat(anchorSeqs);
+  }
   for (let i = idxArr.length - 1; i > 0; i--) {
     const j = Math.floor(rngShuffle() * (i + 1));
     const tmp = idxArr[i]; idxArr[i] = idxArr[j]; idxArr[j] = tmp;
@@ -1907,7 +1952,7 @@ if (int8RealVal) {
 }
 const jsonOut = {
   model: "AuraStemNetV1_CausalInt8",
-  version: REAL_DATA_DIR ? "2.0.0-real" : "1.0.0",
+  version: REAL_DATA_DIR ? "3.0.0-real" : "1.0.0",
   trainingCorpus: TRAINING_CORPUS,
   quantization: "INT8_SYMMETRIC_PER_TENSOR",
   onnxOpset: 15,
@@ -1946,7 +1991,7 @@ const ktCode = `package com.example.player.dsp
  * Generated by \`scripts/train-neural-4stem.mjs\` and bit-identical to \`assets/aura/aura_stem4_int8.onnx\`.
  *
  * Corpus: ${TRAINING_CORPUS}.
- * Architecture: Linear(56->32, Tanh) -> Causal GRU(32) -> Linear(32->64) -> 16-band x 4-stem Softmax.
+ * Architecture: Linear(${IN_DIM}->${HID_DIM}, Tanh) -> Causal GRU(${HID_DIM}) -> Linear(${HID_DIM}->${OUT_DIM}) -> 16-band x 4-stem Softmax.
  * ${valSummaryLine}
  */
 internal object AuraStemNetWeights {
@@ -1985,11 +2030,11 @@ const workletPath = path.join(ROOT, "app/src/main/assets/aura/03-worklet-immersi
 let workletSrc = fs.readFileSync(workletPath, "utf8");
 const scalesJs = Array.from(scales).map((v) => Number(v.toPrecision(7))).join(",");
 const biasScaleJs = Number(biasScale.toPrecision(7));
-const modelRe = /(scales:Object\.freeze\(\[)[^\]]*(\]\),\s*\n\s*biasScale:)[^,]*(,\s*\n\s*wB64:")[^"]*(",\s*\n\s*bB64:")[^"]*(")/;
+const modelRe = /(hidDim:)\d+(,\s*\n\s*bandEdges:[\s\S]*?scales:Object\.freeze\(\[)[^\]]*(\]\),\s*\n\s*biasScale:)[^,]*(,\s*\n\s*wB64:")[^"]*(",\s*\n\s*bB64:")[^"]*(")/;
 if (!modelRe.test(workletSrc)) {
   throw new Error("Could not locate NEURAL4STEM_MODEL block in 03-worklet-immersion.js");
 }
-workletSrc = workletSrc.replace(modelRe, `$1${scalesJs}$2${biasScaleJs}$3${weightsB64}$4${biasB64}$5`);
+workletSrc = workletSrc.replace(modelRe, `$1${HID_DIM}$2${scalesJs}$3${biasScaleJs}$4${weightsB64}$5${biasB64}$6`);
 fs.writeFileSync(workletPath, workletSrc, "utf8");
 console.log(`Synced WebView weights: ${path.relative(ROOT, workletPath)}`);
 console.log("Done!");

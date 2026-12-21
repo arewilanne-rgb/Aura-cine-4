@@ -480,7 +480,23 @@ class Spatial : DspStage {
         } else {
             0.0
         }
-        val effMusicBloom = max(frame.musicPureScore, 0.85 * musicPure)
+        val sfxEff = if (isNextOrCustom) max(sfxPure, l10.SIMULT_BLEND * frame.stemSfxSimult) else 0.0
+        val ambDomeEff = if (isNextOrCustom) {
+            max(ambPure * frame.stemAmbMaskDome, l10.SIMULT_BLEND * frame.stemAmbDomeSimult * sidePresent * quietGate)
+        } else {
+            0.0
+        }
+        val ambDiffEff = if (isNextOrCustom) {
+            max(ambPure * frame.stemAmbMaskDiffuse, 0.55 * l10.SIMULT_BLEND * frame.stemAmbDiffSimult * sidePresent * quietGate)
+        } else {
+            0.0
+        }
+        val musicEff = if (isNextOrCustom) {
+            max(musicPure, 0.50 * l10.SIMULT_BLEND * frame.stemMusicSimult * smoothStep(0.08, 0.35, frame.stftOrchComplex))
+        } else {
+            0.0
+        }
+        val effMusicBloom = max(frame.musicPureScore, 0.85 * musicEff)
         // [BOOST+ Piste 1] Dynamic Stage Bloom: progressively opens Plan 3 diffuse (+13%) & aerial dome (+14%) on rising non-dialogue music climaxes, closes gently on dialogue
         val dlgBloomBlock = vocGate * (1.0 - 0.85 * effMusicBloom)
         val sbTgt = if (isNextOrCustom) {
@@ -495,7 +511,7 @@ class Spatial : DspStage {
         val sbAlpha = if (sbTgt > stageBloomSm) stageBloomAtk else if (dlgBloomBlock > 0.25) stageBloomDlgRel else stageBloomRel
         stageBloomSm += sbAlpha * (sbTgt - stageBloomSm)
         frame.stageBloom = if (isNextOrCustom) stageBloomSm else 0.0
-        val musicBloomFree = 1.0 + l10.MUSIC_STAGE_BLOOM_BOOST * musicPure
+        val musicBloomFree = 1.0 + l10.MUSIC_STAGE_BLOOM_BOOST * musicEff
         val stageBloomPlan3Mul = if (isNextOrCustom) (1.0 + l5.STAGE_BLOOM_PLAN3_MAX * stageBloomSm * musicBloomFree) else 1.0
         val stageBloomDomeMul = if (isNextOrCustom) (1.0 + l5.STAGE_BLOOM_DOME_MAX * stageBloomSm * musicBloomFree) else 1.0
         val midSeedMul = if (isNextOrCustom) (1.0 - 0.92 * vocGate) * 0.08 * sidePresent else 0.16
@@ -573,7 +589,7 @@ class Spatial : DspStage {
             rearShadowLpR += activeRearA * (rRawR - rearShadowLpR)
             val rContourL = rearBlauertContour.processL(rearShadowLpL)
             val rContourR = rearBlauertContour.processR(rearShadowLpR)
-            val ambRearMul = 1.0 + 0.18 * ambPure * frame.stemAmbMaskDiffuse
+            val ambRearMul = 1.0 + 0.18 * ambDiffEff
             val rScale = frame.rearMixSm * respAmbMul * stageBloomPlan3Mul * ambRearMul * quietGate * (1.0 - l5.REAR_VOC_DUCK * vocGate) * (1.0 + 0.10 * musicDepthOpen)
             rearSigL = rScale * (0.65 * rearShadowLpL + 0.35 * rContourL)
             rearSigR = rScale * (0.65 * rearShadowLpR + 0.35 * rContourR)
@@ -595,7 +611,7 @@ class Spatial : DspStage {
             val activeDomeA = if (isNextOrCustom) domeHpANext else if (spkNext) domeHpASpk else domeHpA
             domeLpL += activeDomeA * (dRawL - domeLpL)
             domeLpR += activeDomeA * (dRawR - domeLpR)
-            val ambDomeMul = 1.0 + l10.AMB_DOME_ROUTE_BOOST * ambPure * frame.stemAmbMaskDome
+            val ambDomeMul = 1.0 + l10.AMB_DOME_ROUTE_BOOST * ambDomeEff
             val dScale = frame.domeMixSm * respAmbMul * stageBloomDomeMul * ambDomeMul * quietGate * (1.0 - l5.DOME_VOC_DUCK * vocGate)
             var dHpL = dRawL - domeLpL
             var dHpR = dRawR - domeLpR
@@ -674,7 +690,7 @@ class Spatial : DspStage {
             val h0 = b0 + b4; val h1 = b1 + b5; val h2 = b2 + b6; val h3 = b3 + b7
             val h4 = b0 - b4; val h5 = b1 - b5; val h6 = b2 - b6; val h7 = b3 - b7
 
-            val nsHallOpen = (musicDepthOpen + 0.65 * ambPure * frame.stemAmbMaskDiffuse + 0.55 * musicPure).coerceIn(0.0, 1.0) * (1.0 - smoothStep(0.18, 0.55, vocGate))
+            val nsHallOpen = (musicDepthOpen + 0.65 * ambDiffEff + 0.55 * musicEff).coerceIn(0.0, 1.0) * (1.0 - smoothStep(0.18, 0.55, vocGate))
             val fb = (frame.look.fdnFb * (1.05 + 0.35 * nsHallOpen) + 0.08 * nsHallOpen).coerceAtMost(l5.FDN_FB_CAP) * dlgPriorityMul * fdnFade
             val fb8 = fb * INV_SQRT_8
             fdnBuf0[fdnW] = (0.66 * diffY + h0 * fb8).toFloat()
@@ -687,10 +703,9 @@ class Spatial : DspStage {
             fdnBuf7[fdnW] = (-0.50 * diffY + h7 * fb8).toFloat()
 
             // Exact RMS-matched stereo decorrelated tap summation (+/-0.1 dB vs 4x4)
-            // [LOOP 10] Stem 2 (Pure SFX) -> lateral ER projection; Stem 4 (Pure Ambience/Rain/Crowd) -> direct 8x8 FDN routing
-            val ambFdnMask = ambPure * frame.stemAmbMaskDiffuse
-            val ambFdnMul = 1.0 + l10.AMB_FDN_ROUTE_BOOST * ambFdnMask
-            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
+            // [LOOP 10] Stem 2 (Pure/Simultaneous SFX) -> lateral ER projection; Stem 4 (Pure/Simultaneous Ambience) -> direct 8x8 FDN routing
+            val ambFdnMul = 1.0 + l10.AMB_FDN_ROUTE_BOOST * ambDiffEff
+            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2 + fdnLp4 + fdnLp6) * ambFdnMul
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3 + fdnLp5 + fdnLp7) * ambFdnMul
             val fdnWgt = (0.42 + 0.12 * musicDepthOpen) * fdnFade
@@ -706,7 +721,7 @@ class Spatial : DspStage {
                 fdnLp4 *= 0.96; fdnLp5 *= 0.96; fdnLp6 *= 0.96; fdnLp7 *= 0.96
                 fdnDiffX1 *= 0.96; fdnDiffY1 *= 0.96
             }
-            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
+            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
             rL = earlyRefL * sfxErMul * effRoomMix * dlgPriorityMul
             rR = earlyRefR * sfxErMul * effRoomMix * dlgPriorityMul
         }
@@ -771,8 +786,8 @@ class Spatial : DspStage {
         xtcSplitLpState += xtcSplitA * (sideForXtc - xtcSplitLpState)
         val sideLo = xtcSplitLpState
         val sideHi = sideForXtc - sideLo
-        // [LOOP 10] Stem 2 (Pure SFX) -> aggressive off-screen Dual-Band XTC projection (0% voice/orchestra touch)
-        val sfxXtcMul = 1.0 + l10.SFX_XTC_PROJ_BOOST * sfxPure
+        // [LOOP 10] Stem 2 (Pure/Simultaneous SFX) -> aggressive off-screen Dual-Band XTC projection (0% voice/orchestra touch)
+        val sfxXtcMul = 1.0 + l10.SFX_XTC_PROJ_BOOST * sfxEff
         val effXtcMix = (frame.xtcMixSm * frame.xtcCpuFade * respXtcMul * sfxXtcMul * quietGate).coerceAtMost(l5.XTC_EFF_MIX_CAP)
         val xtcAddL: Double
         val xtcAddR: Double
@@ -837,7 +852,7 @@ class Spatial : DspStage {
             val hp2 = hp1 - xtcPresHpLp2
             xtcPresAirLp1 += xtcPresAirA * (hp2 - xtcPresAirLp1)
             xtcPresAirLp2 += xtcPresAirA * (xtcPresAirLp1 - xtcPresAirLp2)
-            val hiProj = 2.05 * effXtcMix * (1.0 + 0.42 * sfxPure * (0.60 + 0.40 * frame.stemSfxCrack)) * vocScale * hiFade * xtcPresAirLp2
+            val hiProj = 2.05 * effXtcMix * (1.0 + 0.42 * sfxEff * (0.60 + 0.40 * frame.stemSfxCrack)) * vocScale * hiFade * xtcPresAirLp2
             val bandHiL = satHiL + hiProj * frame.xtcIldHiL
             val bandHiR = satHiR - hiProj * frame.xtcIldHiR
 

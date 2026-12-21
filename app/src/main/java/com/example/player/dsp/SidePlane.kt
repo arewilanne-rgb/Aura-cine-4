@@ -252,10 +252,11 @@ class SidePlane : DspStage {
             val trFloor = ((sideTrFast - 0.006) / 0.016).coerceIn(0.0, 1.0)
             val trInst = trRatio * trFloor * frame.riserVeto * frame.quietFloorGate * (1.0 - 0.20 * vocGate)
             sideTrAtt = if (trInst > sideTrAtt) trInst else sideTrAtt * sideTrDec
-            // [LOOP 10] Stem 2 (Pure SFX) selective lateral micro-transient lift driven by high-band crack mask (0% voice/orchestra touch)
+            // [LOOP 10] Stem 2 (Pure or Simultaneous per-band SFX) selective lateral micro-transient lift (0% voice/orchestra touch)
             val sfxPure = frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) *
                 (0.50 * frame.stemSfxMaskHi + 0.50 * frame.stemSfxCrack)
-            val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
+            val sfxEff = maxOf(sfxPure, l10.SIMULT_BLEND * frame.stemSfxSimult)
+            val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
             val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * sfxMicroMul * (1.0 / (1.0 + 1.2 * sideTrFast))
 
             val aSideVoc = abs(sideVocBand)
@@ -294,7 +295,7 @@ class SidePlane : DspStage {
 
             val offCenterPanMatch = 1.0 + 0.38 * offCenterVocW
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
-            val airSfxLift = 1.0 + 0.16 * sfxPure * frame.stemSfxCrack
+            val airSfxLift = 1.0 + 0.16 * sfxEff * frame.stemSfxCrack
             sideOut = (sideWarmLow + (sideVocShaped * offCenterPanMatch + sideAirHigh * airSfxLift) * sideMicroLift) * sfWidthMul
         } else {
             vocSplit1Lp *= 0.98

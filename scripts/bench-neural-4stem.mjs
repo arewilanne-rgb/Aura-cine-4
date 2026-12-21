@@ -154,6 +154,7 @@ function runWorklet(sig, opts = {}) {
 
   let sV = 0, sX = 0, sM = 0, sA = 0, dlgSum = 0, cnt = 0, actCnt = 0;
   let aV = 0, aX = 0, aM = 0, aA = 0;
+  let simX = 0, simD = 0, simMaxX = 0, simMaxD = 0;
   const startBlk = Math.floor((N / BLK) / 3);
   for (let pos = 0, b = 0; pos + BLK <= N; pos += BLK, b++) {
     inL.set(sig.L.subarray(pos, pos + BLK));
@@ -166,6 +167,12 @@ function runWorklet(sig, opts = {}) {
       sX += w.stemSfx;
       sM += w.stemMusic;
       sA += w.stemAmb;
+      const sx = w.nsSfxSimult || 0;
+      const sd = w.nsAmbDomeSimult || 0;
+      simX += sx;
+      simD += sd;
+      if (sx > simMaxX) simMaxX = sx;
+      if (sd > simMaxD) simMaxD = sd;
       dlgSum += w.dlgConf;
       cnt++;
       if (w.stemVoice + w.stemSfx + w.stemMusic + w.stemAmb > 0.25) {
@@ -184,6 +191,7 @@ function runWorklet(sig, opts = {}) {
     outR,
     stems: { voice: sV * inv, sfx: sX * inv, music: sM * inv, amb: sA * inv },
     activeStems: { voice: aV * aInv, sfx: aX * aInv, music: aM * aInv, amb: aA * aInv },
+    simult: { sfxAvg: simX * inv, domeAvg: simD * inv, sfxMax: simMaxX, domeMax: simMaxD },
     avgDlg: dlgSum * inv,
     worklet: w,
   };
@@ -542,6 +550,29 @@ check(
     "16e. 4-Stem + Bass tracks all 4 simultaneous stems accurately",
     r4B.mae < 0.10 && r4B.pr[0] > 0.06 && r4B.pr[1] > 0.05 && r4B.pr[2] > 0.40 && r4B.pr[3] > 0.15,
     `MAE=${r4B.mae.toFixed(3)} GT=${r4B.gt.map(x => x.toFixed(2)).join("/")} PR=${r4B.pr.map(x => x.toFixed(2)).join("/")}`,
+  );
+}
+
+// 17. Simultaneous per-band 3D object routing: Centered Dialogue + Lateral SFX + Overhead Rain
+{
+  const N_SIM = Math.round(FS * 1.6);
+  const startSim = Math.round(FS * 0.45);
+  const sV = genVoice(N_SIM, 0.20);
+  const sX = genSfx(N_SIM, 0.24);
+  const sA = genAmbience(N_SIM, 0.16);
+  const sigSim = {
+    L: Float32Array.from(sV.L, (v, i) => Math.max(-0.95, Math.min(0.95, v + sX.L[i] + sA.L[i]))),
+    R: Float32Array.from(sV.R, (v, i) => Math.max(-0.95, Math.min(0.95, v + sX.R[i] + sA.R[i]))),
+  };
+  const rSimNext = runWorklet(sigSim, { mode: "next" });
+  const rSimV66 = runWorklet(sigSim, { mode: "v66" });
+  const simSideRatio = sideRms(rSimNext.outL, rSimNext.outR, startSim) / (sideRms(rSimV66.outL, rSimV66.outR, startSim) + 1e-12);
+  const v66SimZero = (rSimV66.simult.sfxMax === 0 && rSimV66.simult.domeMax === 0);
+  const monoVoiceSimZero = (rVoice.simult.sfxMax < 0.01 && rVoice.simult.domeMax < 0.01);
+  check(
+    "17. Simultaneous 3D routing (Voice + Lateral SFX + Overhead Rain without mutual collapse)",
+    rSimNext.avgDlg > 0.30 && rSimNext.simult.sfxMax > 0.15 && rSimNext.simult.domeAvg > 0.15 && simSideRatio > 1.08 && v66SimZero && monoVoiceSimZero,
+    `dlg=${rSimNext.avgDlg.toFixed(3)} sfxSimMax=${rSimNext.simult.sfxMax.toFixed(3)} domeSimAvg=${rSimNext.simult.domeAvg.toFixed(3)} sideRatio=${simSideRatio.toFixed(3)}x monoZero=${monoVoiceSimZero} v66Zero=${v66SimZero}`,
   );
 }
 

@@ -525,6 +525,7 @@ object DspTuning {
      *  4. Pure Ambience/Rain/Crowd -> Direct 8x8 Sylvester-Hadamard FDN & Blauert vertical overhead dome
      */
     object L10_Neural4Stem {
+        const val SIMULT_BLEND = 0.68
         const val VOICE_BATTLE_PROTECT_BOOST = 0.32
         const val VOICE_MICRO_ER_BOOST = 0.36
         const val SFX_XTC_PROJ_BOOST = 0.52

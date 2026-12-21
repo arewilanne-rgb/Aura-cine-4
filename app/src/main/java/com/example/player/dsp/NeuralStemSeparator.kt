@@ -95,6 +95,16 @@ class NeuralStemSeparator {
     var musicMaskHi: Double = 0.25
         private set
 
+    // Band-local simultaneous 3D object routing excitations (0..1; strictly excludes Band 0 <120 Hz)
+    var sfxSimult: Double = 0.0
+        private set
+    var ambDomeSimult: Double = 0.0
+        private set
+    var ambDiffSimult: Double = 0.0
+        private set
+    var musicSimult: Double = 0.0
+        private set
+
     // Hop-rate smoothing coefficients (fast attack cuts neural reaction latency ~50-61%)
     private var aAtk = 0.45
     private var aRel = 0.19
@@ -207,6 +217,10 @@ class NeuralStemSeparator {
         sfxMaskBody = 0.25
         musicMaskLoMid = 0.25
         musicMaskHi = 0.25
+        sfxSimult = 0.0
+        ambDomeSimult = 0.0
+        ambDiffSimult = 0.0
+        musicSimult = 0.0
         val newGen = resetGen.incrementAndGet()
         if (!workerRunning.get()) {
             // Safe to clear buffers directly when worker is not running
@@ -333,6 +347,52 @@ class NeuralStemSeparator {
         for (b in 7..13) mHiSum += masks[b * 4 + 2].toDouble()
         val mHi = (mHiSum / 7.0) * g
         musicMaskHi += (if (mHi > musicMaskHi) aAtk else aRel) * (mHi - musicMaskHi)
+
+        // Band-local simultaneous 3D excitations (strictly excludes Band 0 <120 Hz to protect sub-bass excursion)
+        var midHiE = 1e-18
+        var sxNum = 0.0
+        var adNum = 0.0
+        var adDen = 0.0
+        var afNum = 0.0
+        var msNum = 0.0
+        for (b in 1 until AuraStemNetWeights.BANDS) {
+            val w = bandEnergy[b].toDouble().coerceAtLeast(0.0) + 1e-12
+            val o = b * AuraStemNetWeights.STEMS
+            val p0 = masks[o].toDouble()
+            val p1 = masks[o + 1].toDouble()
+            val p2 = masks[o + 2].toDouble()
+            val p3 = masks[o + 3].toDouble()
+            midHiE += w
+            if (b in 3..14) {
+                val dx = p1 - 0.45 * p0 - 0.40 * p2
+                if (dx > 0.0) sxNum += w * dx
+            }
+            if (b in 10..15) {
+                val dd = p3 - 0.40 * p0 - 0.45 * p2
+                if (dd > 0.0) adNum += w * dd
+                adDen += w
+            }
+            if (b in 4..13) {
+                val df = p3 - 0.58 * p0 - 0.50 * p2
+                if (df > 0.0) afNum += w * df
+            }
+            if (b in 1..13) {
+                val dm = p2 - 0.60 * p0
+                if (dm > 0.0) msNum += w * dm
+            }
+        }
+        val panA = features[51].toDouble()
+        val diffR = features[52].toDouble()
+        val stereoSfxG = smoothStep(0.06, 0.22, if (panA > diffR) panA else diffR)
+        val stereoAmbG = smoothStep(0.08, 0.28, diffR)
+        val tSfxSim = (2.2 * (sxNum / midHiE)).coerceAtMost(1.0) * g * stereoSfxG
+        val tAmbDomeSim = (adNum / (adDen + 0.12 * midHiE + 1e-18)) * g * stereoAmbG
+        val tAmbDiffSim = (1.8 * (afNum / midHiE)).coerceAtMost(1.0) * g * stereoAmbG
+        val tMusSim = (1.6 * (msNum / midHiE)).coerceAtMost(1.0) * g * stereoAmbG
+        sfxSimult += (if (tSfxSim > sfxSimult) aSfxAtk else aSfxRel) * (tSfxSim - sfxSimult)
+        ambDomeSimult += (if (tAmbDomeSim > ambDomeSimult) aAtk else aRel) * (tAmbDomeSim - ambDomeSimult)
+        ambDiffSimult += (if (tAmbDiffSim > ambDiffSimult) aAtk else aRel) * (tAmbDiffSim - ambDiffSimult)
+        musicSimult += (if (tMusSim > musicSimult) aAtk else aRel) * (tMusSim - musicSimult)
     }
 
     /** Returns the latest soft mask [0..1] for [band] (0..15) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */

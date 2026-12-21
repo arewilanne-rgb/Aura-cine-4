@@ -10,16 +10,21 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +38,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +54,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -72,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,6 +174,13 @@ fun AuraNativeOfflinePlayerScreen(
     var subtitlesDisabled by remember(video.id) { mutableStateOf(false) }
     var speedIndex by remember(video.id) { mutableIntStateOf(1) } // 1.0x
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var showObjects4dHud by rememberSaveable { mutableStateOf(false) }
+    val isNeuralActiveMode = uiState.settings.calMode == AuraCalMode.NEXT ||
+        uiState.settings.calMode == AuraCalMode.CUSTOM
+    var hudStemVoice by remember { mutableFloatStateOf(0f) }
+    var hudStemSfx by remember { mutableFloatStateOf(0f) }
+    var hudStemMusic by remember { mutableFloatStateOf(0f) }
+    var hudStemAmb by remember { mutableFloatStateOf(0f) }
 
     // Cinema gesture overlay states
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
@@ -476,6 +491,24 @@ fun AuraNativeOfflinePlayerScreen(
                 onSaveProgress(video.id, if (finished) 0L else pos, dur)
             }
             delay(500L)
+        }
+    }
+
+    // Live 4-object HUD polling ONLY when user enables the discreet Objets 4D indicator in Next / Sur-Mesure
+    LaunchedEffect(showObjects4dHud, isNeuralActiveMode, dspProcessor) {
+        if (!showObjects4dHud || !isNeuralActiveMode) {
+            hudStemVoice = 0f
+            hudStemSfx = 0f
+            hudStemMusic = 0f
+            hudStemAmb = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            hudStemVoice = dspProcessor.lastStemVoice.coerceIn(0f, 1f)
+            hudStemSfx = dspProcessor.lastStemSfx.coerceIn(0f, 1f)
+            hudStemMusic = dspProcessor.lastStemMusic.coerceIn(0f, 1f)
+            hudStemAmb = dspProcessor.lastStemAmb.coerceIn(0f, 1f)
+            delay(120L)
         }
     }
 
@@ -884,6 +917,24 @@ fun AuraNativeOfflinePlayerScreen(
             }
         }
 
+        // Optional discreet 4-Object Neural Indicator (OFF by default, auto-hidden in v66 Pur / Actuel)
+        AnimatedVisibility(
+            visible = showObjects4dHud && isNeuralActiveMode && !isLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 66.dp, end = 12.dp),
+        ) {
+            NeuralObjects4dHudCapsule(
+                stemVoice = hudStemVoice,
+                stemSfx = hudStemSfx,
+                stemMusic = hudStemMusic,
+                stemAmb = hudStemAmb,
+            )
+        }
+
         // Full Cinema HUD Overlay (Top Bar, Center Transport, Bottom Timeline)
         AnimatedVisibility(
             visible = hudVisible && !isLocked,
@@ -1203,73 +1254,121 @@ fun AuraNativeOfflinePlayerScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .widthIn(min = maxWidth),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            // Playback speed cycle pill
-                            val currentSpeed = PLAYBACK_SPEEDS[speedIndex]
-                            PlayerControlPill(
-                                icon = Icons.Filled.Speed,
-                                label = String.format(Locale.FRANCE, "%.2g×", currentSpeed),
-                                onClick = {
-                                    speedIndex = (speedIndex + 1) % PLAYBACK_SPEEDS.size
-                                    exoPlayer.playbackParameters = PlaybackParameters(PLAYBACK_SPEEDS[speedIndex])
-                                    bumpHud()
-                                },
-                                testTag = "native_player_speed",
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                // Playback speed cycle pill
+                                val currentSpeed = PLAYBACK_SPEEDS[speedIndex]
+                                PlayerControlPill(
+                                    icon = Icons.Filled.Speed,
+                                    label = String.format(Locale.FRANCE, "%.2g×", currentSpeed),
+                                    onClick = {
+                                        speedIndex = (speedIndex + 1) % PLAYBACK_SPEEDS.size
+                                        exoPlayer.playbackParameters = PlaybackParameters(PLAYBACK_SPEEDS[speedIndex])
+                                        bumpHud()
+                                    },
+                                    testTag = "native_player_speed",
+                                )
 
-                            // Aspect ratio cycle pill
-                            val resizeLabel = when (resizeMode) {
-                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> stringResource(R.string.native_resize_fill)
-                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> stringResource(R.string.native_resize_zoom)
-                                else -> stringResource(R.string.native_resize_fit)
+                                // Aspect ratio cycle pill
+                                val resizeLabel = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> stringResource(R.string.native_resize_fill)
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> stringResource(R.string.native_resize_zoom)
+                                    else -> stringResource(R.string.native_resize_fit)
+                                }
+                                PlayerControlPill(
+                                    icon = Icons.Filled.AspectRatio,
+                                    label = resizeLabel,
+                                    onClick = {
+                                        resizeMode = when (resizeMode) {
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        }
+                                        bumpHud()
+                                    },
+                                    testTag = "native_player_resize",
+                                )
                             }
-                            PlayerControlPill(
-                                icon = Icons.Filled.AspectRatio,
-                                label = resizeLabel,
-                                onClick = {
-                                    resizeMode = when (resizeMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                    bumpHud()
-                                },
-                                testTag = "native_player_resize",
-                            )
-                        }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PlayerControlPill(
-                                icon = Icons.Filled.Lock,
-                                label = stringResource(R.string.native_lock),
-                                onClick = {
-                                    isLocked = true
-                                    hudVisible = false
-                                    showUnlockChip = true
-                                    unlockChipTick++
-                                },
-                                testTag = "native_player_lock",
-                            )
-                            PlayerControlPill(
-                                icon = Icons.Filled.Subtitles,
-                                label = stringResource(R.string.native_tracks_short),
-                                onClick = {
-                                    showTracksSheet = true
-                                    bumpHud()
-                                },
-                                testTag = "native_player_tracks",
-                            )
+                            Spacer(Modifier.width(12.dp))
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isNeuralActiveMode) {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (showObjects4dHud) {
+                                            colorScheme.primaryContainer.copy(alpha = 0.88f)
+                                        } else {
+                                            colorScheme.surfaceContainer.copy(alpha = 0.52f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (showObjects4dHud) colorScheme.primary else colorScheme.outlineVariant,
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .clickable {
+                                                showObjects4dHud = !showObjects4dHud
+                                                bumpHud()
+                                            }
+                                            .testTag("toggle_neural_objects_4d"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Memory,
+                                                contentDescription = stringResource(R.string.cd_hud_objects_4d),
+                                                tint = if (showObjects4dHud) colorScheme.primary else colorScheme.onSurface,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.hud_objects_4d_label),
+                                                style = typography.labelMedium,
+                                                color = if (showObjects4dHud) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                PlayerControlPill(
+                                    icon = Icons.Filled.Lock,
+                                    label = stringResource(R.string.native_lock),
+                                    onClick = {
+                                        isLocked = true
+                                        hudVisible = false
+                                        showUnlockChip = true
+                                        unlockChipTick++
+                                    },
+                                    testTag = "native_player_lock",
+                                )
+                                PlayerControlPill(
+                                    icon = Icons.Filled.Subtitles,
+                                    label = stringResource(R.string.native_tracks_short),
+                                    onClick = {
+                                        showTracksSheet = true
+                                        bumpHud()
+                                    },
+                                    testTag = "native_player_tracks",
+                                )
+                            }
                         }
                     }
                 }
@@ -1455,6 +1554,91 @@ private fun PlayerControlPill(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun NeuralObjects4dHudCapsule(
+    stemVoice: Float,
+    stemSfx: Float,
+    stemMusic: Float,
+    stemAmb: Float,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colorScheme.surfaceContainer.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = modifier.testTag("neural_objects_4d_indicator"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            NeuralObjects4dMiniBar(
+                label = stringResource(R.string.stem_voice_short),
+                value = stemVoice,
+                barColor = colorScheme.primary,
+            )
+            NeuralObjects4dMiniBar(
+                label = stringResource(R.string.stem_sfx_short),
+                value = stemSfx,
+                barColor = colorScheme.error,
+            )
+            NeuralObjects4dMiniBar(
+                label = stringResource(R.string.stem_music_short),
+                value = stemMusic,
+                barColor = colorScheme.secondary,
+            )
+            NeuralObjects4dMiniBar(
+                label = stringResource(R.string.stem_amb_short),
+                value = stemAmb,
+                barColor = colorScheme.tertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NeuralObjects4dMiniBar(
+    label: String,
+    value: Float,
+    barColor: Color,
+) {
+    val animated by animateFloatAsState(
+        targetValue = value.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = 280f, dampingRatio = 0.85f),
+        label = "hud_stem_bar_$label",
+    )
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(5.dp)
+                .height(18.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(trackColor),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height((18f * animated.coerceAtLeast(0.14f)).dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(barColor),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = barColor,
+            maxLines = 1,
+        )
     }
 }
 

@@ -260,8 +260,14 @@ class NeuralStemSeparatorTest {
 
         // Verify byte-for-byte presence of every INT8 weight tensor inside the ONNX binary protobuf
         val embeddedW = decodeBase64ForTest(AuraStemNetWeights.WEIGHTS_INT8_B64)
-        assertEquals("Total INT8 weights must equal 9,984 parameters", 9984, embeddedW.size)
-        val tensorSizes = intArrayOf(56 * 32, 32 * 32, 32 * 32, 32 * 32, 32 * 32, 32 * 32, 32 * 32, 32 * 64)
+        val hd = AuraStemNetWeights.HID_DIM
+        val expectedParams = AuraStemNetWeights.IN_DIM * hd + 6 * hd * hd + hd * AuraStemNetWeights.OUT_DIM
+        assertEquals("Total INT8 weights must equal $expectedParams parameters (HID_DIM=$hd)", expectedParams, embeddedW.size)
+        val tensorSizes = intArrayOf(
+            AuraStemNetWeights.IN_DIM * hd,
+            hd * hd, hd * hd, hd * hd, hd * hd, hd * hd, hd * hd,
+            hd * AuraStemNetWeights.OUT_DIM,
+        )
         var off = 0
         for ((idx, sz) in tensorSizes.withIndex()) {
             val slice = embeddedW.copyOfRange(off, off + sz)
@@ -727,6 +733,90 @@ class NeuralStemSeparatorTest {
             "4-Stem+Bass MAE must stay < 0.11 with all 4 stems active (MAE=$mae4b, GT=${gt4b.contentToString()}, PR=${pr4b.contentToString()})",
             mae4b < 0.11 && pr4b[0] > 0.06 && pr4b[1] > 0.05 && pr4b[2] > 0.40 && pr4b[3] > 0.15,
         )
+    }
+
+    @Test
+    fun simultaneousVoiceSfxAndOverheadRainRouteConcurrentlyWithoutCollapse() {
+        val frames = (fs * 1.6).toInt()
+        val start = (fs * 0.45).toInt()
+        val voice = genPureVoice(frames, gain = 0.20)
+        val sfx = genPureSfx(frames, gain = 0.24)
+        val rain = genPureAmbienceRain(frames, gain = 0.16)
+        val mix = FloatArray(frames * 2) { i -> (voice[i] + sfx[i] + rain[i]).coerceIn(-0.95f, 0.95f) }
+
+        // 1. Verify band-local simultaneous excitations trigger cleanly during Voice + Lateral SFX + Rain
+        val stft = StftDialogueAnalyzer().apply { prepare(fs) }
+        var maxSfxSim = 0.0
+        var sumDomeSim = 0.0
+        var cnt = 0
+        for (i in 0 until frames) {
+            stft.pushSample(
+                rawL = mix[i * 2].toDouble(),
+                rawR = mix[i * 2 + 1].toDouble(),
+                effPlaneSep = 1.0,
+                effAmb = 1.0,
+                voiceSetting = 0.65,
+                prevVocGateSmooth = 0.6,
+                reducedCpuTier = false,
+                sidechainOnly = true,
+            )
+            if (i >= start) {
+                val sx = stft.neuralSeparator.sfxSimult * stft.nsBroadbandGate
+                val sd = stft.neuralSeparator.ambDomeSimult * stft.nsBroadbandGate
+                if (sx > maxSfxSim) maxSfxSim = sx
+                sumDomeSim += sd
+                cnt++
+            }
+        }
+        val avgDomeSim = sumDomeSim / max(1, cnt)
+        assertTrue(
+            "Simultaneous Voice+SFX+Rain must activate band-local SFX & Dome routing (maxSfxSim=$maxSfxSim, avgDomeSim=$avgDomeSim)",
+            maxSfxSim > 0.15 && avgDomeSim > 0.15,
+        )
+
+        // 2. Verify centered mono voice keeps simultaneous SFX/Dome strictly at 0.0 (zero false trigger)
+        val stftMono = StftDialogueAnalyzer().apply { prepare(fs) }
+        var monoMaxSim = 0.0
+        for (i in 0 until frames) {
+            stftMono.pushSample(
+                rawL = voice[i * 2].toDouble(),
+                rawR = voice[i * 2 + 1].toDouble(),
+                effPlaneSep = 1.0,
+                effAmb = 1.0,
+                voiceSetting = 0.65,
+                prevVocGateSmooth = 0.6,
+                reducedCpuTier = false,
+                sidechainOnly = true,
+            )
+            if (i >= start) {
+                monoMaxSim = max(monoMaxSim, max(stftMono.neuralSeparator.sfxSimult, stftMono.neuralSeparator.ambDomeSimult))
+            }
+        }
+        assertTrue("Centered mono voice must keep simultaneous SFX/Dome < 0.01 (got $monoMaxSim)", monoMaxSim < 0.01)
+
+        // 3. Full DspChain audio verification: wider 3D lateral/overhead stage vs V66, voice protected, 72 samples latency
+        val cfgNext = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            immersion = 0.75f,
+            room = 0.65f,
+            voice = 0.65f,
+            abMatchEnabled = false,
+            sceneRespiration = AuraSceneRespiration.NATURAL,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+        val (outNext, procNext) = runProcessor(cfgNext, mix)
+        val (outV66, procV66) = runProcessor(cfgNext.copy(calMode = AuraCalMode.V66), mix)
+        for (v in outNext) assertTrue("Simultaneous Next output must be finite", v.isFinite())
+        assertTrue("Centered dialogue gate must stay protected (vocGate=${procNext.lastVocGate})", procNext.lastVocGate > 0.30f)
+        assertTrue(
+            "Simultaneous 3D scene must project wider lateral/overhead stage in Next vs V66 (next=${sideRms(outNext, start)}, v66=${sideRms(outV66, start)})",
+            sideRms(outNext, start) > sideRms(outV66, start) * 1.08,
+        )
+        assertEquals("Total latency must remain strictly 72 samples (1.50 ms @ 48 kHz)", 72, procNext.totalLatencySamples)
+        assertEquals("V66 must keep zero neural voice stem", 0f, procV66.lastStemVoice, 1e-7f)
+        assertEquals("V66 must keep zero neural sfx stem", 0f, procV66.lastStemSfx, 1e-7f)
+        assertEquals("V66 must keep zero neural amb stem", 0f, procV66.lastStemAmb, 1e-7f)
     }
 
     private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {

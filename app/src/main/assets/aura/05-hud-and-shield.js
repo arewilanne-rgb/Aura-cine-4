@@ -122,6 +122,42 @@
         syncSceneBadge();
       });
       nightBtn.title = "Mode Nuit doux (chuchotements relevés, impacts apaisés à bas volume)";
+      var objects4dBtn = pillButton("○ Objets 4D", function () {
+        trackingObjects4dOn = !trackingObjects4dOn;
+        try { window.sessionStorage.setItem("auracine.objects4dHud", trackingObjects4dOn ? "1" : "0"); }
+        catch (e) {}
+        refreshTrackingBadge();
+      });
+      objects4dBtn.title = "Afficher ou masquer l'indicateur discret des 4 objets 3D (Voix, SFX, Musique, Ambiance)";
+      var objects4dWrap = document.createElement("div");
+      objects4dWrap.setAttribute("aria-label", "Objets 4D en direct");
+      objects4dWrap.title = "Objets 3D actifs en temps réel : Voix · SFX · Musique · Ambiance";
+      objects4dWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;background:rgba(23,33,40,0.92);border:1px solid rgba(131,218,207,0.38);padding:4px 9px;border-radius:999px;min-height:36px;box-sizing:border-box;white-space:nowrap";
+      var objects4dBars = [];
+      var objects4dSpec = [
+        { k: "stemVoice", l: "V", c: "#F5B762" },
+        { k: "stemSfx",   l: "X", c: "#F87171" },
+        { k: "stemMusic", l: "M", c: "#7EB4E8" },
+        { k: "stemAmb",   l: "A", c: "#4ADE80" }
+      ];
+      for (var oi = 0; oi < objects4dSpec.length; oi++) {
+        var os = objects4dSpec[oi];
+        var cell = document.createElement("span");
+        cell.style.cssText = "display:inline-flex;align-items:flex-end;gap:3px";
+        var track = document.createElement("span");
+        track.style.cssText = "display:inline-flex;align-items:flex-end;width:4px;height:16px;border-radius:2px;background:rgba(255,255,255,0.14);overflow:hidden";
+        var fill = document.createElement("span");
+        fill.style.cssText = "display:block;width:100%;height:12%;border-radius:2px;background:" + os.c + ";transition:height 140ms ease-out";
+        track.appendChild(fill);
+        var lbl = document.createElement("span");
+        lbl.textContent = os.l;
+        lbl.style.cssText = "font:700 10px ui-monospace,monospace;color:" + os.c + ";line-height:1";
+        cell.appendChild(track);
+        cell.appendChild(lbl);
+        objects4dWrap.appendChild(cell);
+        objects4dBars.push({ key: os.k, fill: fill });
+      }
+      bar.appendChild(objects4dWrap);
       var voiceBassWrap = document.createElement("label");
       voiceBassWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;background:rgba(23,33,40,0.92);border:1px solid rgba(131,218,207,0.42);color:#e6eef2;padding:4px 10px;border-radius:999px;min-height:36px;box-sizing:border-box;font:600 12px system-ui;white-space:nowrap";
       voiceBassWrap.title = "Caractère & présence des voix (coffre, clarté douce anti-fatigue et volume adaptatif isolés sur le dialogue, actif dans tous les modes)";
@@ -187,6 +223,20 @@
         nightBtn.textContent = ntOn ? "● Nuit" : "○ Nuit";
         nightBtn.style.borderColor = ntOn ? "#f9bf78" : "rgba(255,255,255,0.28)";
         nightBtn.style.color = ntOn ? "#11181f" : "#b8c7cf";
+        var o4On = !!trackingObjects4dOn;
+        objects4dBtn.setAttribute("aria-pressed", String(o4On));
+        objects4dBtn.textContent = o4On ? "● Objets 4D" : "○ Objets 4D";
+        objects4dBtn.style.borderColor = o4On ? "#83dacf" : "rgba(255,255,255,0.28)";
+        objects4dBtn.style.color = o4On ? "#11181f" : "#b8c7cf";
+        objects4dWrap.hidden = trackingPanelCollapsed || !o4On || isRefB;
+        if (!objects4dWrap.hidden && st) {
+          for (var bi = 0; bi < objects4dBars.length; bi++) {
+            var bItem = objects4dBars[bi];
+            var rawVal = isFinite(+st[bItem.key]) ? +st[bItem.key] : 0;
+            var pctVal = Math.max(12, Math.min(100, Math.round(rawVal)));
+            bItem.fill.style.height = pctVal + "%";
+          }
+        }
       }
       function syncCalUi() {
         syncSceneBadge();
@@ -207,6 +257,8 @@
         headTrackBtn: headTrackBtn,
         respBtn: respBtn,
         nightBtn: nightBtn,
+        objects4dBtn: objects4dBtn,
+        objects4dWrap: objects4dWrap,
         switch: trackingSwitch,
         voiceBassWrap: voiceBassWrap,
         voiceBassInput: voiceBassInput,

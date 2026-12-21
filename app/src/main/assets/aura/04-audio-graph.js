@@ -3222,6 +3222,7 @@ pico.instantiate_detection_memory = function(size)
   var trackingBadgeEntry = null, motionBadgeEntry = null, trackingBadge = null;
   var trackingPanelCollapsed = false;
   var trackingProOpen = false;
+  var trackingObjects4dOn = false;
   var trackingJournal = [], recordingTracking = false, trackingRecordingEntry = null;
   const motionCueLabels = {trajectory:"Trajectoire continue",visual:"Guidage par l’image", "visuel rapide":"Guidage rapide",
     impact:"Impact synchronisé", "impact-center":"Impact centré", "impact-local":"Impact localisé", "impact-gesture":"Bruit de geste synchronisé",
@@ -3572,6 +3573,7 @@ pico.instantiate_detection_memory = function(size)
   try {
     trackingPanelCollapsed = window.sessionStorage.getItem("auracine.trackingPanelCollapsed") === "1";
     trackingProOpen = window.sessionStorage.getItem("auracine.trackingProOpen") === "1";
+    trackingObjects4dOn = window.sessionStorage.getItem("auracine.objects4dHud") === "1";
   }
   catch (e) {}
   function refreshTrackingBadge() {
@@ -3607,6 +3609,13 @@ pico.instantiate_detection_memory = function(size)
     }
     if (panel.nightBtn) {
       panel.nightBtn.hidden = !showPro;
+    }
+    if (panel.objects4dBtn) {
+      panel.objects4dBtn.hidden = !showPro;
+    }
+    if (panel.objects4dWrap) {
+      var isRefB = calState.mode === "v66" || calState.mode === "current";
+      panel.objects4dWrap.hidden = collapsed || !trackingObjects4dOn || isRefB;
     }
     if (panel.voiceBassWrap) {
       panel.voiceBassWrap.hidden = !showPro;
