@@ -45,8 +45,9 @@ object DspTuning {
 
         // 100%-series Vocal EQ anchors
         const val CHEST_HZ = 175.0
+        const val CHEST_HZ_NEXT = 188.0
         const val CHEST_Q = 1.05
-        const val CHEST_Q_NEXT = 0.90
+        const val CHEST_Q_NEXT = 0.85
         const val WARMTH_HZ = 330.0
         const val WARMTH_Q = 1.05
         const val WARMTH_Q_NEXT = 0.90
@@ -55,7 +56,7 @@ object DspTuning {
         const val CLARITY_MAX_DB_NEXT = 2.2
         const val PRESENCE_HZ = 2350.0
         const val PRESENCE_Q = 0.95
-        const val PRESENCE_MAX_DB_NEXT = 4.3
+        const val PRESENCE_MAX_DB_NEXT = 3.6
         const val CHAR_PRESENCE_HZ = 2050.0
         const val CHAR_PRESENCE_Q = 0.95
         const val HARSH_GUARD_HZ = 3350.0
@@ -63,24 +64,32 @@ object DspTuning {
         const val TENSION_GUARD_Q = 1.65
         const val TENSION_GUARD_MAX_CUT = 0.14 // ~-1.3 dB max dynamic dip only on vocal tension/screams
 
+        // Adaptive vocal morphology tilt (Next/Custom only; 0.0 dB on V66/CURRENT)
+        const val VOC_MORPH_LO_HZ = 185.0
+        const val VOC_MORPH_LO_Q = 1.10
+        const val VOC_MORPH_MID_HZ = 720.0
+        const val VOC_MORPH_MID_Q = 0.90
+        const val VOC_MORPH_BARITONE_CUT_DB = 1.10
+        const val VOC_MORPH_THIN_LIFT_DB = 0.60
+
         // Speakers/headphones level-invariant organic vocal grain (bandpass isolated from 1 kHz), 6.7 kHz de-esser, 9.2 kHz breath
         const val GRAIN_BP_HZ = 245.0
         const val GRAIN_BP_Q = 1.10
         const val GRAIN_DC_HP_HZ = 120.0
-        const val GRAIN_MIX = 0.036
-        const val GRAIN_MIX_HERITAGE = 0.028
-        const val GRAIN_MIX_HP = 0.018
+        const val GRAIN_MIX = 0.022
+        const val GRAIN_MIX_HERITAGE = 0.0
+        const val GRAIN_MIX_HP = 0.0
         const val GRAIN_WHISPER_SCALE = 1.25
         const val GRAIN_SHOUT_SCALE = 0.55
         const val GRAIN_ENV_LO = 0.025
         const val GRAIN_ENV_HI = 0.140
-        // Subtle level-homogeneous analog tape/console H2 luster on orchestral body (120-400 Hz; strictly 0 on pure sines)
+        // Subtle level-homogeneous analog tape/console H2 luster on orchestral body (120-400 Hz; strictly 0 on pure sines, headphones & Heritage)
         const val ORCH_GRAIN_BP_HZ = 225.0
         const val ORCH_GRAIN_BP_Q = 0.85
         const val ORCH_GRAIN_HP_HZ = 160.0
-        const val ORCH_GRAIN_MIX = 0.042
-        const val ORCH_GRAIN_MIX_HERITAGE = 0.034
-        const val ORCH_GRAIN_MIX_HP = 0.026
+        const val ORCH_GRAIN_MIX = 0.028
+        const val ORCH_GRAIN_MIX_HERITAGE = 0.0
+        const val ORCH_GRAIN_MIX_HP = 0.0
         // Acoustic micro-attack contrast preserver (1.2-6 kHz strings/pianos/footsteps) & black-silence floor gate
         const val MICRO_ATT_BP_HZ = 2600.0
         const val MICRO_ATT_BP_Q = 0.70
@@ -272,6 +281,10 @@ object DspTuning {
         const val SUB_LIM_ARTIC_CEIL = 0.19
         const val POST_IMPACT_BREATH_MS = 130.0
         const val POST_IMPACT_BREATH_DEPTH = 0.34
+        const val SPK_IMD_SUB_TRIM = 0.24
+        const val SPK_IMD_H2_TRANSFER = 0.18
+        const val LFE_SUB_FEED_SPK = 0.35
+        const val LFE_SUB_FEED_HP = 0.50
         // Psychoacoustic Cinema Punch (40-70 ms around 65-130 Hz + H2 peak on anti-riser-filtered percussive impacts; 0 <40 Hz excursion)
         const val CINEMA_PUNCH_BP_HZ = 92.0
         const val CINEMA_PUNCH_BP_Q = 1.45
@@ -294,8 +307,12 @@ object DspTuning {
         const val SIDE_SUB_HP_HZ = 195.0
         const val SIDE_DOLBY_ENV_HZ = 280.0
         const val SIDE_MUD_HZ = 225.0
-        const val SIDE_VOICE_BAND_HP_HZ = 340.0
-        const val SIDE_VOICE_BAND_LP_HZ = 3200.0
+        const val SIDE_VOICE_BAND_HP_HZ = 480.0
+        const val SIDE_VOICE_BAND_LP_HZ = 2800.0
+        const val SIDE_VOC_SPLIT1_HZ = 800.0
+        const val SIDE_VOC_SPLIT2_HZ = 1900.0
+        const val SIDE_CRADLE_CALM_CAP = 0.22
+        const val SIDE_CRADLE_BATTLE_CAP = 0.42
         const val SIDE_LOW_MID_CLEAN_HZ = 285.0
         const val SIDE_SILK_AIR_HZ = 8500.0
         const val SIDE_SILK_AIR_DB = 1.05
@@ -313,8 +330,10 @@ object DspTuning {
         const val FDN_FB_CAP = 0.44
         const val FDN_MOD_HZ = 0.35
         const val FDN_MOD_DEPTH_MS = 0.25
-        const val FDN_PREDELAY_SEC = 0.024
+        const val FDN_PREDELAY_SEC = 0.022
         const val FDN_AIR_LP_HZ = 6000.0
+        const val FDN_AIR_LP_MIN_HZ = 3300.0
+        const val FDN_AIR_LP_MAX_HZ = 6400.0
         const val AMB_DRIFT_HZ = 0.035
         const val AMB_DRIFT_DEPTH = 0.03
         const val ER_SCENE_DEPTH_SPAN = 0.14

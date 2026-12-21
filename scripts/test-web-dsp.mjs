@@ -2205,6 +2205,31 @@ test("37. Boost+ 4 pillars: Dynamic Stage Bloom, Cinema Punch, Orchestral H2 & M
   assert.ok(maNext > 0.35 && maV66 === 0, `Expected acoustic micro-attack > 0.35 in Next (${maNext.toFixed(3)}) and 0 in v66 (${maV66})`);
 });
 
+test("Shared dsp-constants.json matches TraverseeImmersionWorklet.TUNING (Option B parity)", () => {
+  const Cls = loadWorkletClass(48000);
+  const T = Cls.TUNING;
+  const spec = JSON.parse(fs.readFileSync(path.join(ROOT, "app/src/main/assets/aura/dsp-constants.json"), "utf8"));
+  const l1 = spec.loops.L1_floorAndVocal;
+  const l4 = spec.loops.L4_subBassAndExcursion;
+  const l5 = spec.loops.L5_sideAndSpatial;
+  assert.strictEqual(T.v5Comfort.grainMixNext, l1.grainMixBase, "grainMixNext mismatch");
+  assert.strictEqual(T.v5Comfort.grainMixHeritage, l1.grainMixHeritage, "grainMixHeritage mismatch");
+  assert.strictEqual(T.v5Comfort.grainMixHp, l1.grainMixHp, "grainMixHp mismatch");
+  assert.strictEqual(T.orchGrain.mixNext, l1.orchGrainMixNext, "orchGrain.mixNext mismatch");
+  assert.strictEqual(T.orchGrain.mixHeritage, l1.orchGrainMixHeritage, "orchGrain.mixHeritage mismatch");
+  assert.strictEqual(T.orchGrain.mixHp, l1.orchGrainMixHp, "orchGrain.mixHp mismatch");
+  assert.strictEqual(T.cinemaPunch.fundMix, l4.cinemaPunchFundMix, "cinemaPunch.fundMix mismatch");
+  assert.strictEqual(T.cinemaPunch.h2Mix, l4.cinemaPunchH2Mix, "cinemaPunch.h2Mix mismatch");
+  assert.strictEqual(T.cinemaPunch.decSec * 1000, l4.cinemaPunchDecayMs, "cinemaPunch.decSec mismatch");
+  assert.strictEqual(T.microAtt.maxGain, l1.microAttMaxGain, "microAtt.maxGain mismatch");
+  assert.strictEqual(T.microAtt.decSec * 1000, l1.microAttDecayMs, "microAtt.decSec mismatch");
+  assert.strictEqual(T.s8uEq.midDb, l5.s8uWarmMidDb, "s8uEq.midDb mismatch");
+  const proc = new Cls();
+  assert.strictEqual(proc.fdnPreTap, Math.round((l5.fdnPreDelayMs / 1000) * 48000), "fdnPreTap mismatch");
+  const expectedFastAlpha = 1 - Math.exp(-1 / ((spec.loops.L7_headroomAndFatigue.limFastRelMs / 1000) * 48000));
+  assert.ok(Math.abs(proc.aLimFinFast - expectedFastAlpha) < 1e-9, "aLimFinFast mismatch");
+});
+
 console.log(`\nCompleted: ${passed} tests passed.\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(process.exitCode);

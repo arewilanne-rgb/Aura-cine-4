@@ -267,8 +267,9 @@ class SubBass : DspStage {
         frame.impactBoost = impactBoost
 
         // 4. Phase-coherent < 110 Hz Sub-Bass (1st-order phase-aligned reinforcement + crisp 105 Hz harmonic source)
-        val subSrcL = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigL + 0.50 * frame.lfe else frame.sigL
-        val subSrcR = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigR + 0.50 * frame.lfe else frame.sigR
+        val lfeSubFeed = if (!frame.isExternalEffective) l4.LFE_SUB_FEED_SPK else l4.LFE_SUB_FEED_HP
+        val subSrcL = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigL + lfeSubFeed * frame.lfe else frame.sigL
+        val subSrcR = if (isNextOrCustom && frame.hasDiscreteMultichannel) frame.sigR + lfeSubFeed * frame.lfe else frame.sigR
         val lpSubL = subLowPass.processL(subSrcL)
         val lpSubR = subLowPass.processR(subSrcR)
         subPhaseLpL += subPhaseLpA * (subSrcL - subPhaseLpL)
@@ -370,9 +371,17 @@ class SubBass : DspStage {
 
         // [LOOP 4] Preserve <150 Hz musical bass foundation behind dialogues (never hollows out ballads/soundtracks under speech)
         val subSustDuck = if (isNextOrCustom) (1.0 - l4.SUB_SUST_VOC_DUCK * vocGate * (1.0 - 0.65 * subArticEnv)) else 1.0
+        // Anti-IMD dynamic transfer on speakers when heavy <55 Hz excursion coincides with dialogue
+        val imdGuard = if (spkNext) {
+            smoothStep(0.14, 0.36, excursionEnv) * smoothStep(0.20, 0.65, vocGate)
+        } else {
+            0.0
+        }
         // Trim excessive cone-choking sub drive on pure <55 Hz continuous rumble on speakers while preserving full musical body & transient crest
         val spkSubTrim = if (spkNext) {
-            ((l4.SPK_SUB_BASE_TRIM + l4.SPK_SUB_ARTIC_LIFT * subArticEnv) * (1.0 - l4.SPK_SUB_RUMBLE_TRIM * rumbleW))
+            ((l4.SPK_SUB_BASE_TRIM + l4.SPK_SUB_ARTIC_LIFT * subArticEnv) *
+                (1.0 - l4.SPK_SUB_RUMBLE_TRIM * rumbleW) *
+                (1.0 - l4.SPK_IMD_SUB_TRIM * imdGuard))
         } else {
             1.0
         }
@@ -403,8 +412,8 @@ class SubBass : DspStage {
         var quadEff = quadHarm
         if (spkNext) {
             val excGuard = smoothStep(0.16, 0.42, excursionEnv)
-            if (excGuard > 1e-4) {
-                quadEff *= (1.0 + 0.28 * excGuard * harmSelfBackoff)
+            if (excGuard > 1e-4 || imdGuard > 1e-4) {
+                quadEff *= (1.0 + (0.28 * excGuard + l4.SPK_IMD_H2_TRANSFER * imdGuard) * harmSelfBackoff)
             }
         }
         var subTotalL = subEffL + quadEff

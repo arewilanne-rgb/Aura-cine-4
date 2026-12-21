@@ -2,6 +2,7 @@ package com.example.player.dsp
 
 import com.example.data.AuraCalMode
 import com.example.data.AuraSpaceMode
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 
@@ -27,10 +28,14 @@ class SidePlane : DspStage {
     private val sideSilkAirShelf = MonoBiquad()
 
     private var sampleRateHz = 48000.0
+    private var vocSplit1A = 0.10
+    private var vocSplit2A = 0.22
+    private var vocSplit1Lp = 0.0
+    private var vocSplit2Lp = 0.0
     private var silkPeakAtk = 0.0012
     private var silkPeakRel = 0.0001
     private var sidePeakEnv = 0.0
-    // Dialogue-safe lateral micro-transient articulation (>340 Hz Side details: guitar plucks, footsteps, water pouring)
+    // Dialogue-safe lateral micro-transient articulation (>480 Hz Side details: guitar plucks, footsteps, water pouring)
     private var sideTrFastAtk = 0.032
     private var sideTrFastRel = 0.0016
     private var sideTrSlowA = 0.00046
@@ -41,6 +46,11 @@ class SidePlane : DspStage {
     private var midBandDuckAtk = 0.0006
     private var midBandDuckRel = 0.000074
     private var midBandDuckSm = 1.0
+    private var duckLoSm = 1.0
+    private var duckMidSm = 1.0
+    private var duckHiSm = 1.0
+    private var sideVocBandEnv = 0.0
+    private var midVocRefEnv = 0.0
     private var lrBalAlpha = 0.00046
     private var envSigL = 0.0
     private var envSigR = 0.0
@@ -67,9 +77,11 @@ class SidePlane : DspStage {
         sideSubHp.setHighPass(sampleRateHz, l5.SIDE_SUB_HP_HZ, 0.7071)
         sideDolbyEnvBand.setBandPass(sampleRateHz, l5.SIDE_DOLBY_ENV_HZ, 0.75)
         sideMudBand.setBandPass(sampleRateHz, l5.SIDE_MUD_HZ, 0.90)
-        // Surgical 340 Hz–3.2 kHz vocal-masking split: frees <340 Hz orchestral warmth and >3.2 kHz air behind dialogues
+        // Surgical 480 Hz–2.8 kHz vocal-masking cradle split into 3 exact phase-free 1-pole Bark sub-bands
         sideVoiceBandHp.setHighPass(sampleRateHz, l5.SIDE_VOICE_BAND_HP_HZ, 0.7071)
         sideVoiceBandLp.setLowPass(sampleRateHz, l5.SIDE_VOICE_BAND_LP_HZ, 0.7071)
+        vocSplit1A = 1.0 - exp(-2.0 * PI * l5.SIDE_VOC_SPLIT1_HZ / sampleRateHz)
+        vocSplit2A = 1.0 - exp(-2.0 * PI * l5.SIDE_VOC_SPLIT2_HZ / sampleRateHz)
         sideLowMidCleanBand.setBandPass(sampleRateHz, l5.SIDE_LOW_MID_CLEAN_HZ, 1.00)
         sideSilkAirShelf.setHighShelfAnalogMatched(sampleRateHz, l5.SIDE_SILK_AIR_HZ, l5.SIDE_SILK_AIR_DB)
         configuredProfile = null
@@ -87,6 +99,8 @@ class SidePlane : DspStage {
         sideMudBand.resetState()
         sideVoiceBandHp.resetState()
         sideVoiceBandLp.resetState()
+        vocSplit1Lp = 0.0
+        vocSplit2Lp = 0.0
         sideLowMidCleanBand.resetState()
         sideSilkAirShelf.resetState()
         sidePeakEnv = 0.0
@@ -94,6 +108,11 @@ class SidePlane : DspStage {
         sideTrSlow = 0.0
         sideTrAtt = 0.0
         midBandDuckSm = 1.0
+        duckLoSm = 1.0
+        duckMidSm = 1.0
+        duckHiSm = 1.0
+        sideVocBandEnv = 0.0
+        midVocRefEnv = 0.0
         envSigL = 0.0
         envSigR = 0.0
         curSideClarityDb = Double.NaN
@@ -210,15 +229,23 @@ class SidePlane : DspStage {
             sidePeakEnv *= 0.98
         }
 
-        // Surgical band-selective Dialogue Priority driven by zero-latency STFT Bark sidechain:
-        // ducks ONLY 340 Hz–3.2 kHz vocal masking core on Side while leaving <340 Hz warmth & >3.2 kHz air free
+        // Surgical 3-sub-band Dialogue Priority cradle (480 Hz–2.8 kHz) driven by real masking ratio & Bark sidechain:
+        // frees <480 Hz orchestral warmth & >2.8 kHz air; calm cap -2.2 dB -> battle cap -4.7 dB
         // Smoothly relaxes during confirmed pure music (`musicPureScore`) so instruments retain stereo bloom
         if (isNextOrCustom) {
-            val sideAbove340 = sideVoiceBandHp.process(sideOut)
-            val sideWarmLow = sideOut - sideAbove340
-            val sideVocBand = sideVoiceBandLp.process(sideAbove340)
-            val sideAirHigh = sideAbove340 - sideVocBand
-            val aSideHi = abs(sideAbove340)
+            val sideAbove480 = sideVoiceBandHp.process(sideOut)
+            val sideWarmLow = sideOut - sideAbove480
+            val sideVocBand = sideVoiceBandLp.process(sideAbove480)
+            val sideAirHigh = sideAbove480 - sideVocBand
+            // Phase-free 1-pole cascade aligned with STFT Bark edges (800 Hz & 1900 Hz)
+            vocSplit1Lp += vocSplit1A * (sideVocBand - vocSplit1Lp)
+            val sideVocLow = vocSplit1Lp
+            val sideVocAbove1 = sideVocBand - vocSplit1Lp
+            vocSplit2Lp += vocSplit2A * (sideVocAbove1 - vocSplit2Lp)
+            val sideVocMid = vocSplit2Lp
+            val sideVocHi = sideVocAbove1 - vocSplit2Lp
+
+            val aSideHi = abs(sideAbove480)
             sideTrFast += (if (aSideHi > sideTrFast) sideTrFastAtk else sideTrFastRel) * (aSideHi - sideTrFast)
             sideTrSlow += sideTrSlowA * (aSideHi - sideTrSlow)
             val trRatio = ((sideTrFast / (sideTrSlow + 0.004) - 1.50) / 1.65).coerceIn(0.0, 1.0)
@@ -230,7 +257,14 @@ class SidePlane : DspStage {
                 (0.50 * frame.stemSfxMaskHi + 0.50 * frame.stemSfxCrack)
             val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
             val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * sfxMicroMul * (1.0 / (1.0 + 1.2 * sideTrFast))
-            val barkCore = frame.barkDuckMid.coerceIn(0.0, 1.0)
+
+            val aSideVoc = abs(sideVocBand)
+            val aMidRef = abs(frame.mid)
+            sideVocBandEnv += (if (aSideVoc > sideVocBandEnv) midBandDuckAtk else midBandDuckRel) * (aSideVoc - sideVocBandEnv)
+            midVocRefEnv += (if (aMidRef > midVocRefEnv) midBandDuckAtk else midBandDuckRel) * (aMidRef - midVocRefEnv)
+            val maskRatio = smoothStep(0.10, 0.55, sideVocBandEnv / (midVocRefEnv + 0.008))
+            val maxCap = l5.SIDE_CRADLE_CALM_CAP + (l5.SIDE_CRADLE_BATTLE_CAP - l5.SIDE_CRADLE_CALM_CAP) * maskRatio
+
             val musicBarkEase = 1.0 - l9.BARK_DUCK_EASE * effMusicPure
             val vocPresDuckBoost = 1.0 + 0.14 * (frame.stemVoicePres - 0.5 * frame.stemMusicHi).coerceIn(0.0, 1.0) * vocGate
             // Preserve natural L/R stereo pan ONLY on true asymmetric off-center coherent voices (+/-35%),
@@ -242,21 +276,38 @@ class SidePlane : DspStage {
                 smoothStep(0.76, 0.94, frame.stftCoherence) *
                 smoothStep(0.30, 0.70, vocGate)
             val offCenterCohEase = 1.0 - 0.85 * offCenterVocW
-            val baseMidDuck = (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.60 + 0.40 * frame.barkSideDuckAvg))
-                .coerceIn(0.0, l5.SIDE_MID_BAND_DUCK_CAP) * musicBarkEase * offCenterCohEase * vocPresDuckBoost
-            val barkSidechainDuck = (0.85 * barkCore).coerceIn(0.0, 0.38) * musicBarkEase * offCenterCohEase
-            val midBandDuckTgt = 1.0 - (baseMidDuck + barkSidechainDuck).coerceIn(0.0, 0.50)
-            val duckAlpha = if (midBandDuckTgt < midBandDuckSm) midBandDuckAtk else midBandDuckRel
-            midBandDuckSm += duckAlpha * (midBandDuckTgt - midBandDuckSm)
+
+            val barkLo = maxOf(frame.barkDuckLowMid, 0.72 * frame.barkDuckMid).coerceIn(0.0, 1.0)
+            val barkMid = frame.barkDuckMid.coerceIn(0.0, 1.0)
+            val barkHi = maxOf(frame.barkDuckMid, frame.barkDuckHiMid).coerceIn(0.0, 1.0)
+            val baseDuck = (l5.SIDE_MID_BAND_DUCK_BASE * vocGate * (0.40 + 0.60 * maskRatio) * (0.55 + 0.45 * frame.barkSideDuckAvg))
+                .coerceIn(0.0, l5.SIDE_CRADLE_CALM_CAP) * musicBarkEase * offCenterCohEase * vocPresDuckBoost
+            val tgtLo = 1.0 - (baseDuck * 0.80 + 0.75 * barkLo * musicBarkEase * offCenterCohEase).coerceIn(0.0, maxCap)
+            val tgtMid = 1.0 - (baseDuck + 0.90 * barkMid * musicBarkEase * offCenterCohEase).coerceIn(0.0, maxCap)
+            val tgtHi = 1.0 - (baseDuck * 0.85 + 0.85 * barkHi * musicBarkEase * offCenterCohEase).coerceIn(0.0, maxCap)
+
+            duckLoSm += (if (tgtLo < duckLoSm) midBandDuckAtk else midBandDuckRel) * (tgtLo - duckLoSm)
+            duckMidSm += (if (tgtMid < duckMidSm) midBandDuckAtk else midBandDuckRel) * (tgtMid - duckMidSm)
+            duckHiSm += (if (tgtHi < duckHiSm) midBandDuckAtk else midBandDuckRel) * (tgtHi - duckHiSm)
+            midBandDuckSm = duckMidSm
+            val sideVocShaped = sideVocLow * duckLoSm + sideVocMid * duckMidSm + sideVocHi * duckHiSm
+
             val offCenterPanMatch = 1.0 + 0.38 * offCenterVocW
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
             val airSfxLift = 1.0 + 0.16 * sfxPure * frame.stemSfxCrack
-            sideOut = (sideWarmLow + (sideVocBand * midBandDuckSm * offCenterPanMatch + sideAirHigh * airSfxLift) * sideMicroLift) * sfWidthMul
+            sideOut = (sideWarmLow + (sideVocShaped * offCenterPanMatch + sideAirHigh * airSfxLift) * sideMicroLift) * sfWidthMul
         } else {
+            vocSplit1Lp *= 0.98
+            vocSplit2Lp *= 0.98
             sideTrFast *= 0.98
             sideTrSlow *= 0.98
             sideTrAtt *= 0.98
-            midBandDuckSm += midBandDuckRel * (1.0 - midBandDuckSm)
+            sideVocBandEnv *= 0.98
+            midVocRefEnv *= 0.98
+            duckLoSm += midBandDuckRel * (1.0 - duckLoSm)
+            duckMidSm += midBandDuckRel * (1.0 - duckMidSm)
+            duckHiSm += midBandDuckRel * (1.0 - duckHiSm)
+            midBandDuckSm = duckMidSm
         }
 
         frame.sideSpatial = sideSpatial

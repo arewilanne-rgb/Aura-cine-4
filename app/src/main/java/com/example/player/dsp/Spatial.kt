@@ -14,7 +14,7 @@ import kotlin.math.tanh
  *   with Thiran Order-1 all-pass fractional delay interpolation on Next/Custom (0 dB HF fidelity)
  * - Blauert Rear Wrap (anti-phase enveloping) & Blauert Overhead Dome (median-plane correlated >3.1 kHz)
  * - Modulated 8x8 Sylvester-Hadamard Micro-FDN with input all-pass diffuser (smoothly crossfaded by [DspFrame.fdnCpuFade])
- * - Asymmetric Band-Regularized Geometric Stereo-Dipole XTC with Thiran all-pass & off-axis Band 2 auto-recede
+ * - Asymmetric Band-Regularized Geometric Stereo-Dipole XTC with Hermite 4-point interpolation & off-axis Band 2 auto-recede
  * - 3-Profile 64-Tap Short Binaural HRIR / BRIR Headphone Engine ([HrirBank]) + gentle BS2B low-frequency crossfeed
  */
 class Spatial : DspStage {
@@ -83,13 +83,15 @@ class Spatial : DspStage {
     private var vocHaloLpR = 0.0
     private var vocHaloLpA = 0.316
 
-    // Modulated 8x8 Sylvester-Hadamard Micro-FDN + 16 ms diffuse pre-delay + >6 kHz air absorption + Schroeder diffuser (Next/Custom only)
+    // Modulated 8x8 Sylvester-Hadamard Micro-FDN + 22 ms diffuse pre-delay + dynamic 3.3–6.4 kHz air absorption + Schroeder diffuser (Next/Custom only)
     private var fdnPreBuf = FloatArray(2048)
     private var fdnPreMask = 2047
     private var fdnPreW = 0
-    private var fdnPreTap = 768
+    private var fdnPreTap = 1056
     private var fdnAirLp = 0.0
     private var fdnAirLpA = 0.54
+    private var fdnAirLpMinA = 0.35
+    private var fdnAirLpMaxA = 0.57
     private var fdnMask = 2047
     private var fdnW = 0
     private var fdnBuf0 = FloatArray(2048); private var fdnBuf1 = FloatArray(2048)
@@ -201,6 +203,8 @@ class Spatial : DspStage {
         fdnPreMask = fdnPreLen - 1
         fdnPreTap = (fs * l5.FDN_PREDELAY_SEC).toInt().coerceIn(64, fdnPreLen - 8)
         fdnAirLpA = 1.0 - exp(-2.0 * PI * l5.FDN_AIR_LP_HZ / fs)
+        fdnAirLpMinA = 1.0 - exp(-2.0 * PI * l5.FDN_AIR_LP_MIN_HZ / fs)
+        fdnAirLpMaxA = 1.0 - exp(-2.0 * PI * l5.FDN_AIR_LP_MAX_HZ / fs)
 
         tapRear1 = ((fs * 0.0190).toInt()).coerceIn(64, reflBufL.size - 8)
         tapRear2 = ((fs * 0.0290).toInt()).coerceIn(96, reflBufL.size - 8)
@@ -618,18 +622,21 @@ class Spatial : DspStage {
         }
         reflWriteIdx = (reflWriteIdx + 1) and mask
 
-        // 4. Plan 3 Diffuse Background: 24 ms pre-delay + >6 kHz air absorption + Modulated 8x8 Sylvester-Hadamard FDN (Next/Custom only)
+        // 4. Plan 3 Diffuse Background: 22 ms pre-delay + dynamic 3.3–6.4 kHz air absorption + Modulated 8x8 Sylvester-Hadamard FDN (Next/Custom only)
         var rL: Double
         var rR: Double
         val arcRoomMul = if (isNextOrCustom) (1.0 + 0.18 * frame.sceneCrescendo - 0.12 * frame.sceneIntimacy) else 1.0
         val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul * heritageRoomMul * arcRoomMul * stageBloomPlan3Mul * quietGate
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
-            // Plan 3 acoustic separation: 16 ms pre-delay + >6 kHz air absorption before FDN (0% centered voice in FDN!)
+            // Plan 3 acoustic separation: 22 ms pre-delay + dynamic 3.3–6.4 kHz air absorption before FDN (0% centered voice in FDN!)
             fdnPreBuf[fdnPreW] = sideOut.toFloat()
             val preDelayed = fdnPreBuf[(fdnPreW - fdnPreTap) and fdnPreMask].toDouble()
             fdnPreW = (fdnPreW + 1) and fdnPreMask
-            fdnAirLp += fdnAirLpA * (preDelayed - fdnAirLp)
+            val fdnAirOpen = (0.45 + 0.55 * max(frame.sceneCrescendo, effMusicBloom) -
+                0.55 * max(frame.sceneIntimacy, vocGate * (1.0 - effMusicBloom))).coerceIn(0.0, 1.0)
+            val dynFdnAirA = fdnAirLpMinA + fdnAirOpen * (fdnAirLpMaxA - fdnAirLpMinA)
+            fdnAirLp += dynFdnAirA * (preDelayed - fdnAirLp)
             // 1-pole Schroeder all-pass input diffuser (g = 0.45) smooths transients before FDN injection
             val diffY = -0.45 * fdnAirLp + fdnDiffX1 + 0.45 * fdnDiffY1
             fdnDiffX1 = fdnAirLp
@@ -751,8 +758,8 @@ class Spatial : DspStage {
         vocHaloW = (vocHaloW + 1) and vocHaloMask
 
         // 5. Dual-Band Holographic Off-Screen Stereo-Dipole XTC on >200 Hz Side (speakers-only in Aura Next)
-        //    - Band 1 (200-950 Hz): Woodworth 1.12x diffraction delay (Thiran all-pass) + gentle low-freq ILD
-        //    - Band 2 (950-6000 Hz): Geometric ITD (Thiran all-pass) + head-shadow + comb-notch + off-axis 400 ms auto-recede
+        //    - Band 1 (200-950 Hz): Woodworth 1.12x diffraction delay (Hermite 4-point) + gentle low-freq ILD
+        //    - Band 2 (950-6000 Hz): Geometric ITD (Hermite 4-point) + head-shadow + comb-notch + off-axis 400 ms auto-recede
         val xtcOffAxisTarget = if (frame.liveHeadActive && (!frame.liveFaceDetected || abs(frame.liveHeadXMeters) > l5.XTC_OFFAXIS_METERS)) {
             0.0
         } else {

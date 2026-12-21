@@ -159,7 +159,7 @@ class DeviceProfileSpec(
             lowPunchDb = 2.90,
             warmMidHz = 520.0,
             warmMidQ = 1.15,
-            warmMidDb = 0.40,
+            warmMidDb = 0.10,
             airLiftHz = 3900.0,
             airLiftQ = 1.25,
             airLiftDb = 0.40,

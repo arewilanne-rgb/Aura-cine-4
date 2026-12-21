@@ -122,6 +122,22 @@ class HeritageParityTest {
         assertTrue("xtcLoGainCap must be 0.66", json.contains("\"xtcLoGainCap\": 0.66"))
         assertTrue("xtcHiGainCap must be 0.42", json.contains("\"xtcHiGainCap\": 0.42"))
         assertTrue("xtcCombNotchDb must be -2.0", json.contains("\"xtcCombNotchDb\": -2.0"))
+        assertTrue("grainMixBase must be 0.022", json.contains("\"grainMixBase\": 0.022"))
+        assertTrue("grainMixHeritage must be 0.0", json.contains("\"grainMixHeritage\": 0.0"))
+        assertTrue("grainMixHp must be 0.0", json.contains("\"grainMixHp\": 0.0"))
+        assertTrue("presenceMaxDbNext must be 3.6", json.contains("\"presenceMaxDbNext\": 3.6"))
+        assertTrue("chestHzNext must be 188.0", json.contains("\"chestHzNext\": 188.0"))
+        assertTrue("sideVoiceBandHpHz must be 480.0", json.contains("\"sideVoiceBandHpHz\": 480.0"))
+        assertTrue("sideVoiceBandLpHz must be 2800.0", json.contains("\"sideVoiceBandLpHz\": 2800.0"))
+        assertTrue("sideVocSplit1Hz must be 800.0", json.contains("\"sideVocSplit1Hz\": 800.0"))
+        assertTrue("sideVocSplit2Hz must be 1900.0", json.contains("\"sideVocSplit2Hz\": 1900.0"))
+        assertTrue("sideCradleCalmCap must be 0.22", json.contains("\"sideCradleCalmCap\": 0.22"))
+        assertTrue("sideCradleBattleCap must be 0.42", json.contains("\"sideCradleBattleCap\": 0.42"))
+        assertTrue("fdnPreDelayMs must be 22.0", json.contains("\"fdnPreDelayMs\": 22.0"))
+        assertTrue("fdnAirLpMinHz must be 3300.0", json.contains("\"fdnAirLpMinHz\": 3300.0"))
+        assertTrue("fdnAirLpMaxHz must be 6400.0", json.contains("\"fdnAirLpMaxHz\": 6400.0"))
+        assertTrue("fdnFbCap must be 0.44", json.contains("\"fdnFbCap\": 0.44"))
+        assertTrue("orchGrainMixNext must be 0.028", json.contains("\"orchGrainMixNext\": 0.028"))
 
         assertEquals(-6.0, DspTuning.L1b_Heritage.REL_GAIN_DB, 1e-9)
         assertEquals(20.0, DspTuning.L7_HeadroomAndFatigue.LIM_FAST_REL_MS, 1e-9)
@@ -136,6 +152,24 @@ class HeritageParityTest {
         assertEquals(0.66, DspTuning.L5_SideAndSpatial.XTC_LO_GAIN_CAP, 1e-9)
         assertEquals(0.42, DspTuning.L5_SideAndSpatial.XTC_HI_GAIN_CAP, 1e-9)
         assertEquals(-2.0, DspTuning.L5_SideAndSpatial.XTC_COMB_NOTCH_DB, 1e-9)
+        assertEquals(0.022, DspTuning.L1_FloorAndVocal.GRAIN_MIX, 1e-9)
+        assertEquals(0.0, DspTuning.L1_FloorAndVocal.GRAIN_MIX_HERITAGE, 1e-9)
+        assertEquals(0.0, DspTuning.L1_FloorAndVocal.GRAIN_MIX_HP, 1e-9)
+        assertEquals(0.028, DspTuning.L1_FloorAndVocal.ORCH_GRAIN_MIX, 1e-9)
+        assertEquals(0.0, DspTuning.L1_FloorAndVocal.ORCH_GRAIN_MIX_HERITAGE, 1e-9)
+        assertEquals(0.0, DspTuning.L1_FloorAndVocal.ORCH_GRAIN_MIX_HP, 1e-9)
+        assertEquals(3.6, DspTuning.L1_FloorAndVocal.PRESENCE_MAX_DB_NEXT, 1e-9)
+        assertEquals(188.0, DspTuning.L1_FloorAndVocal.CHEST_HZ_NEXT, 1e-9)
+        assertEquals(480.0, DspTuning.L5_SideAndSpatial.SIDE_VOICE_BAND_HP_HZ, 1e-9)
+        assertEquals(2800.0, DspTuning.L5_SideAndSpatial.SIDE_VOICE_BAND_LP_HZ, 1e-9)
+        assertEquals(800.0, DspTuning.L5_SideAndSpatial.SIDE_VOC_SPLIT1_HZ, 1e-9)
+        assertEquals(1900.0, DspTuning.L5_SideAndSpatial.SIDE_VOC_SPLIT2_HZ, 1e-9)
+        assertEquals(0.22, DspTuning.L5_SideAndSpatial.SIDE_CRADLE_CALM_CAP, 1e-9)
+        assertEquals(0.42, DspTuning.L5_SideAndSpatial.SIDE_CRADLE_BATTLE_CAP, 1e-9)
+        assertEquals(22.0, DspTuning.L5_SideAndSpatial.FDN_PREDELAY_SEC * 1000.0, 1e-9)
+        assertEquals(3300.0, DspTuning.L5_SideAndSpatial.FDN_AIR_LP_MIN_HZ, 1e-9)
+        assertEquals(6400.0, DspTuning.L5_SideAndSpatial.FDN_AIR_LP_MAX_HZ, 1e-9)
+        assertEquals(0.44, DspTuning.L5_SideAndSpatial.FDN_FB_CAP, 1e-9)
     }
 
     @Test
@@ -804,6 +838,130 @@ class HeritageParityTest {
         assertTrue(
             "620 Hz body tone must stay untouched by de-box (loud=$gain620Loud dB, soft=$gain620Soft dB)",
             gain620Loud >= gain620Soft - 0.25,
+        )
+    }
+
+    @Test
+    fun vocalMorphologyTiltAdaptsBaritoneVsThinAndIsolatesReferenceModes() {
+        val frames = (sampleRate * 1.4).toInt()
+        fun makeVoice(lowAmp: Double, midAmp: Double): FloatArray {
+            val buf = FloatArray(frames * 2)
+            for (n in 0 until frames) {
+                val t = n.toDouble() / sampleRate
+                val syll = 0.55 + 0.45 * sin(2.0 * PI * 4.0 * t)
+                val v = syll * (
+                    lowAmp * sin(2.0 * PI * 185.0 * t) +
+                        midAmp * sin(2.0 * PI * 720.0 * t) +
+                        0.05 * sin(2.0 * PI * 1850.0 * t)
+                    )
+                buf[n * 2] = v.toFloat()
+                buf[n * 2 + 1] = v.toFloat()
+            }
+            return buf
+        }
+        fun toneGainDb(input: FloatArray, output: FloatArray, freqHz: Double): Double {
+            val start = (sampleRate * 0.6).toInt()
+            fun mag(buf: FloatArray): Double {
+                var re = 0.0
+                var im = 0.0
+                val n = frames - start
+                for (i in start until frames) {
+                    val m = 0.5 * (buf[i * 2].toDouble() + buf[i * 2 + 1].toDouble())
+                    val a = 2.0 * PI * freqHz * (i - start) / sampleRate
+                    re += m * cos(a)
+                    im -= m * sin(a)
+                }
+                return 2.0 * kotlin.math.hypot(re, im) / n
+            }
+            return 20.0 * log10((mag(output) + 1e-9) / (mag(input) + 1e-9))
+        }
+
+        val baritone = makeVoice(lowAmp = 0.22, midAmp = 0.08)
+        val thin = makeVoice(lowAmp = 0.025, midAmp = 0.14)
+        val cfgNext = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            voice = 0.65f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+        )
+        val bariGainDb = toneGainDb(baritone, runFloatStereo(cfgNext, baritone), 185.0)
+        val thinGainDb = toneGainDb(thin, runFloatStereo(cfgNext, thin), 185.0)
+        assertTrue(
+            "Adaptive morphology tilt must give less 185 Hz boost to baritone ($bariGainDb dB) than thin voice ($thinGainDb dB)",
+            thinGainDb > bariGainDb + 0.5,
+        )
+
+        // Verify zero tilt leak in frozen V66 and CURRENT modes
+        for (refMode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT)) {
+            val cfgRef = cfgNext.copy(calMode = refMode)
+            val bariRefDb = toneGainDb(baritone, runFloatStereo(cfgRef, baritone), 185.0)
+            val thinRefDb = toneGainDb(thin, runFloatStereo(cfgRef, thin), 185.0)
+            assertEquals("Frozen $refMode must apply identical 185 Hz gain regardless of vocal morphology", bariRefDb, thinRefDb, 0.25)
+        }
+    }
+
+    @Test
+    fun sidePlaneThreeBandCradlePreservesWarmAndAirAndScalesWithMasking() {
+        val frames = (sampleRate * 1.4).toInt()
+        fun makeMixedScene(sideAmp: Double): FloatArray {
+            val buf = FloatArray(frames * 2)
+            for (n in 0 until frames) {
+                val t = n.toDouble() / sampleRate
+                val voice = 0.15 * sin(2.0 * PI * 180.0 * t) +
+                    0.12 * sin(2.0 * PI * 540.0 * t) +
+                    0.10 * sin(2.0 * PI * 1260.0 * t) +
+                    0.07 * sin(2.0 * PI * 1980.0 * t)
+                val side = sideAmp * (
+                    sin(2.0 * PI * 320.0 * t) +
+                        sin(2.0 * PI * 1350.0 * t) +
+                        sin(2.0 * PI * 4200.0 * t)
+                    )
+                buf[n * 2] = (voice + side).coerceIn(-0.95, 0.95).toFloat()
+                buf[n * 2 + 1] = (voice - side).coerceIn(-0.95, 0.95).toFloat()
+            }
+            return buf
+        }
+        fun sideGainDb(input: FloatArray, output: FloatArray, freqHz: Double): Double {
+            val start = (sampleRate * 0.6).toInt()
+            fun mag(buf: FloatArray): Double {
+                var re = 0.0
+                var im = 0.0
+                val n = frames - start
+                for (i in start until frames) {
+                    val s = 0.5 * (buf[i * 2].toDouble() - buf[i * 2 + 1].toDouble())
+                    val a = 2.0 * PI * freqHz * (i - start) / sampleRate
+                    re += s * cos(a)
+                    im -= s * sin(a)
+                }
+                return 2.0 * kotlin.math.hypot(re, im) / n
+            }
+            return 20.0 * log10((mag(output) + 1e-9) / (mag(input) + 1e-9))
+        }
+
+        val cfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            voice = 0.75f,
+            calPlaneSep = 1.25f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+        )
+        val loudMusic = makeMixedScene(sideAmp = 0.14)
+        val outLoud = runFloatStereo(cfg, loudMusic)
+        val g320 = sideGainDb(loudMusic, outLoud, 320.0)
+        val g1350 = sideGainDb(loudMusic, outLoud, 1350.0)
+        val g4200 = sideGainDb(loudMusic, outLoud, 4200.0)
+        assertTrue(
+            "3-band SidePlane cradle must duck 1350 Hz vocal band deeper than 320 Hz warm low and 4200 Hz air (g320=$g320, g1350=$g1350, g4200=$g4200)",
+            g1350 < g320 - 0.5 && g1350 < g4200 - 0.5,
+        )
+        // Verify gentle music does not get aggressively crushed (calm cap <= -2.2 dB + minor STFT margin)
+        val gentleMusic = makeMixedScene(sideAmp = 0.02)
+        val outGentle = runFloatStereo(cfg, gentleMusic)
+        val g1350Gentle = sideGainDb(gentleMusic, outGentle, 1350.0)
+        assertTrue(
+            "3-band SidePlane cradle must keep gentle background music richer than masking battle music (gentle=$g1350Gentle dB, loud=$g1350 dB)",
+            g1350Gentle > g1350 - 0.5,
         )
     }
 }
