@@ -12,7 +12,7 @@ s8uEq:Object.freeze({hpHz:58,lowHz:102,lowQ:1.00,lowDb:1.75,midHz:520,midQ:1.15,
 // [LOOP 5] Espace latéral, Velvet 68/32 & protection fin de réplique intérieur
 spatial:Object.freeze({tailLateCut:.68,tailFdnCut:.68,tailProtCut:.55,tailAmbCut:.70,gSidePDlgLock:.62,gSideADlgLock:.68,xtcLoTanh:.78,xtcHiTanh:.82,xtcLegacyTanh:.70,ambDriftHz:.035,ambDriftDepth:.03}),
 // [LOOP 6] Alignement de sonie BS.1770 A/B (plage élargie + cibles artistiques par Look en Aura Next / Sur-Mesure)
-abMatch:Object.freeze({minDb:-2.8,minDbNext:-5.8,maxDb:2.6,vManWeight:0.60,spCompWeight:0.11,lookTargetDb:Object.freeze([0.0,0.75,0.85,1.05,-1.25,0.65])}),
+abMatch:Object.freeze({minDb:-2.8,minDbNext:-6.8,maxDb:2.6,vManWeight:0.60,spCompWeight:0.06,lookTargetDb:Object.freeze([0.0,0.55,0.65,0.45,-1.25,0.45])}),
 // [LOOP 7] Limiteur, anti-fatigue & sécurité de crête
 limiter:Object.freeze({tpCeilLin:0.8912509381337456,tpCeilNextLin:0.8738,hiBusCeil:.98,hiBusDynCeilMax:1.65,climaxHeadroomBonus:.10,fatShieldMax:.38,fatLo:.115,fatHi:.25}),
 // [LOOP 8] Auto-Adaptation Temps Réel de Flux (Next 11 Héritage HP & Sur-Mesure uniquement, 0 latence, zone morte cinéma)
