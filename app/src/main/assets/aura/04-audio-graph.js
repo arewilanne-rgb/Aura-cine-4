@@ -11,7 +11,7 @@
     if (ctx) return ctx;
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC({ latencyHint: "playback" }); }
+    try { ctx = new AC({ latencyHint: "balanced" }); }
     catch (e) { ctx = new AC(); }
     if (ctx && typeof ctx.addEventListener === "function") {
       ctx.addEventListener("statechange", function () {

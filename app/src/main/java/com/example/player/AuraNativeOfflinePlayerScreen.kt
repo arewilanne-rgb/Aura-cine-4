@@ -255,8 +255,8 @@ fun AuraNativeOfflinePlayerScreen(
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(180_000)
-                    .setMaxPcmBufferDurationUs(320_000)
+                    .setMinPcmBufferDurationUs(100_000)
+                    .setMaxPcmBufferDurationUs(200_000)
                     .setPcmBufferMultiplicationFactor(2)
                     .build()
                 val baseSink = DefaultAudioSink.Builder(ctx)

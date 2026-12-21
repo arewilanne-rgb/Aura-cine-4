@@ -55,7 +55,7 @@ object DspTuning {
         const val CLARITY_MAX_DB_NEXT = 2.2
         const val PRESENCE_HZ = 2350.0
         const val PRESENCE_Q = 0.95
-        const val PRESENCE_MAX_DB_NEXT = 3.8
+        const val PRESENCE_MAX_DB_NEXT = 4.3
         const val CHAR_PRESENCE_HZ = 2050.0
         const val CHAR_PRESENCE_Q = 0.95
         const val HARSH_GUARD_HZ = 3350.0
@@ -98,7 +98,7 @@ object DspTuning {
         const val CHAR_LEVEL_TAU_SEC_NEXT = 0.055
         const val INTIMATE_BREATH_HZ = 9200.0
         const val INTIMATE_BREATH_Q = 1.40
-        const val INTIMATE_BREATH_MIX = 0.11
+        const val INTIMATE_BREATH_MIX = 0.145
 
         // Speech-gated adaptive "Caractère Voix" lift (all modes)
         const val CHAR_LEVEL_POS_SLOPE_DB = 2.45
@@ -300,13 +300,13 @@ object DspTuning {
         const val SIDE_SILK_AIR_HZ = 8500.0
         const val SIDE_SILK_AIR_DB = 1.05
 
-        const val SIDE_MUD_BASE_CARVE = 0.05
-        const val SIDE_MUD_EXTRA_SLOPE = 0.18
-        const val SIDE_MUD_CARVE_CAP = 0.24
-        const val SIDE_LOW_MID_CLEAN_MIX = 0.11
+        const val SIDE_MUD_BASE_CARVE = 0.09
+        const val SIDE_MUD_EXTRA_SLOPE = 0.22
+        const val SIDE_MUD_CARVE_CAP = 0.28
+        const val SIDE_LOW_MID_CLEAN_MIX = 0.13
         const val SIDE_SILK_MIX_MAX = 0.72
-        const val SIDE_MID_BAND_DUCK_BASE = 0.19
-        const val SIDE_MID_BAND_DUCK_CAP = 0.25
+        const val SIDE_MID_BAND_DUCK_BASE = 0.24
+        const val SIDE_MID_BAND_DUCK_CAP = 0.31
         const val SIDE_MICRO_LIFT_MAX = 0.22
         const val DLG_PRIORITY_ROOM_DUCK = 0.09
 
@@ -506,15 +506,15 @@ object DspTuning {
      *  4. Pure Ambience/Rain/Crowd -> Direct 8x8 Sylvester-Hadamard FDN & Blauert vertical overhead dome
      */
     object L10_Neural4Stem {
-        const val VOICE_BATTLE_PROTECT_BOOST = 0.22
-        const val VOICE_MICRO_ER_BOOST = 0.28
-        const val SFX_XTC_PROJ_BOOST = 0.26
-        const val SFX_LATERAL_ER_BOOST = 0.30
-        const val MUSIC_WIDTH_FREE_BOOST = 0.12
+        const val VOICE_BATTLE_PROTECT_BOOST = 0.28
+        const val VOICE_MICRO_ER_BOOST = 0.32
+        const val SFX_XTC_PROJ_BOOST = 0.38
+        const val SFX_LATERAL_ER_BOOST = 0.44
+        const val MUSIC_WIDTH_FREE_BOOST = 0.18
         const val MUSIC_GRAIN_FREE_BOOST = 0.28
-        const val MUSIC_STAGE_BLOOM_BOOST = 0.25
-        const val AMB_FDN_ROUTE_BOOST = 0.34
-        const val AMB_DOME_ROUTE_BOOST = 0.36
+        const val MUSIC_STAGE_BLOOM_BOOST = 0.28
+        const val AMB_FDN_ROUTE_BOOST = 0.36
+        const val AMB_DOME_ROUTE_BOOST = 0.42
     }
 }
 
