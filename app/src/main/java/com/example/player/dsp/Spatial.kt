@@ -64,6 +64,9 @@ class Spatial : DspStage {
     private var rearShadowLpA = 0.32; private var rearShadowLpASpk = 0.27
     private var domeLpL = 0.0; private var domeLpR = 0.0
     private var domeHpA = 0.34; private var domeHpASpk = 0.39; private var domeHpANext = 0.42
+    private var domeElevLoL = 0.0; private var domeElevLoR = 0.0
+    private var domeElevTopL = 0.0; private var domeElevTopR = 0.0
+    private var domeElevLoA = 0.59; private var domeElevTopA = 0.76
     private var erAirLpL = 0.0; private var erAirLpR = 0.0; private var erAirLpA = 0.41
     // Linear figure-ground vocal halo (speakers-only, outside XTC, zero mono coloration / zero headphone leak)
     private var vocHaloBuf = FloatArray(2048)
@@ -212,6 +215,8 @@ class Spatial : DspStage {
         domeHpA = 1.0 - exp(-2.0 * PI * 3100.0 / fs)
         domeHpASpk = 1.0 - exp(-2.0 * PI * 3800.0 / fs)
         domeHpANext = 1.0 - exp(-2.0 * PI * l5.DOME_HP_HZ_NEXT / fs)
+        domeElevLoA = 1.0 - exp(-2.0 * PI * 6800.0 / fs)
+        domeElevTopA = 1.0 - exp(-2.0 * PI * 11000.0 / fs)
         erAirLpA = 1.0 - exp(-2.0 * PI * l5.ER_AIR_LP_HZ / fs)
 
         sideXtcHp.setHighPass(fs, 200.0, 0.7071)
@@ -238,14 +243,14 @@ class Spatial : DspStage {
         }
         fdnMask = fdnLen - 1
         val fScale = fs / 48000.0
-        fdnD0 = (197.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD1 = (251.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD2 = (311.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD3 = (389.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD4 = (463.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD5 = (547.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD6 = (641.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
-        fdnD7 = (739.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD0 = (431.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD1 = (557.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD2 = (701.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD3 = (863.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD4 = (1051.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD5 = (1259.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD6 = (1471.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
+        fdnD7 = (1697.0 * fScale).toInt().coerceIn(32, fdnLen - 24)
         fdnModInc = 2.0 * PI * l5.FDN_MOD_HZ / fs
         fdnModDepthSamples = (l5.FDN_MOD_DEPTH_MS * 0.001 * fs).coerceIn(1.0, 16.0)
 
@@ -294,6 +299,8 @@ class Spatial : DspStage {
         fdnPreBuf.fill(0f); fdnPreW = 0; fdnAirLp = 0.0
         rearShadowLpL = 0.0; rearShadowLpR = 0.0
         domeLpL = 0.0; domeLpR = 0.0
+        domeElevLoL = 0.0; domeElevLoR = 0.0
+        domeElevTopL = 0.0; domeElevTopR = 0.0
         erAirLpL = 0.0; erAirLpR = 0.0
         fdnBuf0.fill(0f); fdnBuf1.fill(0f); fdnBuf2.fill(0f); fdnBuf3.fill(0f)
         fdnBuf4.fill(0f); fdnBuf5.fill(0f); fdnBuf6.fill(0f); fdnBuf7.fill(0f)
@@ -586,20 +593,35 @@ class Spatial : DspStage {
             domeLpR += activeDomeA * (dRawR - domeLpR)
             val ambDomeMul = 1.0 + l10.AMB_DOME_ROUTE_BOOST * ambPure * frame.stemAmbMaskDome
             val dScale = frame.domeMixSm * respAmbMul * stageBloomDomeMul * ambDomeMul * quietGate * (1.0 - l5.DOME_VOC_DUCK * vocGate)
-            domeSigL = dScale * (dRawL - domeLpL)
-            domeSigR = dScale * (dRawR - domeLpR)
+            var dHpL = dRawL - domeLpL
+            var dHpR = dRawR - domeLpR
+            if (isNextOrCustom) {
+                // Blauert overhead elevation contour (gentle 6.8-11 kHz lift + >11 kHz pinna dip; zero vocal pull)
+                domeElevLoL += domeElevLoA * (dHpL - domeElevLoL)
+                domeElevLoR += domeElevLoA * (dHpR - domeElevLoR)
+                domeElevTopL += domeElevTopA * (dHpL - domeElevTopL)
+                domeElevTopR += domeElevTopA * (dHpR - domeElevTopR)
+                dHpL += 0.58 * (domeElevTopL - domeElevLoL) - 0.22 * (dHpL - domeElevTopL)
+                dHpR += 0.58 * (domeElevTopR - domeElevLoR) - 0.22 * (dHpR - domeElevTopR)
+            }
+            domeSigL = dScale * dHpL
+            domeSigR = dScale * dHpR
         } else {
             domeLpL *= 0.98
             domeLpR *= 0.98
+            domeElevLoL *= 0.96
+            domeElevLoR *= 0.96
+            domeElevTopL *= 0.96
+            domeElevTopR *= 0.96
             domeSigL = 0.0
             domeSigR = 0.0
         }
         reflWriteIdx = (reflWriteIdx + 1) and mask
 
-        // 4. Plan 3 Diffuse Background: 16 ms pre-delay + >6 kHz air absorption + Modulated 8x8 Sylvester-Hadamard FDN (Next/Custom only)
+        // 4. Plan 3 Diffuse Background: 24 ms pre-delay + >6 kHz air absorption + Modulated 8x8 Sylvester-Hadamard FDN (Next/Custom only)
         var rL: Double
         var rR: Double
-        val arcRoomMul = if (isNextOrCustom) (1.0 + 0.09 * frame.sceneCrescendo - 0.10 * frame.sceneIntimacy) else 1.0
+        val arcRoomMul = if (isNextOrCustom) (1.0 + 0.18 * frame.sceneCrescendo - 0.12 * frame.sceneIntimacy) else 1.0
         val effRoomMix = frame.roomMixSm * frame.autoRoomMul * respAmbMul * heritageRoomMul * arcRoomMul * stageBloomPlan3Mul * quietGate
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
@@ -645,7 +667,8 @@ class Spatial : DspStage {
             val h0 = b0 + b4; val h1 = b1 + b5; val h2 = b2 + b6; val h3 = b3 + b7
             val h4 = b0 - b4; val h5 = b1 - b5; val h6 = b2 - b6; val h7 = b3 - b7
 
-            val fb = (frame.look.fdnFb * (1.18 + 0.16 * musicDepthOpen)).coerceAtMost(l5.FDN_FB_CAP) * dlgPriorityMul * fdnFade
+            val nsHallOpen = (musicDepthOpen + 0.65 * ambPure * frame.stemAmbMaskDiffuse + 0.55 * musicPure).coerceIn(0.0, 1.0) * (1.0 - smoothStep(0.18, 0.55, vocGate))
+            val fb = (frame.look.fdnFb * (1.05 + 0.35 * nsHallOpen) + 0.08 * nsHallOpen).coerceAtMost(l5.FDN_FB_CAP) * dlgPriorityMul * fdnFade
             val fb8 = fb * INV_SQRT_8
             fdnBuf0[fdnW] = (0.66 * diffY + h0 * fb8).toFloat()
             fdnBuf1[fdnW] = (0.54 * diffY + h1 * fb8).toFloat()
@@ -663,9 +686,9 @@ class Spatial : DspStage {
             val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxPure
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2 + fdnLp4 + fdnLp6) * ambFdnMul
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3 + fdnLp5 + fdnLp7) * ambFdnMul
-            val fdnWgt = (0.39 + 0.08 * musicDepthOpen) * fdnFade
+            val fdnWgt = (0.42 + 0.12 * musicDepthOpen) * fdnFade
             val earlyWgt = 1.0 - fdnWgt
-            val depthMul = 1.0 + 0.10 * musicDepthOpen
+            val depthMul = 1.0 + 0.16 * musicDepthOpen
             rL = (earlyWgt * earlyRefL * sfxErMul + fdnWgt * fdnOutL) * effRoomMix * dlgPriorityMul * depthMul
             rR = (earlyWgt * earlyRefR * sfxErMul + fdnWgt * fdnOutR) * effRoomMix * dlgPriorityMul * depthMul
         } else {
@@ -807,7 +830,7 @@ class Spatial : DspStage {
             val hp2 = hp1 - xtcPresHpLp2
             xtcPresAirLp1 += xtcPresAirA * (hp2 - xtcPresAirLp1)
             xtcPresAirLp2 += xtcPresAirA * (xtcPresAirLp1 - xtcPresAirLp2)
-            val hiProj = 1.80 * effXtcMix * (1.0 + 0.24 * sfxPure * (0.60 + 0.40 * frame.stemSfxCrack)) * vocScale * hiFade * xtcPresAirLp2
+            val hiProj = 2.05 * effXtcMix * (1.0 + 0.42 * sfxPure * (0.60 + 0.40 * frame.stemSfxCrack)) * vocScale * hiFade * xtcPresAirLp2
             val bandHiL = satHiL + hiProj * frame.xtcIldHiL
             val bandHiR = satHiR - hiProj * frame.xtcIldHiR
 
@@ -835,7 +858,7 @@ class Spatial : DspStage {
         xtcW = (xtcW + 1) and xtcMask
 
         // 6. Width, Gentle BS2B Headphone Crossfeed & 3-Profile 64-Tap Short Binaural HRIR Engine
-        val arcWidthMul = if (isNextOrCustom) (1.0 + 0.07 * frame.sceneCrescendo - 0.04 * frame.sceneIntimacy) else 1.0
+        val arcWidthMul = if (isNextOrCustom) (1.0 + 0.15 * frame.sceneCrescendo - 0.06 * frame.sceneIntimacy) else 1.0
         // [LOOP 10] Stem 3 (Pure Orchestra/Music) -> stereo width 100% free (crest- & voice-guarded)
         val musicWidthMul = if (isNextOrCustom) {
             1.0 + l10.MUSIC_WIDTH_FREE_BOOST * musicPure * (1.0 - smoothStep(14.5, 17.5, frame.inCrestDbLive)) * (1.0 - 0.85 * vocGate)
@@ -849,7 +872,8 @@ class Spatial : DspStage {
         } else {
             sideOut * widthKeep
         }
-        val sideBurstBloom = 1.0 + l5.SIDE_BURST_BLOOM_SCALE * (frame.impactBoost - 1.0).coerceAtLeast(0.0) *
+        val burstBloomScale = if (isNextOrCustom) l5.SIDE_BURST_BLOOM_SCALE else 0.85
+        val sideBurstBloom = 1.0 + burstBloomScale * (frame.impactBoost - 1.0).coerceAtLeast(0.0) *
             (1.0 - l5.SIDE_BURST_VOC_DUCK * vocGate)
         val extraSide = sideOut * (effWidthGain - 1.0).coerceAtLeast(0.0) * dlgPriorityMul * sideBurstBloom
 

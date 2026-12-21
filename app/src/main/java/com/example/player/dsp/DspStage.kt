@@ -48,36 +48,36 @@ class LookSpec(
             breathExtraDb = 0.0, airFreqHz = 4600.0, harshCutDb = 0.0,
             sideClarityExtraDb = 0.0, domeAirExtraDb = 0.0,
             widthMul = 1.0, roomMul = 1.0, subMul = 1.0, punchMul = 1.0, midMul = 1.0,
-            outLevelDb = 0.0, fdnCutHz = 3400.0, fdnFb = 0.145,
+            outLevelDb = 0.0, fdnCutHz = 3600.0, fdnFb = 0.22,
             quadCap = 1.38, quadDevSpk = 0.44, quadDevHp = 0.13, stereoRoomFloor = 0.0, label = null,
             defaultImpactAttackMs = 6.0, defaultImpactBodyMs = 75.0,
         )
         val FANTASY = LookSpec(
-            chestExtraDb = 0.6, warmthExtraDb = 0.7, v66ClarityExtraDb = 1.0, presExtraDb = 1.4,
-            breathExtraDb = 2.4, airFreqHz = 6200.0, harshCutDb = -1.4,
-            sideClarityExtraDb = 1.1, domeAirExtraDb = 2.2,
-            widthMul = 1.16, roomMul = 1.38, subMul = 1.12, punchMul = 1.24, midMul = 1.05,
-            outLevelDb = 0.0, fdnCutHz = 3600.0, fdnFb = 0.165,
-            quadCap = 1.42, quadDevSpk = 0.46, quadDevHp = 0.16, stereoRoomFloor = 0.025, label = "Fantasy",
+            chestExtraDb = 0.7, warmthExtraDb = 0.8, v66ClarityExtraDb = 1.0, presExtraDb = 1.5,
+            breathExtraDb = 2.6, airFreqHz = 6200.0, harshCutDb = -1.4,
+            sideClarityExtraDb = 1.2, domeAirExtraDb = 2.6,
+            widthMul = 1.20, roomMul = 1.48, subMul = 1.18, punchMul = 1.32, midMul = 1.05,
+            outLevelDb = 0.0, fdnCutHz = 3900.0, fdnFb = 0.30,
+            quadCap = 1.48, quadDevSpk = 0.48, quadDevHp = 0.17, stereoRoomFloor = 0.03, label = "Fantasy",
             defaultImpactAttackMs = 6.5, defaultImpactBodyMs = 95.0,
         )
         val ACTION = LookSpec(
-            chestExtraDb = 0.6, warmthExtraDb = -0.3, v66ClarityExtraDb = 1.2, presExtraDb = 2.0,
+            chestExtraDb = 0.7, warmthExtraDb = -0.2, v66ClarityExtraDb = 1.2, presExtraDb = 2.1,
             breathExtraDb = 1.4, airFreqHz = 4800.0, harshCutDb = -1.2,
-            sideClarityExtraDb = 0.6, domeAirExtraDb = 0.5,
-            widthMul = 1.10, roomMul = 0.58, subMul = 1.24, punchMul = 1.68, midMul = 1.07,
-            outLevelDb = 0.0, fdnCutHz = 3100.0, fdnFb = 0.125,
-            quadCap = 1.50, quadDevSpk = 0.52, quadDevHp = 0.18, stereoRoomFloor = 0.0, label = "Action",
-            defaultImpactAttackMs = 5.0, defaultImpactBodyMs = 90.0,
+            sideClarityExtraDb = 0.8, domeAirExtraDb = 0.9,
+            widthMul = 1.16, roomMul = 0.72, subMul = 1.30, punchMul = 1.78, midMul = 1.07,
+            outLevelDb = 0.0, fdnCutHz = 3200.0, fdnFb = 0.19,
+            quadCap = 1.55, quadDevSpk = 0.54, quadDevHp = 0.20, stereoRoomFloor = 0.0, label = "Action",
+            defaultImpactAttackMs = 4.8, defaultImpactBodyMs = 92.0,
         )
         val EMOTION = LookSpec(
-            chestExtraDb = 1.5, warmthExtraDb = 0.75, v66ClarityExtraDb = 1.45, presExtraDb = 1.45,
-            breathExtraDb = 2.4, airFreqHz = 6300.0, harshCutDb = -3.9,
-            sideClarityExtraDb = 1.2, domeAirExtraDb = 2.0,
-            widthMul = 1.27, roomMul = 1.50, subMul = 1.20, punchMul = 1.44, midMul = 1.10,
-            outLevelDb = 0.0, fdnCutHz = 2650.0, fdnFb = 0.175,
-            quadCap = 1.48, quadDevSpk = 0.48, quadDevHp = 0.19, stereoRoomFloor = 0.04, label = "Émotion",
-            defaultImpactAttackMs = 8.0, defaultImpactBodyMs = 60.0,
+            chestExtraDb = 1.7, warmthExtraDb = 0.90, v66ClarityExtraDb = 1.45, presExtraDb = 1.65,
+            breathExtraDb = 2.6, airFreqHz = 6400.0, harshCutDb = -4.9,
+            sideClarityExtraDb = 1.3, domeAirExtraDb = 2.3,
+            widthMul = 1.32, roomMul = 1.62, subMul = 1.26, punchMul = 1.50, midMul = 1.10,
+            outLevelDb = 0.0, fdnCutHz = 2850.0, fdnFb = 0.34,
+            quadCap = 1.52, quadDevSpk = 0.50, quadDevHp = 0.21, stereoRoomFloor = 0.05, label = "Émotion",
+            defaultImpactAttackMs = 7.5, defaultImpactBodyMs = 68.0,
         )
         val VOICE = LookSpec(
             chestExtraDb = 1.3, warmthExtraDb = 0.8, v66ClarityExtraDb = 1.5, presExtraDb = 2.5,
@@ -89,13 +89,13 @@ class LookSpec(
             defaultImpactAttackMs = 8.5, defaultImpactBodyMs = 50.0,
         )
         val CONCERT = LookSpec(
-            chestExtraDb = 0.8, warmthExtraDb = 0.5, v66ClarityExtraDb = 0.6, presExtraDb = 0.9,
-            breathExtraDb = 2.0, airFreqHz = 5800.0, harshCutDb = -1.0,
-            sideClarityExtraDb = 1.5, domeAirExtraDb = 1.9,
-            widthMul = 1.22, roomMul = 1.44, subMul = 1.08, punchMul = 1.06, midMul = 1.03,
-            outLevelDb = 0.0, fdnCutHz = 3500.0, fdnFb = 0.165,
-            quadCap = 1.40, quadDevSpk = 0.44, quadDevHp = 0.15, stereoRoomFloor = 0.03, label = "Concert",
-            defaultImpactAttackMs = 7.0, defaultImpactBodyMs = 70.0,
+            chestExtraDb = 0.9, warmthExtraDb = 0.6, v66ClarityExtraDb = 0.6, presExtraDb = 1.0,
+            breathExtraDb = 2.2, airFreqHz = 5900.0, harshCutDb = -1.0,
+            sideClarityExtraDb = 1.6, domeAirExtraDb = 2.4,
+            widthMul = 1.28, roomMul = 1.58, subMul = 1.14, punchMul = 1.14, midMul = 1.04,
+            outLevelDb = 0.0, fdnCutHz = 3800.0, fdnFb = 0.32,
+            quadCap = 1.46, quadDevSpk = 0.46, quadDevHp = 0.17, stereoRoomFloor = 0.04, label = "Concert",
+            defaultImpactAttackMs = 6.8, defaultImpactBodyMs = 74.0,
         )
 
         fun forLook(look: AuraSoundLook): LookSpec = when (look) {

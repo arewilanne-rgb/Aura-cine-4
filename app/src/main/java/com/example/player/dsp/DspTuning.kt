@@ -67,9 +67,9 @@ object DspTuning {
         const val GRAIN_BP_HZ = 245.0
         const val GRAIN_BP_Q = 1.10
         const val GRAIN_DC_HP_HZ = 120.0
-        const val GRAIN_MIX = 0.032
-        const val GRAIN_MIX_HERITAGE = 0.024
-        const val GRAIN_MIX_HP = 0.015
+        const val GRAIN_MIX = 0.036
+        const val GRAIN_MIX_HERITAGE = 0.028
+        const val GRAIN_MIX_HP = 0.018
         const val GRAIN_WHISPER_SCALE = 1.25
         const val GRAIN_SHOUT_SCALE = 0.55
         const val GRAIN_ENV_LO = 0.025
@@ -78,14 +78,14 @@ object DspTuning {
         const val ORCH_GRAIN_BP_HZ = 225.0
         const val ORCH_GRAIN_BP_Q = 0.85
         const val ORCH_GRAIN_HP_HZ = 160.0
-        const val ORCH_GRAIN_MIX = 0.022
-        const val ORCH_GRAIN_MIX_HERITAGE = 0.018
-        const val ORCH_GRAIN_MIX_HP = 0.012
+        const val ORCH_GRAIN_MIX = 0.042
+        const val ORCH_GRAIN_MIX_HERITAGE = 0.034
+        const val ORCH_GRAIN_MIX_HP = 0.026
         // Acoustic micro-attack contrast preserver (1.2-6 kHz strings/pianos/footsteps) & black-silence floor gate
         const val MICRO_ATT_BP_HZ = 2600.0
         const val MICRO_ATT_BP_Q = 0.70
-        const val MICRO_ATT_DECAY_MS = 16.0
-        const val MICRO_ATT_MAX_GAIN = 0.13
+        const val MICRO_ATT_DECAY_MS = 18.0
+        const val MICRO_ATT_MAX_GAIN = 0.21
         const val QUIET_FLOOR_LO_LIN = 0.0020 // -54 dBFS absolute black silence floor
         const val QUIET_FLOOR_HI_LIN = 0.0079 // -42 dBFS full open before whispers (-36 dBFS)
         const val SCENE_ARC_TC_SEC = 2.50
@@ -268,8 +268,8 @@ object DspTuning {
         const val SPK_SUB_BASE_TRIM = 0.89
         const val SPK_SUB_ARTIC_LIFT = 0.25
         const val SPK_SUB_RUMBLE_TRIM = 0.25
-        const val SUB_LIM_BASE_CEIL = 0.60
-        const val SUB_LIM_ARTIC_CEIL = 0.20
+        const val SUB_LIM_BASE_CEIL = 0.62
+        const val SUB_LIM_ARTIC_CEIL = 0.19
         const val POST_IMPACT_BREATH_MS = 130.0
         const val POST_IMPACT_BREATH_DEPTH = 0.34
         // Psychoacoustic Cinema Punch (40-70 ms around 65-130 Hz + H2 peak on anti-riser-filtered percussive impacts; 0 <40 Hz excursion)
@@ -278,11 +278,11 @@ object DspTuning {
         const val CINEMA_PUNCH_H2_BP_HZ = 175.0
         const val CINEMA_PUNCH_H2_BP_Q = 1.10
         const val CINEMA_PUNCH_ATK_MS = 1.0
-        const val CINEMA_PUNCH_DECAY_MS = 55.0
-        const val CINEMA_PUNCH_FUND_MIX = 0.34
-        const val CINEMA_PUNCH_H2_MIX = 0.12
-        const val CINEMA_PUNCH_HP_SCALE = 0.55
-        const val CINEMA_PUNCH_DLG_DUCK = 0.82
+        const val CINEMA_PUNCH_DECAY_MS = 62.0
+        const val CINEMA_PUNCH_FUND_MIX = 0.48
+        const val CINEMA_PUNCH_H2_MIX = 0.18
+        const val CINEMA_PUNCH_HP_SCALE = 0.72
+        const val CINEMA_PUNCH_DLG_DUCK = 0.62
     }
 
     /**
@@ -310,20 +310,20 @@ object DspTuning {
         const val SIDE_MICRO_LIFT_MAX = 0.22
         const val DLG_PRIORITY_ROOM_DUCK = 0.09
 
-        const val FDN_FB_CAP = 0.245
+        const val FDN_FB_CAP = 0.44
         const val FDN_MOD_HZ = 0.35
         const val FDN_MOD_DEPTH_MS = 0.25
-        const val FDN_PREDELAY_SEC = 0.016
+        const val FDN_PREDELAY_SEC = 0.024
         const val FDN_AIR_LP_HZ = 6000.0
         const val AMB_DRIFT_HZ = 0.035
         const val AMB_DRIFT_DEPTH = 0.03
-        const val ER_SCENE_DEPTH_SPAN = 0.08
-        // Dynamic Stage Bloom on orchestral climaxes outside dialogue (+10..15% Plan 3 diffuse & aerial dome)
-        const val STAGE_BLOOM_RISE_TC_SEC = 1.60
-        const val STAGE_BLOOM_FALL_TC_SEC = 0.55
-        const val STAGE_BLOOM_DLG_FALL_TC_SEC = 0.38
-        const val STAGE_BLOOM_PLAN3_MAX = 0.13
-        const val STAGE_BLOOM_DOME_MAX = 0.14
+        const val ER_SCENE_DEPTH_SPAN = 0.14
+        // Dynamic Stage Bloom on orchestral climaxes outside dialogue (+24..26% Plan 3 diffuse & aerial dome)
+        const val STAGE_BLOOM_RISE_TC_SEC = 1.15
+        const val STAGE_BLOOM_FALL_TC_SEC = 0.65
+        const val STAGE_BLOOM_DLG_FALL_TC_SEC = 0.35
+        const val STAGE_BLOOM_PLAN3_MAX = 0.24
+        const val STAGE_BLOOM_DOME_MAX = 0.26
         const val REAR_VOC_DUCK = 0.16
         const val DOME_VOC_DUCK = 0.28
         const val DOME_HP_HZ_NEXT = 4200.0
@@ -367,7 +367,7 @@ object DspTuning {
         const val XTC_OFFAXIS_FADE_MS = 400.0
         const val BS2B_LP_HZ = 700.0
         const val BS2B_BLEED_LIN = 0.28183829312644537 // -11 dB gentle crossfeed
-        const val SIDE_BURST_BLOOM_SCALE = 0.85
+        const val SIDE_BURST_BLOOM_SCALE = 0.68
         const val SIDE_BURST_VOC_DUCK = 0.85
     }
 
@@ -406,7 +406,7 @@ object DspTuning {
         const val LIM_FAST_REL_MS = 20.0
         const val LIM_SLOW_REL_MS = 250.0
         const val LIM_HOLD_TRANSITION_MS = 15.0
-        const val CLIMAX_HEADROOM_BONUS = 0.07
+        const val CLIMAX_HEADROOM_BONUS = 0.10
 
         const val EXC_GUARD_LP_HZ = 44.0
         const val EXC_GUARD_MAX_TRIM = 0.65
@@ -506,15 +506,15 @@ object DspTuning {
      *  4. Pure Ambience/Rain/Crowd -> Direct 8x8 Sylvester-Hadamard FDN & Blauert vertical overhead dome
      */
     object L10_Neural4Stem {
-        const val VOICE_BATTLE_PROTECT_BOOST = 0.28
-        const val VOICE_MICRO_ER_BOOST = 0.32
-        const val SFX_XTC_PROJ_BOOST = 0.38
-        const val SFX_LATERAL_ER_BOOST = 0.44
-        const val MUSIC_WIDTH_FREE_BOOST = 0.18
-        const val MUSIC_GRAIN_FREE_BOOST = 0.28
-        const val MUSIC_STAGE_BLOOM_BOOST = 0.28
-        const val AMB_FDN_ROUTE_BOOST = 0.36
-        const val AMB_DOME_ROUTE_BOOST = 0.42
+        const val VOICE_BATTLE_PROTECT_BOOST = 0.32
+        const val VOICE_MICRO_ER_BOOST = 0.36
+        const val SFX_XTC_PROJ_BOOST = 0.52
+        const val SFX_LATERAL_ER_BOOST = 0.58
+        const val MUSIC_WIDTH_FREE_BOOST = 0.28
+        const val MUSIC_GRAIN_FREE_BOOST = 0.40
+        const val MUSIC_STAGE_BLOOM_BOOST = 0.42
+        const val AMB_FDN_ROUTE_BOOST = 0.52
+        const val AMB_DOME_ROUTE_BOOST = 0.56
     }
 }
 

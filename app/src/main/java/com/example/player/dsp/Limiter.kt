@@ -488,15 +488,15 @@ class Limiter : DspStage {
 
             val climaxMargin = smoothStep(16.8, 18.8, frame.inCrestDbLive)
             val crestReserve = if (climaxMargin > 0.01 && ambPwrSlow > 1e-12) {
-                val maxAmbGain = sqrt((0.0116 * dirPwrSlow) / (ambPwrSlow + 1e-18)).coerceIn(0.05, 1.0)
+                val maxAmbGain = sqrt((0.018 * dirPwrSlow) / (ambPwrSlow + 1e-18)).coerceIn(0.09, 1.0)
                 1.0 - climaxMargin * (1.0 - maxAmbGain)
             } else {
                 1.0
             }
             crestGuardSm += (if (crestReserve < crestGuardSm) shareAtk else crestRel) * (crestReserve - crestGuardSm)
 
-            // During extreme cinema climaxes (>16.8 dB crest), ease sustained added sub-bass tail so crest drop stays < 0.5 dB
-            val lowCrestReserve = 1.0 - 0.72 * climaxMargin
+            // During extreme cinema climaxes (>16.8 dB crest), ease sustained added sub-bass tail gently while keeping visceral punch
+            val lowCrestReserve = 1.0 - 0.64 * climaxMargin
             val candAddL = (shareLowSm * lowTrimSm * lowCrestReserve) * addLowL + crestGuardSm * ambCandL
             val candAddR = (shareLowSm * lowTrimSm * lowCrestReserve) * addLowR + crestGuardSm * ambCandR
             val bbShare = computeGainShare(dirL, dirR, candAddL, candAddR, bbCeil)

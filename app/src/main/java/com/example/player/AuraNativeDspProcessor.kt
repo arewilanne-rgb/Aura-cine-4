@@ -479,10 +479,10 @@ class AuraNativeDspProcessor(
         val isBaselineLook = cfg.look == AuraSoundLook.AUTO || cfg.look == AuraSoundLook.NONE
         val nextLookHeadroomDb = if (isNextOrCustom) {
             when (cfg.look) {
-                AuraSoundLook.ACTION -> -0.35
-                AuraSoundLook.EMOTION -> -0.30
-                AuraSoundLook.FANTASY -> -0.20
-                AuraSoundLook.CONCERT -> -0.15
+                AuraSoundLook.ACTION -> 0.20
+                AuraSoundLook.EMOTION -> 0.20
+                AuraSoundLook.FANTASY -> 0.20
+                AuraSoundLook.CONCERT -> 0.18
                 else -> 0.0
             }
         } else {

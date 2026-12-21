@@ -258,7 +258,11 @@ class SubBass : DspStage {
         } else {
             1.0
         }
-        val impactBoost = 1.0 + 0.62 * impactAtkEnv * heritageImpactMul + 0.58 * impactBodyEnv
+        val impactBoost = if (isNextOrCustom) {
+            1.0 + 0.74 * impactAtkEnv * heritageImpactMul + 0.68 * impactBodyEnv
+        } else {
+            1.0 + 0.62 * impactAtkEnv * heritageImpactMul + 0.58 * impactBodyEnv
+        }
         frame.isImpact = isImpact
         frame.impactBoost = impactBoost
 
@@ -392,7 +396,7 @@ class SubBass : DspStage {
             postImpactPeak *= 0.98
             subBreathDuck *= 0.98
         }
-        val crescSubMul = if (isNextOrCustom) (1.0 + 0.06 * frame.sceneCrescendo) else 1.0
+        val crescSubMul = if (isNextOrCustom) (1.0 + 0.16 * frame.sceneCrescendo) else 1.0
         val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim * (1.0 - subBreathDuck) * crescSubMul + impactTransientExtra
         val subEffL = subCleanL * subDriveMul
         val subEffR = subCleanR * subDriveMul
