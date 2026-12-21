@@ -394,6 +394,7 @@ class StftDialogueAnalyzer {
             var nsER = 1e-18
             var nsEMid = 1e-18
             var nsEDiff = 1e-18
+            var nsSubE = 1e-18
             var nsEHi = 1e-18
             var nsTonalPeak = 0.0
             var nsTonalSum = 1e-18
@@ -469,6 +470,7 @@ class StftDialogueAnalyzer {
                 val sImN = 0.5 * (xli - xri)
                 nsEMid += mr * mr + mi * mi
                 nsEDiff += (sReN * sReN + sImN * sImN) * (1.0 - 0.5 * coher)
+                if (fHz < 165.0) nsSubE += eBin
                 if (fHz >= 4000.0) nsEHi += eBin
                 if (fHz in 450.0..2800.0) {
                     nsTonalSum += eBin
@@ -721,7 +723,7 @@ class StftDialogueAnalyzer {
             val nsHarm = (smoothStep(2.2, 8.5, nsPeakToMean) * (1.0 - 0.65 * nsFlatness)).coerceIn(0.0, 1.0)
             val nsPanAsym = (abs(nsEL - nsER) / (nsEL + nsER + 1e-18)).coerceIn(0.0, 1.0)
             val nsDiffRatio = (nsEDiff / (nsEMid + nsEDiff + 1e-18)).coerceIn(0.0, 1.0)
-            val nsSubRatio = (eSubLow / nsTotE).coerceIn(0.0, 1.0)
+            val nsSubRatio = (nsSubE / nsTotE).coerceIn(0.0, 1.0)
             val nsHfRatio = (nsEHi / nsTotE).coerceIn(0.0, 1.0)
             val nsTrCrest = ((nsEnvFast / (nsEnvSlow + 1e-5) - 1.05) / 1.4).coerceIn(0.0, 1.0)
 

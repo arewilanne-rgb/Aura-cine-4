@@ -198,7 +198,7 @@ class SidePlane : DspStage {
         val l9 = DspTuning.L9_MusicPure
         val l10 = DspTuning.L10_Neural4Stem
         val neuralMusicPure = if (isNextOrCustom) {
-            frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * (0.55 + 0.45 * frame.stemMusicLoMid)
+            frame.stemMusic * (1.0 - 0.85 * maxOf(frame.stemVoice, vocGate)) * (0.55 + 0.45 * frame.stemMusicLoMid)
         } else {
             0.0
         }
