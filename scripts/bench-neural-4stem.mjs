@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ASSERT = process.argv.includes("--assert");
+const FORCE_HERITAGE = process.argv.includes("--heritage");
 const ROOT = process.cwd();
 const FS = 48000;
 const BLK = 128;
@@ -131,8 +132,9 @@ function genAmbience(N, gain = 0.14) {
 }
 
 function runWorklet(sig, opts = {}) {
-  const w = new WorkletClass({ processorOptions: { heritage: !!opts.heritage, streamAdapt: !!opts.streamAdapt } });
   const mode = opts.mode ?? "next";
+  const wantHeritage = FORCE_HERITAGE || !!opts.heritage;
+  const w = new WorkletClass({ processorOptions: { heritage: wantHeritage, streamAdapt: !!opts.streamAdapt } });
   if (w.port.onmessage) {
     w.port.onmessage({
       data: {
@@ -140,6 +142,7 @@ function runWorklet(sig, opts = {}) {
         abMatch: opts.abMatch ?? false,
         neuralBassDepth: opts.neuralBassDepth ?? 1.0,
         neuralVoiceRemix: opts.neuralVoiceRemix ?? 1.0,
+        neuralBypass: !!opts.neuralBypass,
       },
     });
   }
@@ -154,9 +157,9 @@ function runWorklet(sig, opts = {}) {
     reflections: [opts.reflections ?? 0.22],
     subBody: [opts.subBody ?? 0.24],
     speakerMode: [opts.speakerMode ?? 1],
-    dolby20: [0],
-    volNorm: [0.60],
-    lookMode: [0],
+    dolby20: [opts.dolby20 ?? 0],
+    volNorm: [opts.volNorm ?? 0.60],
+    lookMode: [opts.lookMode ?? 0],
   };
 
   let sV = 0, sX = 0, sM = 0, sA = 0, dlgSum = 0, cnt = 0, actCnt = 0;
@@ -181,9 +184,12 @@ function runWorklet(sig, opts = {}) {
       simD += sd;
       if (sx > simMaxX) simMaxX = sx;
       if (sd > simMaxD) simMaxD = sd;
-      if ((w.nsBassClean || 0) > v2BassCleanMax) v2BassCleanMax = w.nsBassClean || 0;
-      if ((w.nsLowOverlap || 0) > v2LowOverlapMax) v2LowOverlapMax = w.nsLowOverlap || 0;
-      if ((w.nsVoiceMask || 0) > v2VoiceMaskMax) v2VoiceMaskMax = w.nsVoiceMask || 0;
+      if (!Number.isFinite(w.nsBassClean) || !Number.isFinite(w.nsLowOverlap) || !Number.isFinite(w.nsVoiceMasking)) {
+        throw new Error(`Mesure neurale v2 absente au bloc ${b}`);
+      }
+      if (w.nsBassClean > v2BassCleanMax) v2BassCleanMax = w.nsBassClean;
+      if (w.nsLowOverlap > v2LowOverlapMax) v2LowOverlapMax = w.nsLowOverlap;
+      if (w.nsVoiceMasking > v2VoiceMaskMax) v2VoiceMaskMax = w.nsVoiceMasking;
       dlgSum += w.dlgConf;
       cnt++;
       if (w.stemVoice + w.stemSfx + w.stemMusic + w.stemAmb > 0.25) {
@@ -239,9 +245,11 @@ function compute1kHzThd(L, start) {
   return 100 * Math.sqrt(harmP / fundP);
 }
 
-console.log("=== AURA CINE WEBVIEW — L10 NEURAL 4-STEM SEPARATION BENCHMARK ===");
+console.log(`=== AURA CINE WEBVIEW — L10 NEURAL 4-STEM SEPARATION BENCHMARK (${FORCE_HERITAGE ? "HERITAGE" : "STANDARD"}) ===`);
 const failures = [];
+let totalChecks = 0;
 function check(name, cond, detail) {
+  totalChecks++;
   console.log(`  [${cond ? "PASS" : "FAIL"}] ${name} — ${detail}`);
   if (!cond) failures.push(`${name}: ${detail}`);
 }
@@ -442,7 +450,7 @@ check(
 
 // 15. Real-time AudioWorklet CPU performance guard on complex 4-stem battle mix (verifies TurboFan JIT stays active)
 {
-  const wPerf = new WorkletClass({ processorOptions: { heritage: false, streamAdapt: false } });
+  const wPerf = new WorkletClass({ processorOptions: { heritage: FORCE_HERITAGE, streamAdapt: false } });
   if (wPerf.port.onmessage) wPerf.port.onmessage({ data: { cal: { mode: "next" }, abMatch: false } });
   const inL = new Float32Array(BLK), inR = new Float32Array(BLK);
   const oL = new Float32Array(BLK), oR = new Float32Array(BLK);
@@ -637,7 +645,21 @@ check(
     `bassCleanMax=${rBassOn.v2.bassCleanMax.toFixed(3)} lift78Hz=+${bassLiftDb.toFixed(2)}dB exc38Delta=${excDeltaDb.toFixed(3)}dB v66Diff=${v66Diff}`,
   );
 
-  // 19. Neural v2 Spectral Voice De-Masker & 225 Hz Anti-Mud (Active on Voice+Bass+Music, Zero Cut on Solo Voice)
+  // 19a. Neural v2 225 Hz Anti-Mud (measured band-level delta on Voice+Bass+Music overlap vs Solo Voice preserved)
+  const bpRmsDb = (buf, fc, q, startIdx) => {
+    const w0 = (2 * Math.PI * fc) / FS;
+    const al = Math.sin(w0) / (2 * q);
+    const a0 = 1 + al;
+    const b0 = al / a0, b2 = -al / a0, a1 = (-2 * Math.cos(w0)) / a0, a2 = (1 - al) / a0;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0, acc = 0;
+    for (let i = startIdx; i < buf.length; i++) {
+      const x = buf[i];
+      const y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+      acc += y * y;
+    }
+    return 10 * Math.log10(acc / Math.max(1, buf.length - startIdx) + 1e-18);
+  };
   const vMix = genVoice(N_V2, 0.20);
   const mMix = genMusic(N_V2, 0.18);
   const mixVBM = {
@@ -654,13 +676,71 @@ check(
     soloRmsOn += rSoloOn.outL[i] * rSoloOn.outL[i];
   }
   const soloDeltaDb = Math.abs(10 * Math.log10((soloRmsOn + 1e-12) / (soloRmsOff + 1e-12)));
-  const remixEngaged = (rRemixOn.v2.lowOverlapMax > 0.10 || rRemixOn.v2.voiceMaskMax > 0.10) && rRemixOn.avgDlg > 0.35;
+  const mudSideOff = Float32Array.from(rRemixOff.outL, (v, i) => 0.5 * (v - rRemixOff.outR[i]));
+  const mudSideOn = Float32Array.from(rRemixOn.outL, (v, i) => 0.5 * (v - rRemixOn.outR[i]));
+  const mud225DeltaDb = bpRmsDb(mudSideOn, 225, 1.4, stV2) - bpRmsDb(mudSideOff, 225, 1.4, stV2);
   check(
-    "19. Neural v2 Spectral De-Masker & 225 Hz Anti-Mud (engages on Voice+Bass+Music, preserves Solo Voice)",
-    remixEngaged && soloDeltaDb < 0.25 && rRemixOff.avgDlg > 0.35,
-    `lowOvMax=${rRemixOn.v2.lowOverlapMax.toFixed(3)} vocMaskMax=${rRemixOn.v2.voiceMaskMax.toFixed(3)} dlg=${rRemixOn.avgDlg.toFixed(3)} soloDelta=${soloDeltaDb.toFixed(3)}dB`,
+    "19a. Neural v2 225 Hz Anti-Mud (real band cut on Voice+Bass+Music, Solo Voice intact)",
+    rRemixOn.v2.lowOverlapMax > 0.18 && mud225DeltaDb < -0.05 && soloDeltaDb < 0.25 && rRemixOn.avgDlg > 0.35,
+    `lowOvMax=${rRemixOn.v2.lowOverlapMax.toFixed(3)} mud225Side=${mud225DeltaDb.toFixed(2)}dB dlg=${rRemixOn.avgDlg.toFixed(3)} soloDelta=${soloDeltaDb.toFixed(3)}dB`,
+  );
+
+  // 19b. Neural v2 1650 Hz Voice De-Masker (real band lift on masked Voice+Music/SFX, Solo Voice intact)
+  const rngMask = mkRng(909);
+  const bedMask = { L: new Float32Array(N_V2), R: new Float32Array(N_V2) };
+  let lpML = 0, lpMR = 0;
+  for (let i = 0; i < N_V2; i++) {
+    const nL = rngMask() * 0.22, nR = rngMask() * 0.22;
+    lpML += 0.32 * (nL - lpML);
+    lpMR += 0.32 * (nR - lpMR);
+    bedMask.L[i] = lpML;
+    bedMask.R[i] = lpMR;
+  }
+  const mixMasked = {
+    L: Float32Array.from(vMix.L, (v, i) => Math.max(-0.95, Math.min(0.95, 0.85 * v + bedMask.L[i]))),
+    R: Float32Array.from(vMix.R, (v, i) => Math.max(-0.95, Math.min(0.95, 0.85 * v + bedMask.R[i]))),
+  };
+  const rMaskOff = runWorklet(mixMasked, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 0.0 });
+  const rMaskOn = runWorklet(mixMasked, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 1.25 });
+  const midMaskOff = Float32Array.from(rMaskOff.outL, (v, i) => 0.5 * (v + rMaskOff.outR[i]));
+  const midMaskOn = Float32Array.from(rMaskOn.outL, (v, i) => 0.5 * (v + rMaskOn.outR[i]));
+  const pres1650DeltaDb = bpRmsDb(midMaskOn, 1650, 1.5, stV2) - bpRmsDb(midMaskOff, 1650, 1.5, stV2);
+  check(
+    "19b. Neural v2 1650 Hz Voice De-Masker (real band response on masked voice, Solo Voice intact)",
+    rMaskOn.v2.voiceMaskMax > 0.05 && pres1650DeltaDb > 0.02 && soloDeltaDb < 0.25,
+    `vocMaskMax=${rMaskOn.v2.voiceMaskMax.toFixed(3)} pres1650Mid=${pres1650DeltaDb >= 0 ? "+" : ""}${pres1650DeltaDb.toFixed(2)}dB soloDelta=${soloDeltaDb.toFixed(3)}dB`,
+  );
+
+  // 20. Real Heritage Protocol + Neural-Bypass Witness (raw vs v66 vs Heritage-NoNet vs Heritage-Full)
+  const realCfg = {
+    mode: "next", heritage: true, speakerMode: 1, dolby20: 1, abMatch: true,
+    immersion: 0.54, voice: 0.66, bloom: 0.49, reflections: 0.07, subBody: 0.1584, volNorm: 0.60, lookMode: 0,
+  };
+  const rNoNet = runWorklet(mixVBM, { ...realCfg, neuralBypass: true });
+  const rFull = runWorklet(mixVBM, { ...realCfg, neuralBypass: false });
+  const rV66Real = runWorklet(mixVBM, { ...realCfg, mode: "v66", heritage: false });
+  let nnStemSum = rNoNet.stems.voice + rNoNet.stems.sfx + rNoNet.stems.music + rNoNet.stems.amb;
+  let fullPeak = 0;
+  for (let i = stV2; i < N_V2; i++) {
+    fullPeak = Math.max(fullPeak, Math.abs(rFull.outL[i]), Math.abs(rFull.outR[i]));
+  }
+  const fullSideMid = (r) => {
+    let ms = 0, ss = 0;
+    for (let i = stV2; i < N_V2; i++) {
+      const m = 0.5 * (r.outL[i] + r.outR[i]), s = 0.5 * (r.outL[i] - r.outR[i]);
+      ms += m * m; ss += s * s;
+    }
+    return 10 * Math.log10((ss + 1e-18) / (ms + 1e-18));
+  };
+  const smDeltaNet = fullSideMid(rFull) - fullSideMid(rNoNet);
+  const smDeltaV66 = fullSideMid(rFull) - fullSideMid(rV66Real);
+  const herFlagOk = rFull.worklet.heritage === true && rNoNet.worklet.heritage === true && rV66Real.worklet.heritage === false;
+  check(
+    "20. Real Heritage profile & neural-bypass witness (profile isolated, zero leak when bypassed)",
+    herFlagOk && nnStemSum === 0 && fullPeak <= 0.90 && Number.isFinite(smDeltaNet),
+    `herOk=${herFlagOk} noNetStems=${nnStemSum} fullPk=${fullPeak.toFixed(3)} S/M(full-noNet)=${smDeltaNet >= 0 ? "+" : ""}${smDeltaNet.toFixed(2)}dB S/M(full-v66)=${smDeltaV66 >= 0 ? "+" : ""}${smDeltaV66.toFixed(2)}dB`,
   );
 }
 
-console.log(`\nSummary: ${failures.length === 0 ? "ALL PASS" : `${failures.length} FAILED`}`);
+console.log(`\nSummary: ${failures.length === 0 ? `ALL PASS (${totalChecks}/${totalChecks})` : `${failures.length} FAILED (${totalChecks - failures.length}/${totalChecks})`}`);
 if (ASSERT && failures.length > 0) process.exit(1);

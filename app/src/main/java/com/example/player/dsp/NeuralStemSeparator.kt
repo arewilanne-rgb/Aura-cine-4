@@ -13,9 +13,9 @@ import kotlin.math.exp
  * - Zero heap allocations and zero locks on the audio thread.
  * - Uses mathematically tear-free lock-free SPSC triple-buffered mailboxes (3 input slots + 3 output slots)
  *   with monotonic reset generation tracking so the audio thread and `Aura-NPU-Stem4` worker thread NEVER
- *   read/write the same slot simultaneously, even if an NPU/NNAPI call stalls longer than one STFT hop.
- * - When an Android [Context] is attached, runs `aura_stem4_int8.onnx` on the dedicated background NPU/NNAPI
- *   worker thread (~21-32 ms causal latency including STFT hop).
+ *   read/write the same slot simultaneously, even if a background inference call stalls longer than one STFT hop.
+ * - When an Android [Context] is attached, runs the deterministic zero-alloc INT8 causal GRU (`CausalStemNetInt8`)
+ *   on the dedicated background CPU worker thread (~21-32 ms causal latency including STFT hop; no ONNX Runtime/NNAPI).
  * - In standalone/JVM test mode (no async worker), runs the bit-identical zero-alloc INT8 causal GRU inline
  *   synchronously (< 0.06 ms/hop) for 100% deterministic verification.
  */
@@ -43,7 +43,7 @@ class NeuralStemSeparator {
     private val mailboxIn = AtomicInteger(1)
     private val mailboxOut = AtomicInteger(1)
 
-    // Monotonic reset generation so stale pre-reset NPU inferences never bleed back after seek/flush
+    // Monotonic reset generation so stale pre-reset worker inferences never bleed back after seek/flush
     private val resetGen = AtomicInteger(0)
     private val workerRunning = AtomicBoolean(false)
     private val workerParked = AtomicBoolean(false)
@@ -132,7 +132,7 @@ class NeuralStemSeparator {
     }
 
     /**
-     * Initializes ONNX Runtime Android NNAPI NPU backend and starts the lock-free triple-buffered worker thread.
+     * Initializes the deterministic INT8 causal GRU backend (`CausalStemNetInt8`) and starts the lock-free triple-buffered worker thread.
      * Safe to invoke from main/UI or IO thread; never blocks the audio thread.
      */
     fun attachAndroidContext(context: Context) {
@@ -151,7 +151,7 @@ class NeuralStemSeparator {
         if (!workerRunning.compareAndSet(false, true)) return
         val t = Thread({
             if (appContext != null) {
-                // Initialize ONNX Runtime NNAPI session on the dedicated worker thread (never stalls UI/audio)
+                // Initialize deterministic INT8 CPU backend on the dedicated worker thread (never stalls UI/audio)
                 backend.initializeFromAssets(appContext)
             }
             var workerGen = -1

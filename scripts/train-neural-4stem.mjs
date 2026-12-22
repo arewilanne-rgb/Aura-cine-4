@@ -893,15 +893,31 @@ function loadRealSplit(realRoot, split, seqLenSamples) {
       }
       result.ambByCat = Array.from(byCat.values()).filter((arr) => arr.length >= 1);
     }
+    if (stem === "voice") {
+      const bySpk = new Map();
+      for (const it of items) {
+        if (!bySpk.has(it.category)) bySpk.set(it.category, []);
+        bySpk.get(it.category).push(it);
+      }
+      result.voiceBySpk = Array.from(bySpk.values()).filter((arr) => arr.length >= 1);
+    }
   }
   result.musicBass = result.music.filter((m) => m.isMusdbBass);
   result.musicSolo = result.music.filter((m) => m.isBachSolo);
+  result.musicFull = result.music.filter((m) => path.basename(m.filePath).startsWith("musdb_full_inst__"));
+  result.musicHarm = result.music.filter((m) => {
+    const bn = path.basename(m.filePath);
+    return bn.startsWith("musdb_harm_bed__") || bn.startsWith("musdb_other__");
+  });
   result.musicMain = result.music.filter((m) => !m.isMusdbBass && !m.isBachSolo);
+  result.sfxDrums = result.sfx.filter((s) => path.basename(s.filePath).startsWith("musdb_drums__"));
+  result.sfxEsc = result.sfx.filter((s) => !path.basename(s.filePath).startsWith("musdb_drums__"));
   result.sfxLow = result.sfx.filter((s) => s.isLowSfx);
   result.sfxCrack = result.sfx.filter((s) => s.isCrackSfx);
   console.log(
-    `  Indexed ${split}: voice=${result.voice.length}, sfx=${result.sfx.length}, ` +
-    `music=${result.music.length} (main=${result.musicMain.length}, bass=${result.musicBass.length}, solo=${result.musicSolo.length}), ` +
+    `  Indexed ${split}: voice=${result.voice.length} (${result.voiceBySpk.length} spk), ` +
+    `sfx=${result.sfx.length} (esc=${result.sfxEsc.length}, drums=${result.sfxDrums.length}), ` +
+    `music=${result.music.length} (harm=${result.musicHarm.length}, full=${result.musicFull.length}, bass=${result.musicBass.length}, solo=${result.musicSolo.length}), ` +
     `ambience=${result.ambience.length} (${result.ambByCat.length} classes)`
   );
   return result;
@@ -942,38 +958,81 @@ function readRealSlice(item, startFrame, seqLenSamples) {
   return { L, R };
 }
 
-function sampleRealVoice(pool, N, rng) {
-  const item = pool.voice[Math.floor(rng() * pool.voice.length)];
+function applyRoomReverbInPlace(L, R, rt60, wet) {
+  const N = L.length;
+  const delaysL = [1103, 1327, 1557, 1617];
+  const delaysR = [1151, 1361, 1580, 1640];
+  const combsL = delaysL.map((d) => ({ buf: new Float32Array(d), idx: 0, g: Math.pow(10, -3 * d / (FS * rt60)) }));
+  const combsR = delaysR.map((d) => ({ buf: new Float32Array(d), idx: 0, g: Math.pow(10, -3 * d / (FS * rt60)) }));
+  for (let i = 0; i < N; i++) {
+    const xL = L[i], xR = R[i];
+    let wL = 0, wR = 0;
+    for (let k = 0; k < 4; k++) {
+      const cL = combsL[k], yL = cL.buf[cL.idx]; cL.buf[cL.idx] = xL + yL * cL.g; cL.idx = (cL.idx + 1) % cL.buf.length; wL += yL;
+      const cR = combsR[k], yR = cR.buf[cR.idx]; cR.buf[cR.idx] = xR + yR * cR.g; cR.idx = (cR.idx + 1) % cR.buf.length; wR += yR;
+    }
+    L[i] = xL + wet * 0.25 * wL;
+    R[i] = xR + wet * 0.25 * wR;
+  }
+}
+
+function sampleRealVoice(pool, N, rng, cinemaAug = false) {
+  // Speaker-balanced sampling so p006/p007 (120 files each) don't drown out p001..p005 (53 files each)
+  let item;
+  if (cinemaAug && pool.voiceBySpk && pool.voiceBySpk.length > 0) {
+    const spkGrp = pool.voiceBySpk[Math.floor(rng() * pool.voiceBySpk.length)];
+    item = spkGrp[Math.floor(rng() * spkGrp.length)];
+  } else {
+    item = pool.voice[Math.floor(rng() * pool.voice.length)];
+  }
   const start = item.activeStarts[Math.floor(rng() * item.activeStarts.length)];
   const { L: raw } = readRealSlice(item, start, N);
   const L = new Float32Array(N), R = new Float32Array(N);
-  // Optional light room early reflection or warm/radio tilt on 25% of speech clips
   const augR = rng();
-  if (augR < 0.15) {
-    const tap = Math.floor((0.008 + rng() * 0.010) * FS);
-    for (let i = N - 1; i >= tap; i--) raw[i] += raw[i - tap] * 0.158; // ~-16 dB
-  } else if (augR < 0.25) {
-    const a = 0.18 + rng() * 0.22;
-    let lp = 0;
-    for (let i = 0; i < N; i++) { lp += a * (raw[i] - lp); raw[i] = lp; }
+  let wantReverb = false;
+  if (cinemaAug) {
+    if (augR < 0.34) {
+      wantReverb = true;
+    } else if (augR < 0.50) {
+      const a = 0.16 + rng() * 0.26;
+      let lp = 0;
+      for (let i = 0; i < N; i++) { lp += a * (raw[i] - lp); raw[i] = lp; }
+    } else if (augR < 0.58) {
+      // High-pass / slight radio/comms tilt
+      const a = 0.96 + rng() * 0.025;
+      let prevX = 0, hp = 0;
+      for (let i = 0; i < N; i++) { hp = a * (hp + raw[i] - prevX); prevX = raw[i]; raw[i] = hp; }
+    }
+  } else {
+    if (augR < 0.15) {
+      const tap = Math.floor((0.008 + rng() * 0.010) * FS);
+      for (let i = N - 1; i >= tap; i--) raw[i] += raw[i - tap] * 0.158;
+    } else if (augR < 0.25) {
+      const a = 0.18 + rng() * 0.22;
+      let lp = 0;
+      for (let i = 0; i < N; i++) { lp += a * (raw[i] - lp); raw[i] = lp; }
+    }
   }
   const panR = rng();
-  const pan = panR < 0.62
+  const pan = panR < (cinemaAug ? 0.52 : 0.62)
     ? (rng() * 0.16 - 0.08)
-    : panR < 0.84
-      ? (rng() * 0.44 - 0.22)
-      : ((rng() < 0.5 ? -1 : 1) * (0.28 + rng() * 0.32));
+    : panR < 0.80
+      ? (rng() * 0.50 - 0.25)
+      : ((rng() < 0.5 ? -1 : 1) * (0.28 + rng() * 0.36));
   const gL = Math.cos((pan + 1) * Math.PI * 0.25) * 1.4142;
   const gR = Math.sin((pan + 1) * Math.PI * 0.25) * 1.4142;
   for (let i = 0; i < N; i++) {
     L[i] = raw[i] * gL;
     R[i] = raw[i] * gR;
   }
+  if (wantReverb) {
+    applyRoomReverbInPlace(L, R, 0.20 + rng() * 0.28, 0.12 + rng() * 0.26);
+  }
   return { L, R };
 }
 
-function sampleRealSfx(pool, N, rng) {
-  const layerBoom = rng() < 0.25 && pool.sfxLow.length > 0 && pool.sfxCrack.length > 0;
+function sampleRealSfx(pool, N, rng, cinemaAug = false) {
+  const layerBoom = rng() < (cinemaAug ? 0.20 : 0.25) && pool.sfxLow.length > 0 && pool.sfxCrack.length > 0;
   if (layerBoom) {
     const lowIt = pool.sfxLow[Math.floor(rng() * pool.sfxLow.length)];
     const crkIt = pool.sfxCrack[Math.floor(rng() * pool.sfxCrack.length)];
@@ -981,7 +1040,9 @@ function sampleRealSfx(pool, N, rng) {
     const cStart = crkIt.peakStarts[Math.floor(rng() * crkIt.peakStarts.length)];
     const { L: lowM } = readRealSlice(lowIt, lStart, N);
     const { L: crkM } = readRealSlice(crkIt, cStart, N);
-    const pan = (rng() < 0.5 ? -1 : 1) * (0.40 + rng() * 0.52);
+    const pan = cinemaAug
+      ? (rng() < 0.35 ? (rng() * 0.28 - 0.14) : (rng() < 0.5 ? -1 : 1) * (0.30 + rng() * 0.62))
+      : ((rng() < 0.5 ? -1 : 1) * (0.40 + rng() * 0.52));
     const gL = Math.cos((pan + 1) * Math.PI * 0.25) * 1.4142;
     const gR = Math.sin((pan + 1) * Math.PI * 0.25) * 1.4142;
     const L = new Float32Array(N), R = new Float32Array(N);
@@ -989,15 +1050,47 @@ function sampleRealSfx(pool, N, rng) {
       L[i] = 0.65 * lowM[i] + 0.72 * crkM[i] * gL;
       R[i] = 0.65 * lowM[i] + 0.72 * crkM[i] * gR;
     }
+    if (cinemaAug && rng() < 0.22) applyRoomReverbInPlace(L, R, 0.22 + rng() * 0.25, 0.12 + rng() * 0.20);
     return { L, R };
   }
-  const item = pool.sfx[Math.floor(rng() * pool.sfx.length)];
+  let item;
+  if (cinemaAug && pool.sfxEsc && pool.sfxEsc.length > 0) {
+    // Keep clean ESC-50 foley/impacts dominant (88%) and stereo drums modest (12%) to avoid Music contradiction
+    if (rng() < 0.12 && pool.sfxDrums && pool.sfxDrums.length > 0) {
+      item = pool.sfxDrums[Math.floor(rng() * pool.sfxDrums.length)];
+    } else {
+      item = pool.sfxEsc[Math.floor(rng() * pool.sfxEsc.length)];
+    }
+  } else {
+    item = pool.sfx[Math.floor(rng() * pool.sfx.length)];
+  }
   const starts = rng() < 0.80 ? item.peakStarts : item.activeStarts;
   const start = starts[Math.floor(rng() * starts.length)];
+  // Preserve TRUE STEREO on 2-channel SFX (e.g. musdb_drums) during cinemaAug!
+  if (cinemaAug && item.ch === 2) {
+    const { L, R } = readRealSlice(item, start, N);
+    const flip = rng() < 0.5;
+    const wide = rng() < 0.22 ? (rng() * 0.25) : (0.60 + rng() * 0.65);
+    for (let i = 0; i < N; i++) {
+      const l = flip ? R[i] : L[i], r = flip ? L[i] : R[i];
+      const mid = 0.5 * (l + r), sid = 0.5 * (l - r) * wide;
+      L[i] = mid + sid; R[i] = mid - sid;
+    }
+    return { L, R };
+  }
   const { L: raw } = readRealSlice(item, start, N);
-  const pan = rng() < 0.75
-    ? ((rng() < 0.5 ? -1 : 1) * (0.35 + rng() * 0.57))
-    : (rng() * 0.36 - 0.18);
+  // Eliminate pan shortcut: cover center (40%), moderate (20%), and lateral (40%)!
+  let pan;
+  if (cinemaAug) {
+    const pr = rng();
+    if (pr < 0.40) pan = rng() * 0.24 - 0.12;
+    else if (pr < 0.60) pan = (rng() < 0.5 ? -1 : 1) * (0.14 + rng() * 0.30);
+    else pan = (rng() < 0.5 ? -1 : 1) * (0.44 + rng() * 0.48);
+  } else {
+    pan = rng() < 0.75
+      ? ((rng() < 0.5 ? -1 : 1) * (0.35 + rng() * 0.57))
+      : (rng() * 0.36 - 0.18);
+  }
   const gL = Math.cos((pan + 1) * Math.PI * 0.25) * 1.4142;
   const gR = Math.sin((pan + 1) * Math.PI * 0.25) * 1.4142;
   const L = new Float32Array(N), R = new Float32Array(N);
@@ -1005,13 +1098,21 @@ function sampleRealSfx(pool, N, rng) {
     L[i] = raw[i] * gL;
     R[i] = raw[i] * gR;
   }
+  if (cinemaAug && rng() < 0.20) applyRoomReverbInPlace(L, R, 0.20 + rng() * 0.26, 0.10 + rng() * 0.22);
   return { L, R };
 }
 
-function sampleRealMusic(pool, N, rng, forceBass = false) {
+function sampleRealMusic(pool, N, rng, forceBass = false, cinemaAug = false) {
   let item;
   if (forceBass && pool.musicBass.length > 0) {
     item = pool.musicBass[Math.floor(rng() * pool.musicBass.length)];
+  } else if (cinemaAug && pool.musicHarm && pool.musicHarm.length > 0) {
+    // Prefer clean drum-free harmonic music (46%), bass (18%), solo (14%), full_inst with drums (22%)
+    const r = rng();
+    if (r < 0.18 && pool.musicBass.length > 0) item = pool.musicBass[Math.floor(rng() * pool.musicBass.length)];
+    else if (r < 0.32 && pool.musicSolo.length > 0) item = pool.musicSolo[Math.floor(rng() * pool.musicSolo.length)];
+    else if (r < 0.54 && pool.musicFull && pool.musicFull.length > 0) item = pool.musicFull[Math.floor(rng() * pool.musicFull.length)];
+    else item = pool.musicHarm[Math.floor(rng() * pool.musicHarm.length)];
   } else {
     const r = rng();
     if (r < 0.16 && pool.musicBass.length > 0) {
@@ -1027,7 +1128,9 @@ function sampleRealMusic(pool, N, rng, forceBass = false) {
   const start = item.activeStarts[Math.floor(rng() * item.activeStarts.length)];
   const { L, R } = readRealSlice(item, start, N);
   const flip = rng() < 0.5;
-  const wide = (item.isBachSolo && rng() < 0.45) || (forceBass && rng() < 0.40) ? 0.0 : (0.70 + rng() * 0.55);
+  const wide = (item.isBachSolo && rng() < 0.48) || (forceBass && rng() < 0.40)
+    ? 0.0
+    : (cinemaAug && rng() < 0.20 ? (rng() * 0.30) : (0.65 + rng() * 0.60));
   const subOnly = forceBass && rng() < 0.25;
   let lpL1 = 0, lpL2 = 0, lpR1 = 0, lpR2 = 0;
   const aSub = 1 - Math.exp((-2 * Math.PI * 135) / FS);
@@ -1072,19 +1175,21 @@ function sampleRealAmbience(pool, N, rng) {
   return { L, R };
 }
 
-function buildRealDataset(pool, numSeq, seed) {
+function buildRealDataset(pool, numSeq, seed, cinemaAug = false, seqHops = 56) {
   const rng = mkRng(seed);
   const seqs = [];
-  const seqLenSamples = FFT_N + HOP * 56;
+  const seqLenSamples = FFT_N + HOP * seqHops;
   for (let i = 0; i < numSeq; i++) {
     const r = rng();
     const active = [false, false, false, false];
     let isDenseBattle = false;
     let forceBass = false;
-    if (r < 0.22) {
+    if (r < (cinemaAug ? 0.24 : 0.22)) {
       active[i % 4] = true;
     } else if (r < 0.50) {
-      const pairs = [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3]];
+      const pairs = cinemaAug
+        ? [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3], [0, 1], [0, 3]]
+        : [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3]];
       const pr = pairs[i % pairs.length];
       active[pr[0]] = true; active[pr[1]] = true;
       if (pr[0] === 0 && pr[1] === 2 && rng() < 0.38) forceBass = true;
@@ -1100,9 +1205,9 @@ function buildRealDataset(pool, numSeq, seed) {
 
     const globalGain = Math.pow(10, (-22 * rng()) / 20);
     const stems = [
-      active[0] ? sampleRealVoice(pool, seqLenSamples, rng) : { L: null, R: null },
-      active[1] ? sampleRealSfx(pool, seqLenSamples, rng) : { L: null, R: null },
-      active[2] ? sampleRealMusic(pool, seqLenSamples, rng, forceBass) : { L: null, R: null },
+      active[0] ? sampleRealVoice(pool, seqLenSamples, rng, cinemaAug) : { L: null, R: null },
+      active[1] ? sampleRealSfx(pool, seqLenSamples, rng, cinemaAug) : { L: null, R: null },
+      active[2] ? sampleRealMusic(pool, seqLenSamples, rng, forceBass, cinemaAug) : { L: null, R: null },
       active[3] ? sampleRealAmbience(pool, seqLenSamples, rng) : { L: null, R: null },
     ];
     const mixL = new Float32Array(seqLenSamples);
@@ -1121,6 +1226,20 @@ function buildRealDataset(pool, numSeq, seed) {
         sl[n] *= g; sr[n] *= g;
         mixL[n] += sl[n];
         mixR[n] += sr[n];
+      }
+    }
+    // Proportional soft-knee bus compression on ~16% of mastered real cinema mixes (preserves exact IRM targets)
+    if (cinemaAug && rng() < 0.16) {
+      let env = 0;
+      const thr = 0.14 * globalGain * 1.3;
+      const aAtt = 1 - Math.exp(-1 / (0.008 * FS));
+      const aRel = 1 - Math.exp(-1 / (0.080 * FS));
+      for (let n = 0; n < seqLenSamples; n++) {
+        const pk = Math.max(Math.abs(mixL[n]), Math.abs(mixR[n]));
+        env += (pk > env ? aAtt : aRel) * (pk - env);
+        const cg = env > thr ? Math.pow(env / thr, 1 / 4 - 1) : 1.0;
+        mixL[n] *= cg; mixR[n] *= cg;
+        for (let st = 0; st < STEMS; st++) if (stems[st].L) { stems[st].L[n] *= cg; stems[st].R[n] *= cg; }
       }
     }
     const stftCtx = (i & 1) === 1 ? STFT_1024 : STFT_512;
@@ -1342,9 +1461,15 @@ function trainSequence(model, seq) {
   const scaleT = 1 / (T * BANDS);
   const postW = 1.00; // global stem posterior gradient weight
   const absHallW = 1.35; // extra penalty for hallucinating absent stems in global posterior
-  const stemRecallW = REAL_DATA_DIR ? [1.96, 1.26, 0.94, 0.68] : [1.05, 1.32, 1.06, 0.84];
-  const bandRecallW = REAL_DATA_DIR ? [1.74, 1.18, 0.96, 0.76] : [1.05, 1.10, 1.04, 0.94];
-  const bandHallW = REAL_DATA_DIR ? [2.15, 1.50, 1.10, 3.00] : [0.80, 0.90, 0.80, 1.40];
+  const stemRecallW = BALANCED_LOSS
+    ? [1.58, 1.44, 0.99, 0.76]
+    : (REAL_DATA_DIR ? [1.96, 1.26, 0.94, 0.68] : [1.05, 1.32, 1.06, 0.84]);
+  const bandRecallW = BALANCED_LOSS
+    ? [1.44, 1.34, 1.00, 0.82]
+    : (REAL_DATA_DIR ? [1.74, 1.18, 0.96, 0.76] : [1.05, 1.10, 1.04, 0.94]);
+  const bandHallW = BALANCED_LOSS
+    ? [2.12, 1.45, 1.38, 2.50]
+    : (REAL_DATA_DIR ? [2.15, 1.50, 1.10, 3.00] : [0.80, 0.90, 0.80, 1.40]);
   const predStem = new Float32Array(STEMS);
   const dPost = new Float32Array(STEMS);
   const aTgt = new Float32Array(STEMS);
@@ -1367,8 +1492,8 @@ function trainSequence(model, seq) {
       dPost[s] = (postW * rW * err + hallPen * err) / T;
     }
     for (let b = 0; b < BANDS; b++) {
-      // Extra Band 0-2 (40-360 Hz) bass/chest & Band 4-9 (540-3600 Hz) vocal-formant supervision
-      const bandBoost = b <= 2 ? 1.32 : (b >= 4 && b <= 9 ? 1.24 : 1.0);
+      // Extra Band 0-2 (40-360 Hz) bass/chest, Band 4-9 (540-3600 Hz) vocal formants, and HF (3.6-16 kHz) when BALANCED_LOSS
+      const bandBoost = b <= 2 ? 1.30 : (b >= 4 && b <= 9 ? 1.22 : (BALANCED_LOSS && b >= 10 ? 1.16 : 1.0));
       const w = wb[b] * scaleT * bandBoost;
       const bsb = bs[b];
       const o = b * STEMS;
@@ -1753,7 +1878,22 @@ const realIdx = cliArgs.indexOf("--real-data");
 const REAL_DATA_DIR = realIdx >= 0 && cliArgs[realIdx + 1] ? cliArgs[realIdx + 1] : null;
 const evalIdx = cliArgs.indexOf("--eval-json");
 const EVAL_JSON_PATH = evalIdx >= 0 && cliArgs[evalIdx + 1] ? cliArgs[evalIdx + 1] : null;
+const exportFromIdx = cliArgs.indexOf("--export-from-json");
+const EXPORT_FROM_JSON = exportFromIdx >= 0 && cliArgs[exportFromIdx + 1] ? cliArgs[exportFromIdx + 1] : null;
+const outJsonIdx = cliArgs.indexOf("--out-json");
+const OUT_JSON_ONLY = outJsonIdx >= 0 && cliArgs[outJsonIdx + 1] ? cliArgs[outJsonIdx + 1] : null;
+const CINEMA_AUG = cliArgs.includes("--cinema-aug");
+const BALANCED_LOSS = cliArgs.includes("--balanced-loss");
+const hopsIdx = cliArgs.indexOf("--train-hops");
+const TRAIN_HOPS = hopsIdx >= 0 && cliArgs[hopsIdx + 1] ? Math.max(56, Number(cliArgs[hopsIdx + 1])) : 56;
+const nSeqIdx = cliArgs.indexOf("--real-seqs");
+const REAL_TRAIN_SEQS = nSeqIdx >= 0 && cliArgs[nSeqIdx + 1] ? Math.max(200, Number(cliArgs[nSeqIdx + 1])) : 1120;
+const lrEndIdx = cliArgs.indexOf("--lr-end-frac");
+const LR_END_FRAC = lrEndIdx >= 0 && cliArgs[lrEndIdx + 1] ? clamp(Number(cliArgs[lrEndIdx + 1]), 0.02, 1.0) : 0.08;
+const ancIdx = cliArgs.indexOf("--anchors");
+const ANCHOR_SEQS = ancIdx >= 0 && cliArgs[ancIdx + 1] ? Math.max(60, Number(cliArgs[ancIdx + 1])) : 300;
 const SEQ_LEN_SAMPLES = FFT_N + HOP * 56;
+const TRAIN_SEQ_LEN_SAMPLES = FFT_N + HOP * TRAIN_HOPS;
 
 function fmtEvalLine(label, v) {
   return (
@@ -1773,16 +1913,22 @@ function evalScore(v) {
 let realTrainPool = null;
 let realValPool = null;
 let realValSeqs = null;
+let cinemaValSeqs = null;
 const t0 = Date.now();
 
 if (REAL_DATA_DIR) {
   console.log(`=== Indexing Real 4-Stem Corpus (${REAL_DATA_DIR}) ===`);
-  if (!EVAL_JSON_PATH) {
-    realTrainPool = loadRealSplit(REAL_DATA_DIR, "train", SEQ_LEN_SAMPLES);
+  if (!EVAL_JSON_PATH && !EXPORT_FROM_JSON) {
+    realTrainPool = loadRealSplit(REAL_DATA_DIR, "train", TRAIN_SEQ_LEN_SAMPLES);
   }
-  realValPool = loadRealSplit(REAL_DATA_DIR, "val", SEQ_LEN_SAMPLES);
-  realValSeqs = buildRealDataset(realValPool, 320, 777111);
-  console.log(`Built Real-Val (${realValSeqs.length} unseen real seqs) in ${((Date.now() - t0) / 1000).toFixed(2)}s`);
+  realValPool = loadRealSplit(REAL_DATA_DIR, "val", Math.max(SEQ_LEN_SAMPLES, FFT_N + HOP * 72));
+  realValSeqs = buildRealDataset(realValPool, 320, 777111, false, 56);
+  if (CINEMA_AUG) {
+    cinemaValSeqs = buildRealDataset(realValPool, 220, 888222, true, 72);
+    console.log(`Built Real-Val (${realValSeqs.length} legacy) + Cinema-Val (${cinemaValSeqs.length} all-pan/reverb/stereo-drums) in ${((Date.now() - t0) / 1000).toFixed(2)}s`);
+  } else {
+    console.log(`Built Real-Val (${realValSeqs.length} unseen real seqs, legacy recipe for apples-to-apples) in ${((Date.now() - t0) / 1000).toFixed(2)}s`);
+  }
 }
 
 const synthValSeqs = buildDataset(180, 999888);
@@ -1815,14 +1961,26 @@ const seedIdx = cliArgs.indexOf("--seed");
 const CLI_SEED = seedIdx >= 0 && cliArgs[seedIdx + 1] ? Number(cliArgs[seedIdx + 1]) : 202621;
 let anchorSeqs = null;
 
-if (REAL_DATA_DIR) {
-  console.log("\n=== Training AuraStemNet-v2 (H=64 Maximum-Quality Real Audio: 79% Real / 21% Physics Anchors) ===");
-  const realTrainSeqs = buildRealDataset(realTrainPool, 1120, CLI_SEED);
-  anchorSeqs = buildDataset(300, CLI_SEED - 9);
+let bestScore = Infinity;
+let bestSnapshot = null;
+
+if (EXPORT_FROM_JSON) {
+  console.log(`\n=== Exporting Verified INT8 Checkpoint: ${EXPORT_FROM_JSON} ===`);
+  const { model: loadedM, meta } = loadModelFromJson(EXPORT_FROM_JSON);
+  bestSnapshot = loadedM;
+  EPOCHS = 0;
+  TRAINING_CORPUS = meta.trainingCorpus || "EARS-48k + ESC-50 + MUSDB18-7 + Bach10 (real cinema Model Soup v4.1)";
+  trainSeqs = [];
+} else if (REAL_DATA_DIR) {
+  console.log(`\n=== Training AuraStemNet-v2 (H=64 Real Audio | cinemaAug=${CINEMA_AUG} balancedLoss=${BALANCED_LOSS} trainHops=${TRAIN_HOPS} realSeqs=${REAL_TRAIN_SEQS}) ===`);
+  const realTrainSeqs = buildRealDataset(realTrainPool, REAL_TRAIN_SEQS, CLI_SEED, CINEMA_AUG, TRAIN_HOPS);
+  anchorSeqs = buildDataset(ANCHOR_SEQS, CLI_SEED - 9);
   trainSeqs = realTrainSeqs.concat(anchorSeqs);
   EPOCHS = CLI_EPOCHS || (RESUME_JSON_PATH ? 11 : 28);
   BASE_LR = CLI_LR || (RESUME_JSON_PATH ? 0.0028 : 0.0095);
-  TRAINING_CORPUS = "EARS-48k (6 spk) + ESC-50 + MUSDB18-7 (inst+bass+drums) + Bach10 (79% real / 21% anchor, refreshed)";
+  TRAINING_CORPUS = CINEMA_AUG
+    ? "EARS-48k (6 spk balanced+reverb) + ESC-50 (all-pan) + MUSDB18-7 (harm/full/bass/stereo-drums) + Bach10 (real cinema aug + anchors)"
+    : "EARS-48k (6 spk) + ESC-50 + MUSDB18-7 (inst+bass+drums) + Bach10 (79% real / 21% anchor, refreshed)";
   console.log(`Dataset ready in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} [${realTrainSeqs.length} real + ${anchorSeqs.length} anchors], realVal=${realValSeqs.length}, synthVal=${synthValSeqs.length}, resume=${RESUME_JSON_PATH || "scratch"})`);
 } else {
   console.log("=== Training AuraStemNet-v3 (Causal INT8 4-Stem Separator — Balanced Multi-Stem + Cinema Boom Curriculum) ===");
@@ -1834,8 +1992,6 @@ if (REAL_DATA_DIR) {
 }
 
 const model = initModel(2026);
-let bestScore = Infinity;
-let bestSnapshot = null;
 
 function cloneWeights(m) {
   const copy = {};
@@ -1852,8 +2008,18 @@ if (RESUME_JSON_PATH) {
   }
   const initSynth = evaluateModel(model, synthValSeqs);
   const initReal = realValSeqs ? evaluateModel(model, realValSeqs) : null;
-  const initCombo = initReal ? (0.65 * evalScore(initReal) + 0.35 * evalScore(initSynth)) : evalScore(initSynth);
+  const initCin = cinemaValSeqs ? evaluateModel(model, cinemaValSeqs) : null;
+  const initCombo = initCin
+    ? (0.45 * evalScore(initCin) + 0.30 * evalScore(initReal) + 0.25 * evalScore(initSynth))
+    : initReal
+      ? (0.65 * evalScore(initReal) + 0.35 * evalScore(initSynth))
+      : evalScore(initSynth);
   console.log(`Loaded warm-start weights from ${RESUME_JSON_PATH} (init combo=${initCombo.toFixed(4)})`);
+  if (initReal) console.log(`   init ${fmtEvalLine("Real ", initReal)}`);
+  if (initCin) console.log(`   init ${fmtEvalLine("Cin  ", initCin)}`);
+  console.log(`   init ${fmtEvalLine("Synth", initSynth)}`);
+  bestScore = initCombo;
+  bestSnapshot = cloneWeights(model);
 }
 const BATCH = 16;
 let stepNum = 0;
@@ -1862,14 +2028,14 @@ const idxArr = trainSeqs.map((_, i) => i);
 
 for (let ep = 1; ep <= EPOCHS; ep++) {
   if (REAL_DATA_DIR && ep > 1 && (ep - 1) % 6 === 0) {
-    const freshReal = buildRealDataset(realTrainPool, 1120, CLI_SEED + ep * 131);
+    const freshReal = buildRealDataset(realTrainPool, REAL_TRAIN_SEQS, CLI_SEED + ep * 131, CINEMA_AUG, TRAIN_HOPS);
     trainSeqs = freshReal.concat(anchorSeqs);
   }
   for (let i = idxArr.length - 1; i > 0; i--) {
     const j = Math.floor(rngShuffle() * (i + 1));
     const tmp = idxArr[i]; idxArr[i] = idxArr[j]; idxArr[j] = tmp;
   }
-  const lr = BASE_LR * (0.08 + 0.92 * 0.5 * (1 + Math.cos((Math.PI * (ep - 1)) / EPOCHS)));
+  const lr = BASE_LR * (LR_END_FRAC + (1 - LR_END_FRAC) * 0.5 * (1 + Math.cos((Math.PI * (ep - 1)) / EPOCHS)));
   let epLoss = 0;
   for (let b0 = 0; b0 < idxArr.length; b0 += BATCH) {
     const end = Math.min(idxArr.length, b0 + BATCH);
@@ -1882,16 +2048,20 @@ for (let ep = 1; ep <= EPOCHS; ep++) {
   }
   const synthVal = evaluateModel(model, synthValSeqs);
   const realVal = realValSeqs ? evaluateModel(model, realValSeqs) : null;
-  const score = realVal
-    ? (0.65 * evalScore(realVal) + 0.35 * evalScore(synthVal))
-    : evalScore(synthVal);
+  const cinVal = cinemaValSeqs ? evaluateModel(model, cinemaValSeqs) : null;
+  const score = cinVal
+    ? (0.45 * evalScore(cinVal) + 0.30 * evalScore(realVal) + 0.25 * evalScore(synthVal))
+    : realVal
+      ? (0.65 * evalScore(realVal) + 0.35 * evalScore(synthVal))
+      : evalScore(synthVal);
   if (score < bestScore) {
     bestScore = score;
     bestSnapshot = cloneWeights(model);
   }
   if (ep === 1 || ep % 3 === 0 || ep === EPOCHS) {
     if (realVal) {
-      console.log(`Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | loss=${(epLoss / idxArr.length).toFixed(4)} | ${fmtEvalLine("Real", realVal)}`);
+      console.log(`Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | loss=${(epLoss / idxArr.length).toFixed(4)} | ${fmtEvalLine("Real ", realVal)}`);
+      if (cinVal) console.log(`   -> ${fmtEvalLine("Cin  ", cinVal)}`);
       console.log(`   -> ${fmtEvalLine("Synth", synthVal)} | combo=${score.toFixed(4)}${score === bestScore ? " *" : ""}`);
     } else {
       console.log(`Epoch ${String(ep).padStart(2)}/${EPOCHS} | lr=${lr.toFixed(4)} | loss=${(epLoss / idxArr.length).toFixed(4)} | ${fmtEvalLine("Val", synthVal)}`);
@@ -1917,10 +2087,12 @@ if (int8RealVal && fpRealVal) {
 }
 
 // Export 1: Standards-compliant ONNX IR v9 / Opset 15 INT8 QDQ file
-const onnxBuf = buildOnnxModelInt8(qWeights, biases);
-const onnxPath = path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.onnx");
-fs.writeFileSync(onnxPath, onnxBuf);
-console.log(`\nWrote ONNX INT8 model : ${path.relative(ROOT, onnxPath)} (${onnxBuf.length} bytes)`);
+if (!OUT_JSON_ONLY) {
+  const onnxBuf = buildOnnxModelInt8(qWeights, biases);
+  const onnxPath = path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.onnx");
+  fs.writeFileSync(onnxPath, onnxBuf);
+  console.log(`\nWrote ONNX INT8 model : ${path.relative(ROOT, onnxPath)} (${onnxBuf.length} bytes)`);
+}
 
 // Pack all INT8 weights into a single contiguous Int8Array + scales + float32 biases
 const weightOrder = ["W_in", "W_z", "U_z", "W_r", "U_r", "W_n", "U_n", "W_out"];
@@ -1979,9 +2151,13 @@ const jsonOut = {
   weightsInt8Base64: weightsB64,
   biasesInt16Base64: biasB64,
 };
-const jsonPath = path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.json");
+const jsonPath = OUT_JSON_ONLY || path.join(ROOT, "app/src/main/assets/aura/aura_stem4_int8.json");
 fs.writeFileSync(jsonPath, JSON.stringify(jsonOut, null, 2) + "\n", "utf8");
-console.log(`Wrote JSON INT8 weights: ${path.relative(ROOT, jsonPath)} (${weightsB64.length} b64 chars)`);
+console.log(`Wrote JSON INT8 weights: ${OUT_JSON_ONLY ? jsonPath : path.relative(ROOT, jsonPath)} (${weightsB64.length} b64 chars)`);
+if (OUT_JSON_ONLY) {
+  console.log("Candidate-only mode (--out-json): skipped overwriting ONNX/Kotlin/WebView repo files.");
+  process.exit(0);
+}
 
 // Export 3: Kotlin AuraStemNetWeights.kt (chunked string literal for JVM/Kotlin zero-alloc decoding)
 function chunkString(str, width = 100) {

@@ -257,14 +257,14 @@ class AuraNativeDspProcessor(
 
     /**
      * Attaches Android [android.content.Context] so the real-time 4-stem neural separator initializes
-     * ONNX Runtime NNAPI (NPU/DSP/GPU) with a dedicated lock-free background worker thread.
+     * its deterministic INT8 causal GRU CPU backend on a dedicated lock-free background worker thread.
      */
     fun attachAndroidContext(context: android.content.Context) {
         chain.attachAndroidContext(context)
         neuralBackendName = chain.stft.neuralSeparator.backendName
     }
 
-    /** Cleanly releases the NPU/ONNX Runtime session and stops the background inference worker. */
+    /** Cleanly resets the INT8 stem backend and stops the background inference worker. */
     fun releaseNeuralBackend() {
         chain.shutdown()
     }

@@ -214,9 +214,16 @@ function runWorklet(Cls, inL, inR, cfg, opts = {}) {
     volNorm: [cfg.volNorm !== undefined ? cfg.volNorm : 0.85],
     lookMode: [cfg.lookMode !== undefined ? cfg.lookMode : 0],
   };
-  let minShHi = 1, maxSoft = 0, dlgSum = 0, dlgCnt = 0;
+  let minShHi = 1, telemetryShMin = 1, dlgSum = 0, dlgCnt = 0;
   const resetAtBlk = opts.resetAtSec ? Math.floor((opts.resetAtSec * fs) / 128) : -1;
   const trackStartBlk = opts.trackStartSec ? Math.floor((opts.trackStartSec * fs) / 128) : 0;
+  const prevPost = proc.port.postMessage;
+  proc.port.postMessage = (msg) => {
+    if (msg && Number.isFinite(msg.gainShareMin)) {
+      telemetryShMin = Math.min(telemetryShMin, msg.gainShareMin / 100);
+    }
+    if (typeof prevPost === "function") prevPost.call(proc.port, msg);
+  };
   let maxResetStep = 0;
   for (let off = 0, blk = 0; off < N; off += 128, blk++) {
     if (blk === resetAtBlk) {
@@ -238,10 +245,14 @@ function runWorklet(Cls, inL, inR, cfg, opts = {}) {
       }
     }
     if (blk >= trackStartBlk) {
-      if (proc.dShHi < minShHi) minShHi = proc.dShHi;
-      if (proc.dSoft > maxSoft) maxSoft = proc.dSoft;
+      if (!Number.isFinite(proc.shareMinHi)) {
+        throw new Error(`Mesure shareMinHi absente au bloc ${blk}`);
+      }
+      minShHi = Math.min(minShHi, proc.shareMinHi, telemetryShMin);
       dlgSum += proc.dlgConf;
       dlgCnt++;
+    } else {
+      telemetryShMin = 1;
     }
   }
   return {
@@ -249,7 +260,6 @@ function runWorklet(Cls, inL, inR, cfg, opts = {}) {
     outR,
     proc,
     minShHi,
-    maxSoft,
     avgDlg: dlgSum / Math.max(1, dlgCnt),
     maxResetStep,
     sf: {
@@ -508,6 +518,25 @@ check(
   resKick.avgDlg < 0.05,
   `avgDlg=${resKick.avgDlg.toFixed(4)}`
 );
+
+// 8c. Guard self-test: verify missing shareMinHi throws explicitly (never silently passes at 1.000)
+{
+  let caughtMissing = false;
+  const origProcess = Cls.prototype.process;
+  Cls.prototype.process = function (inp, out, params) {
+    const r = origProcess.call(this, inp, out, params);
+    this.shareMinHi = undefined;
+    return r;
+  };
+  try {
+    runWorklet(Cls, hotKick.L.slice(0, 4800), hotKick.R.slice(0, 4800), { mode: "next", heritage: true, spk: 1 });
+  } catch (err) {
+    caughtMissing = /shareMinHi absente/i.test(String(err));
+  } finally {
+    Cls.prototype.process = origProcess;
+  }
+  check(`SelfCheck 8c.DetectsMissingShareMinHi`, caughtMissing, `caughtMissing=${caughtMissing}`);
+}
 
 // 9. Real-WAV High-Dynamic Cinema Crest Preservation (Personnalis_3 16-28s with streamAdapt=true)
 const wav3Path = path.join(ROOT, "public/assets/aistudio/Personnalis__3_81a41ee3.wav");
