@@ -698,7 +698,7 @@
     var ab = settings.ab;
     var abSig = ab ? [ab.ref, !!ab.match, !!ab.lock] : null;
     var s8uSig = settings.s8uCal === false ? 0 : 1;
-    var calWizSig = [settings.dist, settings.spkHalf, settings.headOffset, settings.xtcCalUs, settings.hrtfProfile, settings.impactAttackMs, settings.impactBodyMs, settings.deviceProfile, settings.roomEqOn, settings.roomEq, settings.liveHeadTrack, settings.respiration];
+    var calWizSig = [settings.dist, settings.spkHalf, settings.headOffset, settings.xtcCalUs, settings.hrtfProfile, settings.impactAttackMs, settings.impactBodyMs, settings.deviceProfile, settings.roomEqOn, settings.roomEq, settings.liveHeadTrack, settings.respiration, settings.neuralBassDepth, settings.neuralVoiceRemix];
     var sig = JSON.stringify([settings.look, settings.reliefStrong, settings.dolbyEnv, settings.dolbyFit, settings.dolbySteer, settings.heightSound, settings.pathOn, tGain, tBurst, tEnv, cSig, abSig, s8uSig, calWizSig]);
     if (sig === lastBridgeDsp) return;
     lastBridgeDsp = sig;

@@ -353,6 +353,8 @@ class AuraBridge(
             })
             put("liveHeadTrack", s.liveHeadTrackingEnabled)
             put("respiration", s.sceneRespiration.index)
+            put("neuralBassDepth", s.neuralBassDepth.toDouble())
+            put("neuralVoiceRemix", s.neuralVoiceRemix.toDouble())
             if (s.liveHeadTrackingEnabled && livePose.active && !device.isExternalOutput) {
                 put("pose", JSONObject().apply {
                     put("x", livePose.xMeters.toDouble())

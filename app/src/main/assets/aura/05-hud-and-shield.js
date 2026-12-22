@@ -40,6 +40,39 @@
   }
   var persistedCalOpen = false, persistedDetailsOpen = false;
   var lastHudMotionEntry = null, lastHudTrackEntry = null, lastHudSeenAt = 0;
+  var FS_HUD_AUTO_HIDE_MS = 2000;
+  var fsHudRevealed = false, fsAutoHideTimer = 0, lastWasCinemaFs = false;
+  function activeFullscreenEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+  function isCinemaFullscreen() {
+    return !!activeFullscreenEl();
+  }
+  function applyFullscreenHudVisibility() {
+    if (!trackingBadge || !trackingBadge.host) return;
+    var hEl = trackingBadge.host;
+    if (isCinemaFullscreen()) {
+      hEl.style.transition = "opacity 180ms ease";
+      hEl.style.opacity = fsHudRevealed ? "1" : "0";
+      hEl.style.pointerEvents = fsHudRevealed ? "auto" : "none";
+    } else {
+      hEl.style.transition = "";
+      hEl.style.opacity = "1";
+      hEl.style.pointerEvents = "auto";
+    }
+  }
+  function wakeFullscreenHud() {
+    if (!isCinemaFullscreen()) return;
+    fsHudRevealed = true;
+    applyFullscreenHudVisibility();
+    if (fsAutoHideTimer) { clearTimeout(fsAutoHideTimer); fsAutoHideTimer = 0; }
+    fsAutoHideTimer = setTimeout(function () {
+      fsAutoHideTimer = 0;
+      if (!isCinemaFullscreen()) return;
+      fsHudRevealed = false;
+      applyFullscreenHudVisibility();
+    }, FS_HUD_AUTO_HIDE_MS);
+  }
   function updateTrackingControl() {
     var allowed = !document.hidden && settings.on && !settings.blocked && !settings.test;
     var activeMotion = allowed ? activeVideoEntry(motionControls) : null;
@@ -90,8 +123,16 @@
       trackingSwitch.title = "Activer ou couper la Traversée audio spatiale";
       var abQuickBtn = pillButton("A↔B · Next", function () {
         quickToggleAB();
+        if (isCinemaFullscreen()) wakeFullscreenHud();
       });
       abQuickBtn.title = "Basculer instantanément A/B à sonie perçue égale (BS.1770)";
+      var studioBtn = pillButton("Studio", function () {
+        if (isCinemaFullscreen()) wakeFullscreenHud();
+        try { bridge.report("openStudio", "1"); } catch (e) {}
+      });
+      studioBtn.title = "Ouvrir Aura Studio (Remix Neuronal v2 & calibration)";
+      studioBtn.style.borderColor = "rgba(131,218,207,0.65)";
+      studioBtn.hidden = true;
       var proBtn = pillButton("Pro ▾", function () {
         trackingProOpen = !trackingProOpen;
         try { window.sessionStorage.setItem("auracine.trackingProOpen", trackingProOpen ? "1" : "0"); }
@@ -248,11 +289,12 @@
       }
       shadow.appendChild(style);
       shadow.appendChild(bar);
-      (document.fullscreenElement || document.body).appendChild(host);
+      (activeFullscreenEl() || document.body).appendChild(host);
       trackingBadge = {
         host: host,
         bar: bar,
         abQuickBtn: abQuickBtn,
+        studioBtn: studioBtn,
         proBtn: proBtn,
         headTrackBtn: headTrackBtn,
         respBtn: respBtn,
@@ -269,22 +311,41 @@
         calOpen: false,
         detailsOpen: false
       };
-      clearTrackingBadge = function () { if (trackingBadge) { trackingBadge.host.remove(); trackingBadge = null; } };
+      clearTrackingBadge = function () {
+        if (fsAutoHideTimer) { clearTimeout(fsAutoHideTimer); fsAutoHideTimer = 0; }
+        fsHudRevealed = false;
+        if (trackingBadge) { trackingBadge.host.remove(); trackingBadge = null; }
+      };
     } else if (trackingBadge) {
       // Auto-réparation DOM (« Self-Healing ») si un script tiers altère ou détache le HUD Aura
       var hEl = trackingBadge.host;
+      var intentionallyHiddenFs = isCinemaFullscreen() && !fsHudRevealed;
       if (hEl.hasAttribute("data-aura-ad-nuked")) hEl.removeAttribute("data-aura-ad-nuked");
-      if (hEl.style.display === "none" || hEl.style.visibility === "hidden" || hEl.style.opacity === "0" || hEl.style.pointerEvents === "none") {
+      if (!intentionallyHiddenFs && (hEl.style.display === "none" || hEl.style.visibility === "hidden" || hEl.style.opacity === "0" || hEl.style.pointerEvents === "none")) {
         hEl.style.cssText = "position:fixed;z-index:2147483646;right:12px;top:12px;max-height:calc(100vh - 24px)";
       }
-      var fsEl = document.fullscreenElement;
+      var fsEl = activeFullscreenEl();
       var parent = (fsEl && fsEl.tagName !== "VIDEO") ? fsEl : document.body;
       if (parent && (!hEl.isConnected || parent !== hEl.parentNode)) parent.appendChild(hEl);
     }
+    var nowFs = isCinemaFullscreen();
+    if (nowFs && !lastWasCinemaFs) {
+      wakeFullscreenHud();
+    } else if (!nowFs && lastWasCinemaFs) {
+      if (fsAutoHideTimer) { clearTimeout(fsAutoHideTimer); fsAutoHideTimer = 0; }
+      fsHudRevealed = false;
+    }
+    lastWasCinemaFs = nowFs;
     refreshTrackingBadge();
   }
+  function onFsUserWake() {
+    if (isCinemaFullscreen() && trackingBadge) wakeFullscreenHud();
+  }
+  document.addEventListener("pointerdown", onFsUserWake, { passive: true, capture: true });
+  document.addEventListener("touchstart", onFsUserWake, { passive: true, capture: true });
   document.addEventListener("visibilitychange", updateTrackingControl);
   document.addEventListener("fullscreenchange", updateTrackingControl);
+  document.addEventListener("webkitfullscreenchange", updateTrackingControl);
 
   // 18.1 : retard et gain par voie, pour recentrer l'image sur la tête (espace Dolby).
   function recentre(ac) {
@@ -438,6 +499,8 @@
         var rEq4 = rEqSrc && isFinite(+rEqSrc[4]) ? Math.round(+rEqSrc[4] * 10) / 10 : 0;
         var respModeVal = isFinite(+s.respiration) ? Math.max(0, Math.min(2, Math.round(+s.respiration))) : 1;
         var nightModeOn = !!s.nightMode;
+        var nBassDepthVal = isFinite(+s.neuralBassDepth) ? Math.max(0, Math.min(1.5, +s.neuralBassDepth)) : 1.0;
+        var nVoiceRemixVal = isFinite(+s.neuralVoiceRemix) ? Math.max(0, Math.min(1.5, +s.neuralVoiceRemix)) : 1.0;
         var hearSig = s.hear ? ((+s.hear.lo || 0) + "," + (+s.hear.mid || 0) + "," + (+s.hear.hi || 0) + "," + (+s.hear.air || 0)) : "";
         var toneKey = (s.external ? "1" : "0") + "|" + (s.loud === false ? "0" : "1") + "|" + (isNextOrCustomLight ? "N" : "R") + "|" + Math.round((+s.vol || 0) * 2) + "|" + Math.round((+s.voice || 0) * 10) + "|" + hearSig;
         if (lastEQ !== toneKey) {
@@ -469,7 +532,7 @@
         }
         var extOffsetDb = Math.round((speechAmtNow * 3.1 + envDbNow * 0.28 + Math.max(0, appliedBassDb) * 0.22 - Math.min(3.5, postMarginDb)) * 100) / 100;
         var cpuTierNow = (typeof cpuGov !== "undefined" && cpuGov) ? (cpuGov.tier | 0) : 2;
-        var calSig = calState.mode + "|" + (+calState.voiceBody || 1) + "|" + (+calState.sighDetail || 1) + "|" + (+calState.planeSep || 1) + "|" + (+calState.ambClarity || 1) + "|" + (+calState.subImpact || 1) + "|" + (+calState.impactAttack || 1) + "|" + (+calState.impactBody || 1) + "|" + (calState.dialoguePriority === false ? 0 : 1) + "|" + (+calState.hrtfProfile || 0) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + rEq0 + "," + rEq1 + "," + rEq2 + "," + rEq3 + "," + rEq4 + "|" + respModeVal + "|" + (nightModeOn ? 1 : 0) + "|" + cpuTierNow;
+        var calSig = calState.mode + "|" + (+calState.voiceBody || 1) + "|" + (+calState.sighDetail || 1) + "|" + (+calState.planeSep || 1) + "|" + (+calState.ambClarity || 1) + "|" + (+calState.subImpact || 1) + "|" + (+calState.impactAttack || 1) + "|" + (+calState.impactBody || 1) + "|" + (calState.dialoguePriority === false ? 0 : 1) + "|" + (+calState.hrtfProfile || 0) + "|" + Math.round(distVal * 100) + "|" + Math.round(spkHalfVal * 1000) + "|" + Math.round(poseXVal * 200) + "|" + Math.round(xtcCalUsVal) + "|" + hrtfProf + "|" + Math.round(impAtkMs * 10) + "|" + Math.round(impBodyMs) + "|" + dAssist + "|" + (hOpen ? 1 : 0) + "|" + (abState.match ? 1 : 0) + "|" + (abState.lock ? 1 : 0) + "|" + (strictRefOn ? 1 : 0) + "|" + extOffsetDb + "|" + (s8uCalOn ? 1 : 0) + "|" + (isLandNow ? 1 : 0) + "|" + (roomEqOnVal ? 1 : 0) + "|" + rEq0 + "," + rEq1 + "," + rEq2 + "," + rEq3 + "," + rEq4 + "|" + respModeVal + "|" + (nightModeOn ? 1 : 0) + "|" + cpuTierNow + "|" + Math.round(nBassDepthVal * 100) + "|" + Math.round(nVoiceRemixVal * 100);
         var key = lookName + "|" + dolbyEnv + "|" + dolbyFit + "|" + dolbySteer + "|" + tuneEnvOverride + "|" + userTune.env + "|" + s.rearCue + "|" + (s.on ? 1 : 0) + "|" + (s.blocked ? 1 : 0) + "|" + (s.landscape ? 1 : 0) + "|" + (s.external ? 1 : 0) + "|" + s.voice + "|" + s.immersion + "|" + s.bass + "|" + s.punch + "|" + s.room + "|" + (s.loud === false ? 0 : 1) + "|" + s.vol + "|" + hearSig + "|" + s.space + "|" + (monitor.surround ? 1 : 0) + "|" + (pose ? Math.round(200 * (+pose.x || 0)) + ":" + Math.round(20 * pose.d) : "") + "|" + calSig;
         if (key === lastSettings) return;
         lastSettings = key;
@@ -513,7 +576,7 @@
         if (immersionNode) {
           if (immersionNode._calSig !== calSig) {
             immersionNode._calSig = calSig;
-            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal, nightMode: nightModeOn, cpuQualityTier: cpuTierNow, streamAdapt: true }); } catch (e) {}
+            try { immersionNode.port.postMessage({ cal: calState, dist: distVal, spkHalf: spkHalfVal, poseX: poseXVal, xtcCalUs: xtcCalUsVal, hrtfProfile: hrtfProf, impactAttackMs: impAtkMs, impactBodyMs: impBodyMs, strictRef: strictRefOn, dolbyAssist: dAssist, hudOpen: hOpen, abMatch: abState.match, abLock: abState.lock, abExtDb: extOffsetDb, s8uCal: s8uCalOn, landscape: isLandNow, roomEqOn: roomEqOnVal, roomEq: [rEq0, rEq1, rEq2, rEq3, rEq4], respiration: respModeVal, nightMode: nightModeOn, cpuQualityTier: cpuTierNow, neuralBassDepth: nBassDepthVal, neuralVoiceRemix: nVoiceRemixVal, streamAdapt: true }); } catch (e) {}
           }
           // Mode haut-parleurs actif en portrait ET paysage ; géométrie Dolby 2.0 dédiée au paysage.
           var spk = !s.external ? 1 : 0, immVal = on ? imm : 0, voiceVal = on ? Math.max(0, Math.min(1, s.voice || 0)) : 0, d20 = on && spk && s.landscape && s.space === "dolby" && !monitor.surround ? 1 : 0, volN = Math.max(0, Math.min(1, ((+s.vol || 0) + 36) / 36));

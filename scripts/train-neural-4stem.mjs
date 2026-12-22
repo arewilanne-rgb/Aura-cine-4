@@ -33,7 +33,7 @@ const HOP = 256;
 const HALF = FFT_N >> 1;
 
 const IN_DIM = 56;
-const HID_DIM = 48;
+const HID_DIM = 64;
 const BANDS = 16;
 const STEMS = 4; // 0: Voice, 1: SFX, 2: Orchestra/Music, 3: Ambience/Rain/Crowd
 const OUT_DIM = BANDS * STEMS; // 64
@@ -401,11 +401,13 @@ function genMusicClip(N, rng, variant) {
   }
   const root = [65.4, 73.4, 82.4, 98.0, 110.0, 130.8][Math.floor(rng() * 6)];
   const antiPhase = variant === 2;
+  const warmScoreBed = variant === 4 || variant === 5;
   const wide = antiPhase ? 1.0 : (0.55 + rng() * 0.45);
   const swellRate = 0.25 + rng() * 0.55;
-  const chord = [1, 1.5, 2, 2.5, 3, 4, 5, 6];
+  const chord = warmScoreBed ? [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] : [1, 1.5, 2, 2.5, 3, 4, 5, 6];
   const detunes = chord.map(() => (rng() - 0.5) * 1.8);
   const phases = chord.map(() => rng() * 6.28);
+  const maxHz = warmScoreBed ? 1500 : 6000;
   for (let i = 0; i < N; i++) {
     const t = i / FS;
     const sw = 0.60 + 0.40 * Math.sin(2 * Math.PI * swellRate * t + p0);
@@ -413,7 +415,7 @@ function genMusicClip(N, rng, variant) {
     let mL = 0, mR = 0;
     for (let c = 0; c < chord.length; c++) {
       const f = root * chord[c] * vib;
-      if (f > 6000) continue;
+      if (f > maxHz) continue;
       const w = 0.22 / Math.pow(c + 1, 0.65);
       const sL = Math.sin(2 * Math.PI * f * t + phases[c]);
       const sR = antiPhase ? -sL : Math.sin(2 * Math.PI * (f + detunes[c]) * t + phases[c] + 0.9 + 0.4 * c);
@@ -672,11 +674,11 @@ function buildDataset(numSeq, seed) {
         if (rb < 0.65) isPureBassPair = true;
         else if (rb < 0.85) hasSubBass = true;
       }
-    } else if (r < 0.72) {
-      const drops = [3, 1, 2, 0]; // prioritize dropping Ambience (Voice+SFX+Music) so A never hallucinates
-      const drop = drops[Math.floor(rng() * (rng() < 0.65 ? 2 : 4))];
+    } else if (r < 0.76) {
+      const drops = [3, 3, 1, 2, 0]; // cinema 3-stem mixes frequently have Voice+SFX+Music without ambience bed
+      const drop = drops[Math.floor(rng() * (rng() < 0.72 ? 3 : 5))];
       for (let k = 0; k < 4; k++) active[k] = k !== drop;
-      if (active[0] && active[2] && rng() < 0.35) hasSubBass = true;
+      if (active[0] && active[2] && rng() < 0.22) hasSubBass = true;
     } else {
       active.fill(true);
       isDenseBattle = true;
@@ -687,11 +689,16 @@ function buildDataset(numSeq, seed) {
     const globalGain = Math.pow(10, (-22 * rng()) / 20);
     const isPureMusic = active[2] && !active[0] && !active[1] && !active[3];
     const isPureSfx = active[1] && !active[0] && !active[2] && !active[3];
-    const musVar = (isPureMusic && rng() < 0.24) || isPureBassPair
+    const isVxm3 = active[0] && active[1] && active[2] && !active[3] && !hasSubBass;
+    const musVar = (isPureMusic && rng() < 0.26) || isPureBassPair
       ? 8
-      : (isPureMusic && rng() < 0.30)
-        ? 3
-        : (hasSubBass ? 9 + Math.floor(rng() * 3) : Math.floor(rng() * 12));
+      : (isPureMusic && rng() < 0.34)
+        ? 6
+        : (isPureMusic && rng() < 0.24)
+          ? 7
+          : (isVxm3 && rng() < 0.55)
+            ? (rng() < 0.5 ? 4 : 5)
+            : (hasSubBass ? 9 + Math.floor(rng() * 3) : Math.floor(rng() * 12));
     const sfxVar = isDenseBattle
       ? (rng() < 0.35 ? 5 : rng() < 0.65 ? 4 : Math.floor(rng() * 4))
       : (isPureSfx && rng() < 0.40 ? 5 : Math.floor(rng() * 6));
@@ -712,7 +719,7 @@ function buildDataset(numSeq, seed) {
     }
     const mixL = new Float32Array(seqLenSamples);
     const mixR = new Float32Array(seqLenSamples);
-    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.25;
+    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.36;
     for (let st = 0; st < STEMS; st++) {
       if (!stems[st].L) continue;
       // Realistic cinema stem balance: keep Ambience varied & SFX clearly present in battles,
@@ -722,7 +729,7 @@ function buildDataset(numSeq, seed) {
         : isPureBassPair
           ? (st === 0 ? (0.25 + rng() * 0.65) : (0.75 + rng() * 0.65))
           : softVoiceMix
-            ? (st === 0 ? (0.28 + rng() * 0.28) : st === 1 ? (0.45 + rng() * 0.55) : (0.78 + rng() * 0.48))
+            ? (st === 0 ? (0.26 + rng() * 0.28) : st === 1 ? (0.45 + rng() * 0.55) : (0.80 + rng() * 0.50))
             : (st === 1 ? (0.50 + rng() * 1.00) : (0.40 + rng() * 1.00));
       const g = globalGain * gScale;
       const sl = stems[st].L, sr = stems[st].R;
@@ -847,8 +854,9 @@ function indexRealWav(filePath, stemName, seqLenSamples) {
   const category = base.includes("__") ? base.split("__")[0] : "default";
   const isMusdbBass = base.startsWith("musdb_bass__");
   const isBachSolo = base.startsWith("bach10_solo__");
-  const isLowSfx = /^(thunderstorm|fireworks|door_wood_knock)__/.test(base);
-  const isCrackSfx = /^(glass_breaking|door_wood_knock|footsteps|clapping|can_opening)__/.test(base);
+  const isMusdbDrums = base.startsWith("musdb_drums__");
+  const isLowSfx = /^(thunderstorm|fireworks|door_wood_knock|musdb_drums)__/.test(base);
+  const isCrackSfx = /^(glass_breaking|door_wood_knock|footsteps|clapping|can_opening|musdb_drums)__/.test(base);
   return {
     filePath,
     stemName,
@@ -1073,18 +1081,18 @@ function buildRealDataset(pool, numSeq, seed) {
     const active = [false, false, false, false];
     let isDenseBattle = false;
     let forceBass = false;
-    if (r < 0.24) {
+    if (r < 0.22) {
       active[i % 4] = true;
-    } else if (r < 0.48) {
+    } else if (r < 0.50) {
       const pairs = [[0, 2], [0, 1], [1, 2], [0, 3], [2, 3], [1, 3]];
       const pr = pairs[i % pairs.length];
       active[pr[0]] = true; active[pr[1]] = true;
-      if (pr[0] === 0 && pr[1] === 2 && rng() < 0.26) forceBass = true;
-    } else if (r < 0.72) {
-      const drops = [3, 1, 2, 0];
-      const drop = drops[Math.floor(rng() * (rng() < 0.55 ? 2 : 4))];
+      if (pr[0] === 0 && pr[1] === 2 && rng() < 0.38) forceBass = true;
+    } else if (r < 0.76) {
+      const drops = [3, 3, 1, 2, 0];
+      const drop = drops[Math.floor(rng() * (rng() < 0.68 ? 3 : 5))];
       for (let k = 0; k < 4; k++) active[k] = k !== drop;
-      if (active[0] && active[2] && rng() < 0.24) forceBass = true;
+      if (active[0] && active[2] && rng() < 0.28) forceBass = true;
     } else {
       active.fill(true);
       isDenseBattle = true;
@@ -1099,7 +1107,7 @@ function buildRealDataset(pool, numSeq, seed) {
     ];
     const mixL = new Float32Array(seqLenSamples);
     const mixR = new Float32Array(seqLenSamples);
-    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.25;
+    const softVoiceMix = active[0] && active[2] && !active[3] && rng() < 0.35;
     for (let st = 0; st < STEMS; st++) {
       if (!stems[st].L) continue;
       const gScale = isDenseBattle
@@ -1334,9 +1342,9 @@ function trainSequence(model, seq) {
   const scaleT = 1 / (T * BANDS);
   const postW = 1.00; // global stem posterior gradient weight
   const absHallW = 1.35; // extra penalty for hallucinating absent stems in global posterior
-  const stemRecallW = REAL_DATA_DIR ? [1.46, 1.26, 1.16, 0.66] : [1.05, 1.32, 1.06, 0.84];
-  const bandRecallW = REAL_DATA_DIR ? [1.38, 1.14, 1.14, 0.76] : [1.05, 1.10, 1.04, 0.94];
-  const bandHallW = REAL_DATA_DIR ? [1.22, 1.25, 1.00, 3.00] : [0.80, 0.90, 0.80, 1.40];
+  const stemRecallW = REAL_DATA_DIR ? [1.96, 1.26, 0.94, 0.68] : [1.05, 1.32, 1.06, 0.84];
+  const bandRecallW = REAL_DATA_DIR ? [1.74, 1.18, 0.96, 0.76] : [1.05, 1.10, 1.04, 0.94];
+  const bandHallW = REAL_DATA_DIR ? [2.15, 1.50, 1.10, 3.00] : [0.80, 0.90, 0.80, 1.40];
   const predStem = new Float32Array(STEMS);
   const dPost = new Float32Array(STEMS);
   const aTgt = new Float32Array(STEMS);
@@ -1359,7 +1367,9 @@ function trainSequence(model, seq) {
       dPost[s] = (postW * rW * err + hallPen * err) / T;
     }
     for (let b = 0; b < BANDS; b++) {
-      const w = wb[b] * scaleT;
+      // Extra Band 0-2 (40-360 Hz) bass/chest & Band 4-9 (540-3600 Hz) vocal-formant supervision
+      const bandBoost = b <= 2 ? 1.32 : (b >= 4 && b <= 9 ? 1.24 : 1.0);
+      const w = wb[b] * scaleT * bandBoost;
       const bsb = bs[b];
       const o = b * STEMS;
       // Jacobian of softmax for global posterior term: p_s * (dPost_s - sum_k p_k * dPost_k)
@@ -1714,7 +1724,7 @@ function buildOnnxModelInt8(qWeights, biases) {
   // GraphProto: node=1, name=2, initializer=5, input=11, output=12
   const graphParts = [];
   for (const n of nodes) graphParts.push(pbBytes(1, n));
-  graphParts.push(pbString(2, "AuraStemNetV1_CausalInt8"));
+  graphParts.push(pbString(2, "AuraStemNetV2_CausalInt8"));
   for (const init of initializers) graphParts.push(pbBytes(5, init));
   graphParts.push(pbBytes(11, onnxValueInfoFloat("features", [1, IN_DIM])));
   graphParts.push(pbBytes(11, onnxValueInfoFloat("h_in", [1, HID_DIM])));
@@ -1728,9 +1738,9 @@ function buildOnnxModelInt8(qWeights, biases) {
   return Buffer.concat([
     pbInt64(1, 9),
     pbString(2, "AuraCine-NeuralDSP"),
-    pbString(3, "1.0.0"),
-    pbInt64(5, 1),
-    pbString(6, "Aura Cine Causal INT8 4-Stem Separator (Voice, SFX, Orchestra, Ambience) — 16 Bark bands, 20-32ms causal GRU"),
+    pbString(3, "2.0.0"),
+    pbInt64(5, 2),
+    pbString(6, "Aura Cine v2 Causal INT8 4-Stem Separator (Voice, SFX, Orchestra, Ambience) — 16 Bark bands, H=64 causal GRU"),
     pbBytes(7, graph),
     pbBytes(8, opset),
   ]);
@@ -1806,13 +1816,13 @@ const CLI_SEED = seedIdx >= 0 && cliArgs[seedIdx + 1] ? Number(cliArgs[seedIdx +
 let anchorSeqs = null;
 
 if (REAL_DATA_DIR) {
-  console.log("\n=== Training AuraStemNet-v3 (H=48 Real Audio Hybrid: 66% Real / 34% Acoustic Anchors) ===");
-  const realTrainSeqs = buildRealDataset(realTrainPool, 1080, CLI_SEED);
-  anchorSeqs = buildDataset(560, CLI_SEED - 9);
+  console.log("\n=== Training AuraStemNet-v2 (H=64 Maximum-Quality Real Audio: 79% Real / 21% Physics Anchors) ===");
+  const realTrainSeqs = buildRealDataset(realTrainPool, 1120, CLI_SEED);
+  anchorSeqs = buildDataset(300, CLI_SEED - 9);
   trainSeqs = realTrainSeqs.concat(anchorSeqs);
-  EPOCHS = CLI_EPOCHS || (RESUME_JSON_PATH ? 14 : 36);
-  BASE_LR = CLI_LR || (RESUME_JSON_PATH ? 0.0045 : 0.011);
-  TRAINING_CORPUS = "EARS-48k + ESC-50 + MUSDB18-7 + Bach10 (69% real / 31% anchor, refreshed)";
+  EPOCHS = CLI_EPOCHS || (RESUME_JSON_PATH ? 11 : 28);
+  BASE_LR = CLI_LR || (RESUME_JSON_PATH ? 0.0028 : 0.0095);
+  TRAINING_CORPUS = "EARS-48k (6 spk) + ESC-50 + MUSDB18-7 (inst+bass+drums) + Bach10 (79% real / 21% anchor, refreshed)";
   console.log(`Dataset ready in ${((Date.now() - t0) / 1000).toFixed(2)}s (train=${trainSeqs.length} [${realTrainSeqs.length} real + ${anchorSeqs.length} anchors], realVal=${realValSeqs.length}, synthVal=${synthValSeqs.length}, resume=${RESUME_JSON_PATH || "scratch"})`);
 } else {
   console.log("=== Training AuraStemNet-v3 (Causal INT8 4-Stem Separator — Balanced Multi-Stem + Cinema Boom Curriculum) ===");
@@ -1842,7 +1852,7 @@ if (RESUME_JSON_PATH) {
   }
   const initSynth = evaluateModel(model, synthValSeqs);
   const initReal = realValSeqs ? evaluateModel(model, realValSeqs) : null;
-  const initCombo = initReal ? (0.75 * evalScore(initReal) + 0.25 * evalScore(initSynth)) : evalScore(initSynth);
+  const initCombo = initReal ? (0.65 * evalScore(initReal) + 0.35 * evalScore(initSynth)) : evalScore(initSynth);
   console.log(`Loaded warm-start weights from ${RESUME_JSON_PATH} (init combo=${initCombo.toFixed(4)})`);
 }
 const BATCH = 16;
@@ -1851,8 +1861,8 @@ const rngShuffle = mkRng(12345 + (CLI_SEED & 0xffff));
 const idxArr = trainSeqs.map((_, i) => i);
 
 for (let ep = 1; ep <= EPOCHS; ep++) {
-  if (REAL_DATA_DIR && ep > 1 && (ep - 1) % 7 === 0) {
-    const freshReal = buildRealDataset(realTrainPool, 1080, CLI_SEED + ep * 131);
+  if (REAL_DATA_DIR && ep > 1 && (ep - 1) % 6 === 0) {
+    const freshReal = buildRealDataset(realTrainPool, 1120, CLI_SEED + ep * 131);
     trainSeqs = freshReal.concat(anchorSeqs);
   }
   for (let i = idxArr.length - 1; i > 0; i--) {
@@ -1873,7 +1883,7 @@ for (let ep = 1; ep <= EPOCHS; ep++) {
   const synthVal = evaluateModel(model, synthValSeqs);
   const realVal = realValSeqs ? evaluateModel(model, realValSeqs) : null;
   const score = realVal
-    ? (0.75 * evalScore(realVal) + 0.25 * evalScore(synthVal))
+    ? (0.65 * evalScore(realVal) + 0.35 * evalScore(synthVal))
     : evalScore(synthVal);
   if (score < bestScore) {
     bestScore = score;
@@ -1951,8 +1961,8 @@ if (int8RealVal) {
   metricsObj.realPerStemAcc = int8RealVal.perStemAcc.map((v) => Number(v.toFixed(4)));
 }
 const jsonOut = {
-  model: "AuraStemNetV1_CausalInt8",
-  version: REAL_DATA_DIR ? "3.0.0-real" : "1.0.0",
+  model: "AuraStemNetV2_CausalInt8",
+  version: REAL_DATA_DIR ? "4.0.0-real-h64" : "2.0.0",
   trainingCorpus: TRAINING_CORPUS,
   quantization: "INT8_SYMMETRIC_PER_TENSOR",
   onnxOpset: 15,

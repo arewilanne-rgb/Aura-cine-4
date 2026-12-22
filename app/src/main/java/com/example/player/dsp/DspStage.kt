@@ -424,6 +424,11 @@ class DspFrame {
     var stemAmbDomeSimult: Double = 0.0
     var stemAmbDiffSimult: Double = 0.0
     var stemMusicSimult: Double = 0.0
+    var stemBassClean: Double = 0.0
+    var stemLowOverlap: Double = 0.0
+    var stemVoiceMasking: Double = 0.0
+    var neuralBassDepth: Double = 1.0
+    var neuralVoiceRemix: Double = 1.0
 
     // Spatial comfort & live head tracking state (Lot 11)
     var liveHeadActive: Boolean = false
@@ -443,6 +448,7 @@ class DspFrame {
     var sceneIntimacy: Double = 0.0
     var sceneCrescendo: Double = 0.0
     var stageBloom: Double = 0.0
+    var softVocLiftDb: Double = 0.0
     var midOut: Double = 0.0
 
     // Inter-stage state written by SidePlane

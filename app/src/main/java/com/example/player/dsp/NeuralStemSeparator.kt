@@ -105,6 +105,17 @@ class NeuralStemSeparator {
     var musicSimult: Double = 0.0
         private set
 
+    // Neural Engine v2 derived spectral-remix signals (0..1):
+    // - bassClean: strictly non-vocal low-end music/SFX for clean tablet bass (60-138 Hz)
+    // - lowOverlap: simultaneous Voice + Music/SFX low-mid overlap for 225 Hz anti-mud pocket
+    // - voiceMasking: simultaneous Voice + background energy in 750-2750 Hz for 1.65 kHz spoken de-masker
+    var bassClean: Double = 0.0
+        private set
+    var lowOverlap: Double = 0.0
+        private set
+    var voiceMasking: Double = 0.0
+        private set
+
     // Hop-rate smoothing coefficients (fast attack cuts neural reaction latency ~50-61%)
     private var aAtk = 0.45
     private var aRel = 0.19
@@ -221,6 +232,9 @@ class NeuralStemSeparator {
         ambDomeSimult = 0.0
         ambDiffSimult = 0.0
         musicSimult = 0.0
+        bassClean = 0.0
+        lowOverlap = 0.0
+        voiceMasking = 0.0
         val newGen = resetGen.incrementAndGet()
         if (!workerRunning.get()) {
             // Safe to clear buffers directly when worker is not running
@@ -349,6 +363,21 @@ class NeuralStemSeparator {
         musicMaskHi += (if (mHi > musicMaskHi) aAtk else aRel) * (mHi - musicMaskHi)
 
         // Band-local simultaneous 3D excitations (strictly excludes Band 0 <120 Hz to protect sub-bass excursion)
+        // + Neural Engine v2 spectral-remix signals (bassClean, lowOverlap, voiceMasking)
+        val w0 = bandEnergy[0].toDouble().coerceAtLeast(0.0) + 1e-12
+        val p00 = masks[0].toDouble()
+        val p01 = masks[1].toDouble()
+        val p02 = masks[2].toDouble()
+        var lowE = w0
+        val bc0 = (p01 + p02) - 0.85 * p00
+        var bcNum = if (bc0 > 0.0) w0 * bc0 else 0.0
+        var lowVocDen = w0
+        var lowVocNum = w0 * p00
+        var lowBgNum = w0 * (p01 + p02)
+        var vmDen = 1e-18
+        var vmVoc = 0.0
+        var vmBg = 0.0
+
         var midHiE = 1e-18
         var sxNum = 0.0
         var adNum = 0.0
@@ -363,6 +392,21 @@ class NeuralStemSeparator {
             val p2 = masks[o + 2].toDouble()
             val p3 = masks[o + 3].toDouble()
             midHiE += w
+            if (b == 1) {
+                lowE += w
+                val bc = (p1 + p2) - 0.85 * p0
+                if (bc > 0.0) bcNum += w * bc
+            }
+            if (b <= 2) {
+                lowVocDen += w
+                lowVocNum += w * p0
+                lowBgNum += w * (p1 + p2)
+            }
+            if (b in 4..9) {
+                vmDen += w
+                vmVoc += w * p0
+                vmBg += w * (p1 + p2 + p3)
+            }
             if (b in 3..14) {
                 val dx = p1 - 0.45 * p0 - 0.40 * p2
                 if (dx > 0.0) sxNum += w * dx
@@ -393,6 +437,23 @@ class NeuralStemSeparator {
         ambDomeSimult += (if (tAmbDomeSim > ambDomeSimult) aAtk else aRel) * (tAmbDomeSim - ambDomeSimult)
         ambDiffSimult += (if (tAmbDiffSim > ambDiffSimult) aAtk else aRel) * (tAmbDiffSim - ambDiffSimult)
         musicSimult += (if (tMusSim > musicSimult) aAtk else aRel) * (tMusSim - musicSimult)
+
+        val totE = midHiE + w0
+        val lowShare = smoothStep(0.035, 0.20, lowE / totE)
+        val tBassClean = ((bcNum / (lowE + 1e-18)) * 1.15).coerceIn(0.0, 1.0) *
+            lowShare * g * (1.0 - 0.75 * smoothStep(0.42, 0.78, stemVoice))
+        val ovVocA = smoothStep(0.14, 0.44, stemVoice)
+        val ovVocB = smoothStep(0.18, 0.48, lowVocNum / (lowVocDen + 1e-18))
+        val ovVoc = if (ovVocA > ovVocB) ovVocA else ovVocB
+        val ovBgA = smoothStep(0.16, 0.48, lowBgNum / (lowVocDen + 1e-18))
+        val ovBgB = smoothStep(0.20, 0.52, stemMusic + stemSfx)
+        val ovBg = if (ovBgA > ovBgB) ovBgA else ovBgB
+        val tLowOverlap = ovVoc * ovBg * smoothStep(0.03, 0.16, lowVocDen / totE) * g
+        val tVoiceMask = smoothStep(0.14, 0.45, vmVoc / vmDen) *
+            smoothStep(0.18, 0.55, vmBg / vmDen) * g
+        bassClean += (if (tBassClean > bassClean) aAtk else aRel) * (tBassClean - bassClean)
+        lowOverlap += (if (tLowOverlap > lowOverlap) aAtk else aRel) * (tLowOverlap - lowOverlap)
+        voiceMasking += (if (tVoiceMask > voiceMasking) aAtk else aRel) * (tVoiceMask - voiceMasking)
     }
 
     /** Returns the latest soft mask [0..1] for [band] (0..15) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */

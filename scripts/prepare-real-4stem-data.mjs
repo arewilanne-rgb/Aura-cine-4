@@ -24,8 +24,13 @@ const OUT_DIR = outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "/tmp/aura_
 const RAW_DIR = "/tmp/aura_real_raw";
 const KEEP_RAW = args.includes("--keep-raw");
 
-const EARS_TRAIN = ["p001", "p002", "p004"];
-const EARS_VAL = ["p003", "p008"];
+const onlyIdx = args.indexOf("--only");
+const ONLY = onlyIdx >= 0 && args[onlyIdx + 1] ? new Set(args[onlyIdx + 1].split(",")) : null;
+const spkIdx = args.indexOf("--speakers");
+const ONLY_SPEAKERS = spkIdx >= 0 && args[spkIdx + 1] ? new Set(args[spkIdx + 1].split(",")) : null;
+
+const EARS_TRAIN = ["p001", "p002", "p004", "p005", "p006", "p007"];
+const EARS_VAL = ["p003", "p008", "p013"];
 const EARS_BASE = "https://github.com/facebookresearch/ears_dataset/releases/download/dataset";
 const ESC50_URL = "https://github.com/karolpiczak/ESC-50/archive/refs/heads/master.zip";
 const MUSDB7_URL = "https://github.com/sigsep/sigsep-mus-db/releases/download/v0.4.0/MUSDB18-7-STEMS.zip";
@@ -45,8 +50,8 @@ const AMB_CLASSES = new Set([
   "train", "applause",
 ]);
 
-const SPEECH_INCLUDE_RE = /(?:^|\/)(emo_|freeform_|regular_|loud_|whisper_|fast_|slow_|highpitch_|lowpitch_|melodic_)/i;
-const SPEECH_EXCLUDE_RE = /(cough|laugh|yawn|cry|throat|snor|sneez|pant|gasp|scream|chew|sigh|chuckle|hiccup)/i;
+const SPEECH_INCLUDE_RE = /(?:^|\/)(emo_|freeform_|regular_|loud_|whisper_|fast_|slow_|highpitch_|lowpitch_|melodic_|sentences_|rainbow_|reading_|interjection_)/i;
+const SPEECH_EXCLUDE_RE = /(cough|laugh|yawn|cry|throat|snor|sneez|pant|gasp|scream|chew|sigh|chuckle|hiccup|sing)/i;
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -172,9 +177,9 @@ function safeName(str) {
 function prepareEars() {
   console.log("\n=== 1/4 EARS 48 kHz Studio Speech ===");
   const all = [
-    ...EARS_TRAIN.map((id) => ({ id, split: "train", maxFiles: 80 })),
-    ...EARS_VAL.map((id) => ({ id, split: "val", maxFiles: 40 })),
-  ];
+    ...EARS_TRAIN.map((id) => ({ id, split: "train", maxFiles: 120 })),
+    ...EARS_VAL.map((id) => ({ id, split: "val", maxFiles: 55 })),
+  ].filter((sp) => !ONLY_SPEAKERS || ONLY_SPEAKERS.has(sp.id));
   for (const sp of all) {
     const destDir = path.join(OUT_DIR, sp.split, "voice");
     ensureDir(destDir);
@@ -275,12 +280,15 @@ function prepareMusdb7() {
     const isTest = mp4.split(path.sep).includes("test");
     const split = isTest ? "val" : "train";
     const destDir = path.join(OUT_DIR, split, "music");
+    const sfxDir = path.join(OUT_DIR, split, "sfx");
     ensureDir(destDir);
+    ensureDir(sfxDir);
     const base = safeName(path.basename(mp4, ".stem.mp4"));
     const outFull = path.join(destDir, `musdb_full_inst__${base}.wav`);
     const outHarm = path.join(destDir, `musdb_harm_bed__${base}.wav`);
     const outOther = path.join(destDir, `musdb_other__${base}.wav`);
     const outBass = path.join(destDir, `musdb_bass__${base}.wav`);
+    const outDrums = path.join(sfxDir, `musdb_drums__${base}.wav`);
     if (!fs.existsSync(outFull)) {
       convertMp4StemFilter(mp4, outFull, "[0:a:1][0:a:2][0:a:3]amix=inputs=3:duration=first:normalize=0[out]", "[out]");
     }
@@ -293,9 +301,12 @@ function prepareMusdb7() {
     if (!fs.existsSync(outBass)) {
       convertMp4SingleStream(mp4, outBass, "0:a:2");
     }
+    if (!fs.existsSync(outDrums)) {
+      convertMp4SingleStream(mp4, outDrums, "0:a:1");
+    }
     if (isTest) vaCnt++; else trCnt++;
   }
-  console.log(`  MUSDB18-7 decoded: train=${trCnt} tracks (x4), val=${vaCnt} tracks (x4)`);
+  console.log(`  MUSDB18-7 decoded: train=${trCnt} tracks (x4 music + drums sfx), val=${vaCnt} tracks (x4 music + drums sfx)`);
   if (!KEEP_RAW) fs.rmSync(extractDir, { recursive: true, force: true });
 }
 
@@ -362,11 +373,11 @@ try {
       ensureDir(path.join(OUT_DIR, split, stem));
     }
   }
-  prepareEars();
-  prepareEsc50();
-  prepareMusdb7();
-  prepareBach10();
-  if (!KEEP_RAW) fs.rmSync(RAW_DIR, { recursive: true, force: true });
+  if (!ONLY || ONLY.has("ears")) prepareEars();
+  if (!ONLY || ONLY.has("esc50")) prepareEsc50();
+  if (!ONLY || ONLY.has("musdb")) prepareMusdb7();
+  if (!ONLY || ONLY.has("bach10")) prepareBach10();
+  if (!KEEP_RAW && !ONLY) fs.rmSync(RAW_DIR, { recursive: true, force: true });
   summarizeCorpus();
 } catch (err) {
   console.error("ERROR preparing real corpus:", err.message);

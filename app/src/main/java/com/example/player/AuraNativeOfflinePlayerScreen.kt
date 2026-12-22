@@ -512,10 +512,10 @@ fun AuraNativeOfflinePlayerScreen(
         }
     }
 
-    // Auto-hide HUD 4 seconds after last interaction while playing
+    // Auto-hide HUD 2.0 seconds after last interaction while playing
     LaunchedEffect(hudVisible, isPlaying, hudInteractionTick, showTracksSheet) {
         if (hudVisible && isPlaying && !showTracksSheet) {
-            delay(4000L)
+            delay(2000L)
             hudVisible = false
         }
     }

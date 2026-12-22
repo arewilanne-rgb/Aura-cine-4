@@ -101,6 +101,8 @@ class AuraNativeDspProcessor(
         val roomEqBandsRightDb: List<Float>? = null,
         val roomLrGainTrimDb: Float = 0f,
         val roomLrDelayMicros: Float = 0f,
+        val neuralBassDepth: Float = 1.00f,
+        val neuralVoiceRemix: Float = 1.00f,
     ) {
         companion object {
             fun from(
@@ -158,6 +160,8 @@ class AuraNativeDspProcessor(
                     sceneRespiration = settings.sceneRespiration,
                     liveHeadActive = useLivePose,
                     liveFaceDetected = if (useLivePose) liveHeadPose.faceDetected else true,
+                    neuralBassDepth = settings.neuralBassDepth.coerceIn(0.0f, 1.50f),
+                    neuralVoiceRemix = settings.neuralVoiceRemix.coerceIn(0.0f, 1.50f),
                 )
             }
         }
@@ -185,6 +189,9 @@ class AuraNativeDspProcessor(
     @Volatile var lastStemSfx: Float = 0f; private set
     @Volatile var lastStemMusic: Float = 0f; private set
     @Volatile var lastStemAmb: Float = 0f; private set
+    @Volatile var lastStemBassClean: Float = 0f; private set
+    @Volatile var lastStemLowOverlap: Float = 0f; private set
+    @Volatile var lastStemVoiceMasking: Float = 0f; private set
     @Volatile var neuralBackendName: String = "INT8-Causal-CPU"; private set
     @Volatile var lastNeuralInferenceUs: Long = 0L; private set
 
@@ -674,6 +681,8 @@ class AuraNativeDspProcessor(
         f.liveHeadXMeters = hx
         f.isStereoSpace = (cfg.space == AuraSpaceMode.STEREO)
         f.immersionNorm = cfg.immersion.toDouble().coerceIn(0.0, 1.0)
+        f.neuralBassDepth = cfg.neuralBassDepth.toDouble().coerceIn(0.0, 1.5)
+        f.neuralVoiceRemix = cfg.neuralVoiceRemix.toDouble().coerceIn(0.0, 1.5)
 
         val paramAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.008))
         val strictAbAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.005))
@@ -973,6 +982,9 @@ class AuraNativeDspProcessor(
         lastStemSfx = f.stemSfx.toFloat()
         lastStemMusic = f.stemMusic.toFloat()
         lastStemAmb = f.stemAmb.toFloat()
+        lastStemBassClean = f.stemBassClean.toFloat()
+        lastStemLowOverlap = f.stemLowOverlap.toFloat()
+        lastStemVoiceMasking = f.stemVoiceMasking.toFloat()
         neuralBackendName = chain.stft.neuralSeparator.backendName
         lastNeuralInferenceUs = chain.stft.neuralSeparator.lastInferenceUs.toLong()
     }

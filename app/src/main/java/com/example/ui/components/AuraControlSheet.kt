@@ -128,6 +128,9 @@ fun AuraControlSheet(
     onVoiceChange: (Float) -> Unit,
     onImmersionChange: (Float) -> Unit,
     onBassChange: (Float) -> Unit,
+    onNeuralBassDepthChange: (Float) -> Unit,
+    onNeuralVoiceRemixChange: (Float) -> Unit,
+    onResetNeuralRemix: () -> Unit,
     onPunchChange: (Float) -> Unit,
     onRoomChange: (Float) -> Unit,
     onDistChange: (Float) -> Unit,
@@ -471,6 +474,114 @@ fun AuraControlSheet(
                 onValueChange = onBassChange,
                 testTag = "slider_bass",
             )
+
+            // 5b. Remix Neuronal v2 (Basses Propres Tablette & Dégagement Voix / Scène)
+            val isNeuralV2Active = settings.calMode == AuraCalMode.NEXT || settings.calMode == AuraCalMode.CUSTOM
+            val isNeuralRemixCustom = kotlin.math.abs(settings.neuralBassDepth - 1.00f) > 0.02f ||
+                kotlin.math.abs(settings.neuralVoiceRemix - 1.00f) > 0.02f
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = BorderStroke(
+                    1.dp,
+                    if (isNeuralV2Active) colorScheme.secondary.copy(alpha = 0.45f) else colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_neural_remix_v2")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Memory,
+                                contentDescription = stringResource(R.string.neural_remix_title),
+                                tint = if (isNeuralV2Active) colorScheme.secondary else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.neural_remix_title),
+                                    style = typography.titleSmall,
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(R.string.neural_remix_subtitle),
+                                    style = typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        if (isNeuralV2Active && isNeuralRemixCustom) {
+                            TextButton(
+                                onClick = onResetNeuralRemix,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("button_neural_remix_reset")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.neural_remix_reset),
+                                    style = typography.labelMedium
+                                )
+                            }
+                        } else if (isNeuralV2Active) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                                border = BorderStroke(1.dp, colorScheme.secondary.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.neural_remix_auto_badge),
+                                    style = typography.labelSmall,
+                                    color = colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (isNeuralV2Active) {
+                        AuraSliderRow(
+                            label = stringResource(R.string.neural_remix_bass_depth),
+                            value = settings.neuralBassDepth,
+                            valueText = "${(settings.neuralBassDepth * 100).roundToInt()} %",
+                            onValueChange = onNeuralBassDepthChange,
+                            valueRange = 0f..1.5f,
+                            testTag = "slider_neural_bass_depth",
+                        )
+                        AuraSliderRow(
+                            label = stringResource(R.string.neural_remix_voice_clear),
+                            value = settings.neuralVoiceRemix,
+                            valueText = "${(settings.neuralVoiceRemix * 100).roundToInt()} %",
+                            onValueChange = onNeuralVoiceRemixChange,
+                            valueRange = 0f..1.5f,
+                            testTag = "slider_neural_voice_remix",
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.neural_4stem_standby),
+                            style = typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             // 6. Collapsible Master Drawer — Mode Pro & Calibration (replié par défaut en Mode simple)
             val proSummary = buildString {

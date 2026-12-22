@@ -146,6 +146,8 @@ data class AuraSettings(
     val calPlaneSep: Float = 1.00f,
     val calAmbClarity: Float = 1.00f,
     val calSubImpact: Float = 1.00f,
+    val neuralBassDepth: Float = 1.00f,
+    val neuralVoiceRemix: Float = 1.00f,
     val abRefMode: AuraCalMode = AuraCalMode.V66,
     val abMatchEnabled: Boolean = true,
     val abMatchLocked: Boolean = false,

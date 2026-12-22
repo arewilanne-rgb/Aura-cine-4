@@ -26,6 +26,7 @@ class SidePlane : DspStage {
     private val sideVoiceBandLp = MonoBiquad()
     private val sideLowMidCleanBand = MonoBiquad()
     private val sideSilkAirShelf = MonoBiquad()
+    private val neuralAntiMudBand = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var vocSplit1A = 0.10
@@ -84,6 +85,8 @@ class SidePlane : DspStage {
         vocSplit2A = 1.0 - exp(-2.0 * PI * l5.SIDE_VOC_SPLIT2_HZ / sampleRateHz)
         sideLowMidCleanBand.setBandPass(sampleRateHz, l5.SIDE_LOW_MID_CLEAN_HZ, 1.00)
         sideSilkAirShelf.setHighShelfAnalogMatched(sampleRateHz, l5.SIDE_SILK_AIR_HZ, l5.SIDE_SILK_AIR_DB)
+        val l10 = DspTuning.L10_Neural4Stem
+        neuralAntiMudBand.setBandPass(sampleRateHz, l10.ANTI_MUD_HZ, l10.ANTI_MUD_Q)
         configuredProfile = null
         configureDeviceProfile(DeviceProfileSpec.TAB_S8_ULTRA)
         reset()
@@ -103,6 +106,7 @@ class SidePlane : DspStage {
         vocSplit2Lp = 0.0
         sideLowMidCleanBand.resetState()
         sideSilkAirShelf.resetState()
+        neuralAntiMudBand.resetState()
         sidePeakEnv = 0.0
         sideTrFast = 0.0
         sideTrSlow = 0.0
@@ -297,6 +301,13 @@ class SidePlane : DspStage {
             val sfWidthMul = 1.0 + DspTuning.L8_StreamAdapt.WIDTH_OPEN_MAX * frame.sfWidthBoost * (1.0 - vocGate)
             val airSfxLift = 1.0 + 0.16 * sfxEff * frame.stemSfxCrack
             sideOut = (sideWarmLow + (sideVocShaped * offCenterPanMatch + sideAirHigh * airSfxLift) * sideMicroLift) * sfWidthMul
+            // [LOOP 10 v2] Neural 225 Hz overlap anti-mud pocket on Side (0.00 dB at 82 Hz & 0.00 dB on solo voice/music)
+            val nmSig = neuralAntiMudBand.process(sideSpatial)
+            val vRemix = frame.neuralVoiceRemix.coerceIn(0.0, 1.5)
+            val nmCut = (l10.ANTI_MUD_SIDE_CUT_MAX * frame.stemLowOverlap * vRemix).coerceAtMost(0.30)
+            if (nmCut > 1e-4) {
+                sideOut -= nmCut * nmSig
+            }
         } else {
             vocSplit1Lp *= 0.98
             vocSplit2Lp *= 0.98

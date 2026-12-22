@@ -37,7 +37,8 @@
       "microAttDecayMs": 18.0,
       "microAttMaxGain": 0.21,
       "quietFloorLoDb": -54.0,
-      "quietFloorHiDb": -42.0
+      "quietFloorHiDb": -42.0,
+      "softVocLiftMaxDb": 2.8
     },
     "L1b_heritage": {
       "releaseGainDb": -6.0,
@@ -132,7 +133,8 @@
     "L6_bs1770Match": {
       "refAlignGain": 1.06,
       "deadbandDb": 0.25,
-      "maxSlewDbPerSec": 3.2
+      "maxSlewDbPerSec": 3.2,
+      "quietReliefMax": 0.72
     },
     "L7_headroomAndFatigue": {
       "headroomPreGain": 0.85,
@@ -191,7 +193,7 @@
       "modelAsset": "aura/aura_stem4_int8.onnx",
       "bands": 16,
       "stems": 4,
-      "hiddenDim": 48,
+      "hiddenDim": 64,
       "causalLatencyMs": 16.0,
       "simultBlend": 0.68,
       "voiceBattleProtectBoost": 0.32,
@@ -202,7 +204,18 @@
       "musicGrainFreeBoost": 0.40,
       "musicStageBloomBoost": 0.42,
       "ambFdnRouteBoost": 0.52,
-      "ambDomeRouteBoost": 0.56
+      "ambDomeRouteBoost": 0.56,
+      "cleanBassHpfHz": 60.0,
+      "cleanBassLpfHz": 138.0,
+      "cleanBassFundGain": 0.26,
+      "cleanBassH2Gain": 0.08,
+      "antiMudHz": 225.0,
+      "antiMudQ": 1.35,
+      "antiMudSideCutMax": 0.24,
+      "antiMudMidCutMax": 0.09,
+      "voiceDemaskHz": 1650.0,
+      "voiceDemaskQ": 1.15,
+      "voiceDemaskMaxGain": 0.165
     }
   }
 }

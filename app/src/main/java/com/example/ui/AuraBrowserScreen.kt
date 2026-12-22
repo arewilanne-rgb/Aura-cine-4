@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -15,6 +17,7 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,6 +26,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,8 +37,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -172,12 +178,19 @@ fun AuraBrowserScreen(
         }
     }
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val bridge = remember(viewModel) {
         AuraBridge(
             settingsProvider = { viewModel.currentSettings() },
             pauseCounterProvider = { viewModel.currentPauseCounter() },
             deviceProbe = viewModel.deviceProbe,
-            onReportEvent = { kind, detail -> viewModel.onBridgeReport(kind, detail) },
+            onReportEvent = { kind, detail ->
+                if (kind == "openStudio") {
+                    mainHandler.post { showStudioSheet = true }
+                } else {
+                    viewModel.onBridgeReport(kind, detail)
+                }
+            },
             onStreamFound = { url, pageUrl -> viewModel.onStreamFound(url, pageUrl) },
             livePoseProvider = { viewModel.currentLiveHeadPose() },
         )
@@ -584,30 +597,152 @@ fun AuraBrowserScreen(
             }
         }
 
-        // Fullscreen HTML5 Video Container Overlay
+        // Fullscreen HTML5 Video Container Overlay + 2.0 s Minimalist Wake HUD
         val activeFullscreenView = fullscreenView
         if (activeFullscreenView != null) {
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        setBackgroundColor(AndroidColor.BLACK)
-                    }
-                },
-                update = { container ->
-                    if (activeFullscreenView.parent !== container) {
-                        (activeFullscreenView.parent as? ViewGroup)?.removeView(activeFullscreenView)
-                        container.removeAllViews()
-                        container.addView(
-                            activeFullscreenView,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
+            var fsHudVisible by remember(activeFullscreenView) { mutableStateOf(true) }
+            var fsHudTick by remember(activeFullscreenView) { mutableStateOf(0) }
+            LaunchedEffect(fsHudVisible, fsHudTick, showStudioSheet) {
+                if (fsHudVisible && !showStudioSheet) {
+                    delay(2000L)
+                    fsHudVisible = false
+                }
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(AndroidColor.BLACK)
+                        }
+                    },
+                    update = { container ->
+                        if (activeFullscreenView.parent !== container) {
+                            (activeFullscreenView.parent as? ViewGroup)?.removeView(activeFullscreenView)
+                            container.removeAllViews()
+                            container.addView(
+                                activeFullscreenView,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                             )
-                        )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Discrete top-right edge tap zone to wake the minimalist HUD without obstructing video taps
+                if (!fsHudVisible) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(8.dp)
+                            .size(width = 72.dp, height = 56.dp)
+                            .testTag("web_fs_wake_zone")
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = stringResource(R.string.cd_fs_wake_hud),
+                                onClick = {
+                                    fsHudVisible = true
+                                    fsHudTick++
+                                }
+                            )
+                    )
+                }
+
+                // Minimalist 2.0-second auto-hiding cinema audio bar
+                AnimatedVisibility(
+                    visible = fsHudVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    val isRefMode = uiState.settings.calMode == AuraCalMode.V66 ||
+                        uiState.settings.calMode == AuraCalMode.CURRENT
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isRefMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    viewModel.quickToggleAB()
+                                    fsHudTick++
+                                },
+                                shape = CircleShape,
+                                color = if (isRefMode) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("web_fs_ab_flip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.CompareArrows,
+                                        contentDescription = stringResource(R.string.cd_ab_quick_toggle),
+                                        tint = if (isRefMode) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (uiState.settings.calMode) {
+                                            AuraCalMode.V66 -> "B·v66"
+                                            AuraCalMode.CURRENT -> "B·Actuel"
+                                            AuraCalMode.CUSTOM -> stringResource(R.string.hud_fs_neural_v2)
+                                            AuraCalMode.NEXT -> stringResource(R.string.hud_fs_neural_v2)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isRefMode) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    fsHudTick++
+                                    showStudioSheet = true
+                                },
+                                modifier = Modifier.testTag("web_fs_studio")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GraphicEq,
+                                    contentDescription = stringResource(R.string.hud_fs_studio),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+            }
         }
         // Native Jetpack Media3 Offline Cinema Player Overlay
         val activeLocal = uiState.activeLocalVideo
@@ -681,6 +816,9 @@ fun AuraBrowserScreen(
             onVoiceChange = viewModel::setVoice,
             onImmersionChange = viewModel::setImmersion,
             onBassChange = viewModel::setBass,
+            onNeuralBassDepthChange = viewModel::setNeuralBassDepth,
+            onNeuralVoiceRemixChange = viewModel::setNeuralVoiceRemix,
+            onResetNeuralRemix = viewModel::resetNeuralRemix,
             onPunchChange = viewModel::setPunch,
             onRoomChange = viewModel::setRoom,
             onDistChange = viewModel::setDist,

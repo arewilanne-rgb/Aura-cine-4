@@ -36,6 +36,10 @@ class SubBass : DspStage {
     // [BOOST+ Piste 2] Psychoacoustic Cinema Punch (65-130 Hz transient body + 130-240 Hz even-harmonic peak)
     private val cinemaPunchBp = MonoBiquad()
     private val cinemaPunchH2Bp = MonoBiquad()
+    // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz, 4th-order <60 Hz excursion barrier, strictly non-vocal Music/SFX)
+    private val cleanBassHpf1 = MonoBiquad()
+    private val cleanBassHpf2 = MonoBiquad()
+    private val cleanBassLpf = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -112,6 +116,10 @@ class SubBass : DspStage {
         tabletDemudBand.setBandPass(sampleRateHz, DspTuning.L8_StreamAdapt.DEMUD_HZ, DspTuning.L8_StreamAdapt.DEMUD_Q)
         cinemaPunchBp.setBandPass(sampleRateHz, l4.CINEMA_PUNCH_BP_HZ, l4.CINEMA_PUNCH_BP_Q)
         cinemaPunchH2Bp.setBandPass(sampleRateHz, l4.CINEMA_PUNCH_H2_BP_HZ, l4.CINEMA_PUNCH_H2_BP_Q)
+        val l10 = DspTuning.L10_Neural4Stem
+        cleanBassHpf1.setHighPass(sampleRateHz, l10.CLEAN_BASS_HPF_HZ, 0.7071)
+        cleanBassHpf2.setHighPass(sampleRateHz, l10.CLEAN_BASS_HPF_HZ, 0.7071)
+        cleanBassLpf.setLowPass(sampleRateHz, l10.CLEAN_BASS_LPF_HZ, 0.7071)
         cpAtk = 1.0 - exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_ATK_MS * 0.001))
         cpDec = exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_DECAY_MS * 0.001))
         cpSigAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
@@ -164,6 +172,9 @@ class SubBass : DspStage {
         tabletDemudBand.resetState()
         cinemaPunchBp.resetState()
         cinemaPunchH2Bp.resetState()
+        cleanBassHpf1.resetState()
+        cleanBassHpf2.resetState()
+        cleanBassLpf.resetState()
         cinemaPunchEnv = 0.0; cpSigEnv = 0.0; lastCinemaPunchEnv = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
@@ -451,6 +462,23 @@ class SubBass : DspStage {
             cinemaPunchEnv = 0.0
             cpSigEnv = 0.0
             lastCinemaPunchEnv = 0.0
+        }
+        // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz phase-coherent; strictly non-vocal Music/SFX, zero <48 Hz excursion)
+        if (spkNext) {
+            val cbFund = cleanBassLpf.process(cleanBassHpf1.process(frame.mid))
+            val cbDepth = frame.neuralBassDepth.coerceIn(0.0, 1.5)
+            if (frame.stemBassClean > 1e-3 && cbDepth > 1e-3) {
+                val l10 = DspTuning.L10_Neural4Stem
+                val excSafe = (1.0 - rumbleW) * (1.0 - smoothStep(0.065, 0.115, excursionEnv))
+                val ovSafe = 1.0 - 0.55 * frame.stemLowOverlap
+                val nightSafe = if (frame.nightModeActive) 0.55 else 1.0
+                val widthSafe = 1.0 - 0.72 * frame.sfWidthBoost
+                val cbScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.35) * frame.quietFloorGate
+                val cbGain = excSafe * ovSafe * nightSafe * widthSafe * frame.stemBassClean * cbDepth * cbScale
+                val cbSig = cbGain * (l10.CLEAN_BASS_FUND_GAIN * cbFund + l10.CLEAN_BASS_H2_GAIN * quadEff)
+                subTotalL += cbSig
+                subTotalR += cbSig
+            }
         }
         // Tablet-speaker 235 Hz de-muddy strictly on brickwalled low-crest streams or heavy cone excursion (0.00 dB at 82 Hz)
         if (spkNext) {

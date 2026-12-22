@@ -134,7 +134,14 @@ function runWorklet(sig, opts = {}) {
   const w = new WorkletClass({ processorOptions: { heritage: !!opts.heritage, streamAdapt: !!opts.streamAdapt } });
   const mode = opts.mode ?? "next";
   if (w.port.onmessage) {
-    w.port.onmessage({ data: { cal: { mode }, abMatch: opts.abMatch ?? false } });
+    w.port.onmessage({
+      data: {
+        cal: { mode },
+        abMatch: opts.abMatch ?? false,
+        neuralBassDepth: opts.neuralBassDepth ?? 1.0,
+        neuralVoiceRemix: opts.neuralVoiceRemix ?? 1.0,
+      },
+    });
   }
   const N = sig.L.length;
   const outL = new Float32Array(N), outR = new Float32Array(N);
@@ -155,6 +162,7 @@ function runWorklet(sig, opts = {}) {
   let sV = 0, sX = 0, sM = 0, sA = 0, dlgSum = 0, cnt = 0, actCnt = 0;
   let aV = 0, aX = 0, aM = 0, aA = 0;
   let simX = 0, simD = 0, simMaxX = 0, simMaxD = 0;
+  let v2BassCleanMax = 0, v2LowOverlapMax = 0, v2VoiceMaskMax = 0;
   const startBlk = Math.floor((N / BLK) / 3);
   for (let pos = 0, b = 0; pos + BLK <= N; pos += BLK, b++) {
     inL.set(sig.L.subarray(pos, pos + BLK));
@@ -173,6 +181,9 @@ function runWorklet(sig, opts = {}) {
       simD += sd;
       if (sx > simMaxX) simMaxX = sx;
       if (sd > simMaxD) simMaxD = sd;
+      if ((w.nsBassClean || 0) > v2BassCleanMax) v2BassCleanMax = w.nsBassClean || 0;
+      if ((w.nsLowOverlap || 0) > v2LowOverlapMax) v2LowOverlapMax = w.nsLowOverlap || 0;
+      if ((w.nsVoiceMask || 0) > v2VoiceMaskMax) v2VoiceMaskMax = w.nsVoiceMask || 0;
       dlgSum += w.dlgConf;
       cnt++;
       if (w.stemVoice + w.stemSfx + w.stemMusic + w.stemAmb > 0.25) {
@@ -192,6 +203,7 @@ function runWorklet(sig, opts = {}) {
     stems: { voice: sV * inv, sfx: sX * inv, music: sM * inv, amb: sA * inv },
     activeStems: { voice: aV * aInv, sfx: aX * aInv, music: aM * aInv, amb: aA * aInv },
     simult: { sfxAvg: simX * inv, domeAvg: simD * inv, sfxMax: simMaxX, domeMax: simMaxD },
+    v2: { bassCleanMax: v2BassCleanMax, lowOverlapMax: v2LowOverlapMax, voiceMaskMax: v2VoiceMaskMax },
     avgDlg: dlgSum * inv,
     worklet: w,
   };
@@ -573,6 +585,80 @@ check(
     "17. Simultaneous 3D routing (Voice + Lateral SFX + Overhead Rain without mutual collapse)",
     rSimNext.avgDlg > 0.30 && rSimNext.simult.sfxMax > 0.15 && rSimNext.simult.domeAvg > 0.15 && simSideRatio > 1.08 && v66SimZero && monoVoiceSimZero,
     `dlg=${rSimNext.avgDlg.toFixed(3)} sfxSimMax=${rSimNext.simult.sfxMax.toFixed(3)} domeSimAvg=${rSimNext.simult.domeAvg.toFixed(3)} sideRatio=${simSideRatio.toFixed(3)}x monoZero=${monoVoiceSimZero} v66Zero=${v66SimZero}`,
+  );
+}
+
+// 18. Neural Engine v2 Clean Deep Tablet Bass (60-138 Hz) + Zero < 55 Hz Excursion + Strict v66 Isolation
+{
+  const N_V2 = Math.round(FS * 1.4);
+  const stV2 = Math.round(FS * 0.45);
+  const sub78 = {
+    L: Float32Array.from({ length: N_V2 }, (_, i) => {
+      const t = i / FS;
+      const env = 0.72 + 0.28 * Math.sin(2 * Math.PI * 1.1 * t);
+      return 0.24 * env * (Math.sin(2 * Math.PI * 78 * t) + 0.35 * Math.sin(2 * Math.PI * 117 * t));
+    }),
+    R: null,
+  };
+  sub78.R = Float32Array.from(sub78.L);
+  const exc38 = {
+    L: Float32Array.from({ length: N_V2 }, (_, i) => 0.24 * Math.sin(2 * Math.PI * 38 * (i / FS))),
+    R: null,
+  };
+  exc38.R = Float32Array.from(exc38.L);
+
+  const toneMagDb = (buf, freqHz, startIdx) => {
+    let re = 0, im = 0, len = buf.length - startIdx;
+    for (let i = startIdx; i < buf.length; i++) {
+      const ang = (2 * Math.PI * freqHz * i) / FS;
+      re += buf[i] * Math.cos(ang);
+      im += buf[i] * Math.sin(ang);
+    }
+    return 20 * Math.log10((2 * Math.hypot(re, im)) / Math.max(1, len) + 1e-12);
+  };
+
+  const rBassOff = runWorklet(sub78, { mode: "next", neuralBassDepth: 0.0, neuralVoiceRemix: 1.0 });
+  const rBassOn = runWorklet(sub78, { mode: "next", neuralBassDepth: 1.25, neuralVoiceRemix: 1.0 });
+  const bassLiftDb = toneMagDb(rBassOn.outL, 78, stV2) - toneMagDb(rBassOff.outL, 78, stV2);
+
+  const rExcOff = runWorklet(exc38, { mode: "next", neuralBassDepth: 0.0 });
+  const rExcOn = runWorklet(exc38, { mode: "next", neuralBassDepth: 1.25 });
+  const excDeltaDb = Math.abs(toneMagDb(rExcOn.outL, 38, stV2) - toneMagDb(rExcOff.outL, 38, stV2));
+
+  const rV66Off = runWorklet(sub78, { mode: "v66", neuralBassDepth: 0.0 });
+  const rV66On = runWorklet(sub78, { mode: "v66", neuralBassDepth: 1.5 });
+  let v66Diff = 0;
+  for (let i = stV2; i < N_V2; i++) {
+    v66Diff = Math.max(v66Diff, Math.abs(rV66Off.outL[i] - rV66On.outL[i]));
+  }
+  check(
+    "18. Neural v2 Clean Deep Tablet Bass (78 Hz lift, zero 38 Hz excursion, v66 0.00e+0)",
+    rBassOn.v2.bassCleanMax > 0.25 && bassLiftDb >= 0.45 && bassLiftDb <= 3.6 && excDeltaDb <= 0.12 && v66Diff === 0,
+    `bassCleanMax=${rBassOn.v2.bassCleanMax.toFixed(3)} lift78Hz=+${bassLiftDb.toFixed(2)}dB exc38Delta=${excDeltaDb.toFixed(3)}dB v66Diff=${v66Diff}`,
+  );
+
+  // 19. Neural v2 Spectral Voice De-Masker & 225 Hz Anti-Mud (Active on Voice+Bass+Music, Zero Cut on Solo Voice)
+  const vMix = genVoice(N_V2, 0.20);
+  const mMix = genMusic(N_V2, 0.18);
+  const mixVBM = {
+    L: Float32Array.from(vMix.L, (v, i) => Math.max(-0.95, Math.min(0.95, v + 0.85 * mMix.L[i] + 0.55 * sub78.L[i]))),
+    R: Float32Array.from(vMix.R, (v, i) => Math.max(-0.95, Math.min(0.95, v + 0.85 * mMix.R[i] + 0.55 * sub78.R[i]))),
+  };
+  const rRemixOff = runWorklet(mixVBM, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 0.0 });
+  const rRemixOn = runWorklet(mixVBM, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 1.25 });
+  const rSoloOff = runWorklet(vMix, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 0.0 });
+  const rSoloOn = runWorklet(vMix, { mode: "next", neuralBassDepth: 1.0, neuralVoiceRemix: 1.25 });
+  let soloRmsOff = 0, soloRmsOn = 0;
+  for (let i = stV2; i < N_V2; i++) {
+    soloRmsOff += rSoloOff.outL[i] * rSoloOff.outL[i];
+    soloRmsOn += rSoloOn.outL[i] * rSoloOn.outL[i];
+  }
+  const soloDeltaDb = Math.abs(10 * Math.log10((soloRmsOn + 1e-12) / (soloRmsOff + 1e-12)));
+  const remixEngaged = (rRemixOn.v2.lowOverlapMax > 0.10 || rRemixOn.v2.voiceMaskMax > 0.10) && rRemixOn.avgDlg > 0.35;
+  check(
+    "19. Neural v2 Spectral De-Masker & 225 Hz Anti-Mud (engages on Voice+Bass+Music, preserves Solo Voice)",
+    remixEngaged && soloDeltaDb < 0.25 && rRemixOff.avgDlg > 0.35,
+    `lowOvMax=${rRemixOn.v2.lowOverlapMax.toFixed(3)} vocMaskMax=${rRemixOn.v2.voiceMaskMax.toFixed(3)} dlg=${rRemixOn.avgDlg.toFixed(3)} soloDelta=${soloDeltaDb.toFixed(3)}dB`,
   );
 }
 

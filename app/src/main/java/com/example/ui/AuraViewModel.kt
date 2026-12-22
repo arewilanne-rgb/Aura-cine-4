@@ -944,6 +944,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             calSubImpact = 1.00f,
         )
     }
+    fun setNeuralBassDepth(value: Float) = updateSettings {
+        it.copy(neuralBassDepth = value.coerceIn(0.0f, 1.50f))
+    }
+    fun setNeuralVoiceRemix(value: Float) = updateSettings {
+        it.copy(neuralVoiceRemix = value.coerceIn(0.0f, 1.50f))
+    }
+    fun resetNeuralRemix() = updateSettings {
+        it.copy(neuralBassDepth = 1.00f, neuralVoiceRemix = 1.00f)
+    }
     fun setEnhance(level: Int) = updateSettings { it.copy(enhance = level.coerceIn(0, 2)) }
     fun setBright(level: Int) = updateSettings { it.copy(bright = level.coerceIn(0, 2)) }
     fun setSubtitleScale(scale: Int) = updateSettings { it.copy(subtitleScale = scale.coerceIn(0, 2)) }

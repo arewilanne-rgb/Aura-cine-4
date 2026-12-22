@@ -27,8 +27,11 @@ const MODULES = [
   "app/src/main/assets/aura/05-hud-and-shield.js",
 ];
 
+const filterArg = process.argv.find((a) => a.startsWith("--filter="));
+const testFilter = filterArg ? new RegExp(filterArg.slice("--filter=".length), "i") : null;
 let passed = 0;
 function test(name, fn) {
+  if (testFilter && !testFilter.test(name)) return;
   try {
     fn();
     passed++;
@@ -2224,10 +2227,226 @@ test("Shared dsp-constants.json matches TraverseeImmersionWorklet.TUNING (Option
   assert.strictEqual(T.microAtt.maxGain, l1.microAttMaxGain, "microAtt.maxGain mismatch");
   assert.strictEqual(T.microAtt.decSec * 1000, l1.microAttDecayMs, "microAtt.decSec mismatch");
   assert.strictEqual(T.s8uEq.midDb, l5.s8uWarmMidDb, "s8uEq.midDb mismatch");
+  assert.strictEqual(T.floor.softVocLiftMaxDb, l1.softVocLiftMaxDb, "floor.softVocLiftMaxDb mismatch");
+  assert.strictEqual(T.abMatch.quietReliefMax, spec.loops.L6_bs1770Match.quietReliefMax, "abMatch.quietReliefMax mismatch");
   const proc = new Cls();
   assert.strictEqual(proc.fdnPreTap, Math.round((l5.fdnPreDelayMs / 1000) * 48000), "fdnPreTap mismatch");
   const expectedFastAlpha = 1 - Math.exp(-1 / ((spec.loops.L7_headroomAndFatigue.limFastRelMs / 1000) * 48000));
   assert.ok(Math.abs(proc.aLimFinFast - expectedFastAlpha) < 1e-9, "aLimFinFast mismatch");
+});
+
+// 38. Sequential drama voice consistency (Loud Music -> Warm Male -> Soft Female + Tonal Strings -> Soft Breathy Female)
+test("38. Soft-voice consistency lift, light-underscore dialogue lock & BS.1770 quiet relief work in Next with strict v66 & silence isolation", () => {
+  const Cls = loadWorkletClass();
+  const segLen = Math.floor(FS * 1.4);
+  const total = segLen * 4;
+  const sL = new Float32Array(total);
+  const sR = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const t = i / FS;
+    const seg = Math.floor(i / segLen);
+    if (seg === 0) {
+      const env = 0.8 + 0.2 * Math.sin(2 * Math.PI * 2.2 * t);
+      sL[i] = env * (0.14 * Math.sin(2 * Math.PI * 110 * t) + 0.12 * Math.sin(2 * Math.PI * 330 * t + 0.5) + 0.08 * Math.sin(2 * Math.PI * 660 * t + 1.2) + 0.05 * Math.sin(2 * Math.PI * 1320 * t));
+      sR[i] = env * (0.14 * Math.sin(2 * Math.PI * 110 * t + 0.4) + 0.12 * Math.sin(2 * Math.PI * 330 * t + 2.1) + 0.08 * Math.sin(2 * Math.PI * 660 * t + 2.6) + 0.05 * Math.sin(2 * Math.PI * 1320 * t + 1.7));
+    } else if (seg === 1) {
+      const syll = Math.max(0, Math.sin(2 * Math.PI * 3.8 * t));
+      const v = (0.08 + 0.92 * syll * syll) * 0.095 * (0.55 * Math.sin(2 * Math.PI * 125 * t) + 0.45 * Math.sin(2 * Math.PI * 250 * t) + 0.30 * Math.sin(2 * Math.PI * 500 * t) + 0.22 * Math.sin(2 * Math.PI * 1250 * t) + 0.14 * Math.sin(2 * Math.PI * 2250 * t));
+      sL[i] = v;
+      sR[i] = v;
+    } else if (seg === 2) {
+      const syll = Math.max(0, Math.sin(2 * Math.PI * 4.2 * t));
+      const v = (0.06 + 0.94 * syll * syll) * 0.030 * (0.45 * Math.sin(2 * Math.PI * 230 * t) + 0.42 * Math.sin(2 * Math.PI * 460 * t) + 0.35 * Math.sin(2 * Math.PI * 920 * t) + 0.28 * Math.sin(2 * Math.PI * 1840 * t) + 0.20 * Math.sin(2 * Math.PI * 2760 * t));
+      sL[i] = v + 0.011 * Math.sin(2 * Math.PI * 330 * t) + 0.006 * Math.sin(2 * Math.PI * 880 * t + 0.4);
+      sR[i] = v + 0.011 * Math.sin(2 * Math.PI * 330 * t + 1.4) + 0.006 * Math.sin(2 * Math.PI * 880 * t + 1.9);
+    } else {
+      const syll = Math.max(0, Math.sin(2 * Math.PI * 4.0 * t));
+      const v = (0.05 + 0.95 * syll * syll) * 0.022 * (0.42 * Math.sin(2 * Math.PI * 245 * t) + 0.38 * Math.sin(2 * Math.PI * 490 * t) + 0.30 * Math.sin(2 * Math.PI * 1470 * t) + 0.24 * Math.sin(2 * Math.PI * 2695 * t));
+      sL[i] = v;
+      sR[i] = v;
+    }
+  }
+  const params = {
+    immersion: new Float32Array([0.75]),
+    voice: new Float32Array([0.55]),
+    bloom: new Float32Array([0.70]),
+    reflections: new Float32Array([0.14]),
+    subBody: new Float32Array([0.22]),
+    speakerMode: new Float32Array([1]),
+    dolby20: new Float32Array([0]),
+    volNorm: new Float32Array([0.6]),
+    lookMode: new Float32Array([0]),
+  };
+  const runDrama = (mode) => {
+    const p = new Cls();
+    p.port.onmessage({ data: { cal: { mode }, abMatch: true } });
+    const oL = new Float32Array(total);
+    const oR = new Float32Array(total);
+    const dlg = [0, 0, 0, 0];
+    const lift = [0, 0, 0, 0];
+    const abR = [0, 0, 0, 0];
+    const nb = [0, 0, 0, 0];
+    for (let i = 0; i < total; i += 128) {
+      const seg = Math.floor(i / segLen);
+      p.process([[sL.subarray(i, i + 128), sR.subarray(i, i + 128)]], [[oL.subarray(i, i + 128), oR.subarray(i, i + 128)]], params);
+      if (i - seg * segLen >= FS * 0.45) {
+        dlg[seg] += p.dlgConf || 0;
+        lift[seg] += p.softVocLiftDb || 0;
+        abR[seg] += p.abQuietRelief || 0;
+        nb[seg]++;
+      }
+    }
+    const deltaDb = [0, 1, 2, 3].map((s) => {
+      let eI = 0;
+      let eO = 0;
+      const a = s * segLen + Math.floor(FS * 0.45);
+      const b = (s + 1) * segLen;
+      for (let i = a; i < b; i++) {
+        eI += 0.5 * (sL[i] * sL[i] + sR[i] * sR[i]);
+        eO += 0.5 * (oL[i] * oL[i] + oR[i] * oR[i]);
+      }
+      return 10 * Math.log10((eO + 1e-12) / (eI + 1e-12));
+    });
+    return {
+      deltaDb,
+      dlg: dlg.map((v, s) => v / nb[s]),
+      lift: lift.map((v, s) => v / nb[s]),
+      abR: abR.map((v, s) => v / nb[s]),
+    };
+  };
+
+  const r = runDrama("next");
+  assert.ok(
+    r.lift[0] < 0.05 && r.abR[0] < 0.05,
+    `next: wide music must not trigger softVocLift (${r.lift[0].toFixed(3)}) or abQuietRelief (${r.abR[0].toFixed(3)})`
+  );
+  assert.ok(
+    r.dlg[1] >= 0.45,
+    `next: warm baritone male dialogue must lock cleanly (dlg=${r.dlg[1].toFixed(2)})`
+  );
+  assert.ok(
+    r.deltaDb[2] >= 0.8 && r.dlg[2] >= 0.50 && r.lift[2] >= 0.50 && r.abR[2] >= 0.45,
+    `next: soft female over tonal strings must stay lifted & relieved (delta=${r.deltaDb[2].toFixed(2)}dB, dlg=${r.dlg[2].toFixed(2)}, lift=${r.lift[2].toFixed(2)}dB, abRel=${r.abR[2].toFixed(2)})`
+  );
+  assert.ok(
+    r.deltaDb[3] >= 1.2 && r.dlg[3] >= 0.65,
+    `next: soft breathy female must stay consistent after loud music (delta=${r.deltaDb[3].toFixed(2)}dB, dlg=${r.dlg[3].toFixed(2)})`
+  );
+
+  const rV66 = runDrama("v66");
+  assert.ok(
+    rV66.lift.every((v) => v === 0) && rV66.abR.every((v) => v === 0),
+    `v66: strict isolation requires zero softVocLift & zero abQuietRelief`
+  );
+
+  // Silence isolation (-66 dBFS black silence must keep softVocLiftDb === 0 and abQuietRelief === 0)
+  const nSil = Math.floor(FS * 0.5);
+  const sil = new Float32Array(nSil);
+  for (let i = 0; i < nSil; i++) sil[i] = 0.0005 * Math.sin((2 * Math.PI * 300 * i) / FS);
+  const resSil = runWorklet({ inL: sil, inR: sil, calMode: "next", speakerMode: 1, abMatch: true });
+  assert.ok(
+    resSil.proc.softVocLiftDb < 1e-4 && resSil.proc.abQuietRelief < 1e-4,
+    `Black silence must freeze softVocLift (${resSil.proc.softVocLiftDb}) and abQuietRelief (${resSil.proc.abQuietRelief})`
+  );
+});
+
+// 42. Neural Engine v2 (Clean Deep Tablet Bass, Spectral De-Masker, Bridge Forwarding & 2.0 s Minimalist Fullscreen HUD)
+test("42. Neural Engine v2 forwards remix controls, lifts clean tablet bass with 0.00e+0 v66 isolation, and enforces 2.0 s fullscreen HUD", () => {
+  const bridgeSrc = moduleSources[0];
+  const graphSrc = moduleSources[3];
+  const hudSrc = moduleSources[4];
+
+  assert.ok(
+    bridgeSrc.includes("settings.neuralBassDepth") && bridgeSrc.includes("settings.neuralVoiceRemix"),
+    "01-bridge-core.js must track neuralBassDepth and neuralVoiceRemix in calWizSig"
+  );
+  assert.ok(
+    hudSrc.includes("neuralBassDepth: nBassDepthVal") &&
+      hudSrc.includes("neuralVoiceRemix: nVoiceRemixVal") &&
+      hudSrc.includes("FS_HUD_AUTO_HIDE_MS = 2000") &&
+      hudSrc.includes("wakeFullscreenHud") &&
+      hudSrc.includes('bridge.report("openStudio", "1")'),
+    "05-hud-and-shield.js must forward Neural v2 controls and implement 2.0 s fullscreen HUD auto-hide with Studio wake"
+  );
+  assert.ok(
+    graphSrc.includes("isCinemaFullscreen") && graphSrc.includes("applyFullscreenHudVisibility"),
+    "04-audio-graph.js refreshTrackingBadge must honor minimalist fullscreen HUD visibility"
+  );
+
+  // Verify Clean Deep Tablet Bass lift at 78 Hz on speakers while keeping 38 Hz excursion guarded & v66/current bit-identical
+  const n = Math.floor(FS * 1.2);
+  const st = Math.floor(FS * 0.4);
+  const subL = new Float32Array(n);
+  const subR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const s = 0.24 * Math.sin(2 * Math.PI * 78 * t) + 0.08 * Math.sin(2 * Math.PI * 117 * t);
+    subL[i] = s;
+    subR[i] = s;
+  }
+
+  const runV2 = (mode, neuralBassDepth, neuralVoiceRemix) => {
+    const Cls = loadWorkletClass();
+    const p = new Cls();
+    p.port.onmessage({
+      data: {
+        cal: { mode },
+        abMatch: false,
+        s8uCal: false,
+        neuralBassDepth,
+        neuralVoiceRemix,
+      },
+    });
+    const outL = new Float32Array(n);
+    const outR = new Float32Array(n);
+    const params = {
+      immersion: new Float32Array([0.7]),
+      voice: new Float32Array([0.6]),
+      bloom: new Float32Array([0.6]),
+      reflections: new Float32Array([0.16]),
+      subBody: new Float32Array([0.24]),
+      speakerMode: new Float32Array([1]),
+      dolby20: new Float32Array([0]),
+      volNorm: new Float32Array([0.6]),
+      lookMode: new Float32Array([0]),
+    };
+    for (let off = 0; off + 128 <= n; off += 128) {
+      const oL = new Float32Array(128);
+      const oR = new Float32Array(128);
+      p.process([[subL.subarray(off, off + 128), subR.subarray(off, off + 128)]], [[oL, oR]], params);
+      outL.set(oL, off);
+      outR.set(oR, off);
+    }
+    return { outL, outR, p };
+  };
+
+  const magDb = (buf, hz) => {
+    let re = 0, im = 0;
+    for (let i = st; i < n; i++) {
+      const a = (2 * Math.PI * hz * i) / FS;
+      re += buf[i] * Math.cos(a);
+      im += buf[i] * Math.sin(a);
+    }
+    return 20 * Math.log10((2 * Math.hypot(re, im)) / (n - st) + 1e-12);
+  };
+
+  const offRes = runV2("next", 0.0, 1.0);
+  const onRes = runV2("next", 1.25, 1.0);
+  const liftDb = magDb(onRes.outL, 78) - magDb(offRes.outL, 78);
+  assert.ok(
+    liftDb >= 0.45 && liftDb <= 3.6,
+    `Expected Neural v2 Clean Deep Tablet Bass to lift 78 Hz cleanly by +0.45..+3.6 dB, got ${liftDb.toFixed(2)} dB`
+  );
+
+  for (const refMode of ["v66", "current"]) {
+    const r0 = runV2(refMode, 0.0, 0.0);
+    const r1 = runV2(refMode, 1.5, 1.5);
+    let maxDiff = 0;
+    for (let i = 0; i < n; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs(r0.outL[i] - r1.outL[i]), Math.abs(r0.outR[i] - r1.outR[i]));
+    }
+    assert.strictEqual(maxDiff, 0, `${refMode} must remain strictly 0.00e+0 regardless of Neural v2 controls`);
+  }
 });
 
 console.log(`\nCompleted: ${passed} tests passed.\n`);

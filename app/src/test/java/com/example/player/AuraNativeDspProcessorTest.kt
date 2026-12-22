@@ -3651,6 +3651,151 @@ class AuraNativeDspProcessorTest {
         assertTrue("Expected quiet-room acoustic micro-attack > 0.25 in NEXT ($ktMaNext) and 0 on V66 ($ktMaV66)", ktMaNext > 0.25 && ktMaV66 == 0.0)
         assertTrue("Pure 225 Hz sine must keep lastMicroAttEnv near 0 (${cPure.vocalPlane.lastMicroAttEnv})", cPure.vocalPlane.lastMicroAttEnv < 1e-3)
     }
+
+    @Test
+    fun softVoiceConsistencyAndQuietDialogueReliefHoldWithStrictModeIsolation() {
+        // 1. Direct DspChain check: quiet syllabic female voice lifts cleanly in NEXT/CUSTOM,
+        //    stays 0.0 on pure unmodulated 1 kHz sine, black silence (-66 dBFS), wide music, and V66/CURRENT.
+        fun runSoftChain(mode: AuraCalMode, signalType: String): Double {
+            val ch = com.example.player.dsp.DspChain().apply { prepare(sampleRate.toDouble()) }
+            ch.frame.apply {
+                calMode = mode
+                modeIdx = mode.index
+                isNextOrCustom = mode == AuraCalMode.NEXT || mode == AuraCalMode.CUSTOM
+                isV66 = mode == AuraCalMode.V66
+                midGainSm = 1.0
+                lookOutGainLinSm = 1.0
+                abGainLinSm = 1.0
+                wetSmooth = 1.0
+                voiceChestSpanDb = 2.0
+            }
+            val frames = (sampleRate * 2.0).toInt()
+            var avgLift = 0.0
+            var count = 0
+            for (n in 0 until frames) {
+                val t = n.toDouble() / sampleRate
+                val (l, r) = when (signalType) {
+                    "soft_fem" -> {
+                        val syll = maxOf(0.0, sin(2.0 * PI * 4.0 * t))
+                        val env = 0.05 + 0.95 * syll * syll
+                        val v = env * 0.028 * (
+                            0.45 * sin(2.0 * PI * 235.0 * t) +
+                                0.40 * sin(2.0 * PI * 470.0 * t) +
+                                0.34 * sin(2.0 * PI * 940.0 * t) +
+                                0.26 * sin(2.0 * PI * 1880.0 * t) +
+                                0.18 * sin(2.0 * PI * 2820.0 * t)
+                            )
+                        v to v
+                    }
+                    "pure_1k" -> {
+                        val s = 0.025 * sin(2.0 * PI * 1000.0 * t)
+                        s to s
+                    }
+                    "silence" -> {
+                        val s = 0.0004 * sin(2.0 * PI * 300.0 * t)
+                        s to s
+                    }
+                    else -> { // wide music
+                        val lSig = 0.14 * sin(2.0 * PI * 110.0 * t) + 0.12 * sin(2.0 * PI * 330.0 * t + 0.5) + 0.08 * sin(2.0 * PI * 660.0 * t + 1.2)
+                        val rSig = 0.14 * sin(2.0 * PI * 110.0 * t + 0.4) + 0.12 * sin(2.0 * PI * 330.0 * t + 2.1) + 0.08 * sin(2.0 * PI * 660.0 * t + 2.6)
+                        lSig to rSig
+                    }
+                }
+                ch.processSample(l, r, 1.0, 1.0, 0.6, false)
+                if (n >= (sampleRate * 0.8).toInt()) {
+                    avgLift += ch.frame.softVocLiftDb
+                    count++
+                }
+            }
+            return avgLift / count.coerceAtLeast(1)
+        }
+
+        val liftNextSoft = runSoftChain(AuraCalMode.NEXT, "soft_fem")
+        val liftCustomSoft = runSoftChain(AuraCalMode.CUSTOM, "soft_fem")
+        val liftNextPure1k = runSoftChain(AuraCalMode.NEXT, "pure_1k")
+        val liftNextSilence = runSoftChain(AuraCalMode.NEXT, "silence")
+        val liftNextMusic = runSoftChain(AuraCalMode.NEXT, "wide_music")
+        val liftV66Soft = runSoftChain(AuraCalMode.V66, "soft_fem")
+        val liftCurrentSoft = runSoftChain(AuraCalMode.CURRENT, "soft_fem")
+
+        assertTrue("NEXT must lift quiet syllabic female voice >= +0.8 dB (got $liftNextSoft dB)", liftNextSoft >= 0.8)
+        assertTrue("CUSTOM must lift quiet syllabic female voice >= +0.8 dB (got $liftCustomSoft dB)", liftCustomSoft >= 0.8)
+        assertTrue("Pure 1 kHz unmodulated sine must stay invariant (< 0.05 dB, got $liftNextPure1k)", liftNextPure1k < 0.05)
+        assertTrue("Black silence (-66 dBFS) must keep softVocLiftDb < 1e-3 (got $liftNextSilence)", liftNextSilence < 1e-3)
+        assertTrue("Wide stereo music must keep softVocLiftDb < 0.05 dB (got $liftNextMusic)", liftNextMusic < 0.05)
+        assertEquals("V66 strict isolation requires softVocLiftDb == 0.0", 0.0, liftV66Soft, 1e-12)
+        assertEquals("CURRENT strict isolation requires softVocLiftDb == 0.0", 0.0, liftCurrentSoft, 1e-12)
+
+        // 2. End-to-end sequential drama through AuraNativeDspProcessor with BS.1770 A/B match enabled:
+        //    Loud Wide Music -> Soft Female over Light Strings -> Soft Breathy Female
+        val segFrames = sampleRate * 2
+        val totalFrames = segFrames * 3
+        val dramaIn = FloatArray(totalFrames * 2)
+        for (n in 0 until totalFrames) {
+            val t = n.toDouble() / sampleRate
+            val seg = n / segFrames
+            val (l, r) = when (seg) {
+                0 -> {
+                    val lSig = 0.16 * sin(2.0 * PI * 110.0 * t) + 0.14 * sin(2.0 * PI * 330.0 * t + 0.5) + 0.09 * sin(2.0 * PI * 660.0 * t + 1.2)
+                    val rSig = 0.16 * sin(2.0 * PI * 110.0 * t + 0.4) + 0.14 * sin(2.0 * PI * 330.0 * t + 2.1) + 0.09 * sin(2.0 * PI * 660.0 * t + 2.6)
+                    lSig to rSig
+                }
+                1 -> {
+                    val syll = maxOf(0.0, sin(2.0 * PI * 4.2 * t))
+                    val v = (0.06 + 0.94 * syll * syll) * 0.032 * (
+                        0.45 * sin(2.0 * PI * 230.0 * t) +
+                            0.42 * sin(2.0 * PI * 460.0 * t) +
+                            0.35 * sin(2.0 * PI * 920.0 * t) +
+                            0.28 * sin(2.0 * PI * 1840.0 * t) +
+                            0.20 * sin(2.0 * PI * 2760.0 * t)
+                        )
+                    val sL = 0.010 * sin(2.0 * PI * 330.0 * t) + 0.005 * sin(2.0 * PI * 880.0 * t + 0.4)
+                    val sR = 0.010 * sin(2.0 * PI * 330.0 * t + 1.4) + 0.005 * sin(2.0 * PI * 880.0 * t + 1.9)
+                    (v + sL) to (v + sR)
+                }
+                else -> {
+                    val syll = maxOf(0.0, sin(2.0 * PI * 4.0 * t))
+                    val v = (0.05 + 0.95 * syll * syll) * 0.024 * (
+                        0.42 * sin(2.0 * PI * 245.0 * t) +
+                            0.38 * sin(2.0 * PI * 490.0 * t) +
+                            0.30 * sin(2.0 * PI * 1470.0 * t) +
+                            0.24 * sin(2.0 * PI * 2695.0 * t)
+                        )
+                    v to v
+                }
+            }
+            dramaIn[n * 2] = l.toFloat()
+            dramaIn[n * 2 + 1] = r.toFloat()
+        }
+
+        for (mode in listOf(AuraCalMode.NEXT, AuraCalMode.CUSTOM)) {
+            val out = runProcessorFloat(
+                AuraNativeDspProcessor.DspConfig(calMode = mode, abMatchEnabled = true, isExternalOutput = false),
+                dramaIn,
+            )
+            var maxPk = 0f
+            for (v in out) {
+                assertTrue("$mode drama output must be finite", v.isFinite())
+                if (abs(v) > maxPk) maxPk = abs(v)
+            }
+            val settle = (sampleRate * 0.6).toInt()
+            val femStrDelta = rmsDb(out, segFrames + settle, segFrames * 2) - rmsDb(dramaIn, segFrames + settle, segFrames * 2)
+            val femBrthDelta = rmsDb(out, segFrames * 2 + settle, totalFrames) - rmsDb(dramaIn, segFrames * 2 + settle, totalFrames)
+            assertTrue(
+                "$mode: soft female + strings after loud music must stay clearly lifted >= +1.2 dB (got $femStrDelta dB)",
+                femStrDelta >= 1.2,
+            )
+            assertTrue(
+                "$mode: soft breathy female after loud music must stay clearly lifted >= +1.0 dB (got $femBrthDelta dB)",
+                femBrthDelta >= 1.0,
+            )
+            assertTrue(
+                "$mode: soft voices must stay consistent with each other (|femStr - femBrth|=${abs(femStrDelta - femBrthDelta)} dB <= 2.0 dB)",
+                abs(femStrDelta - femBrthDelta) <= 2.0,
+            )
+            assertTrue("$mode drama output peak must respect <= 0.878 ceiling (max=$maxPk)", maxPk <= 0.878f)
+        }
+    }
 }
 
 

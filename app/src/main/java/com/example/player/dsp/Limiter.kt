@@ -157,6 +157,11 @@ class Limiter : DspStage {
     // BS.1770 integrated energies & A/B gain state
     private val refKPowerByMode = DoubleArray(4) { 1e-6 }
     private val procKPowerByMode = DoubleArray(4) { 1e-6 }
+    private var refInstPowerSmooth = 1e-6
+    private var refPwrAlpha = 0.00007
+    private var abQuietReliefSm = 0.0
+    private var abQuietAtkCtrl = 0.011
+    private var abQuietRelCtrl = 0.0038
     var abGainDbSmooth = 0.0
         private set
     var abGainLin = 1.0
@@ -269,10 +274,13 @@ class Limiter : DspStage {
         finLimRelSlow = 1.0 - exp(-1.0 / (sampleRateHz * l7.LIM_SLOW_REL_MS * 0.001))
         limHoldTransitionSamples = (sampleRateHz * l7.LIM_HOLD_TRANSITION_MS * 0.001).coerceAtLeast(16.0)
         kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
+        refPwrAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.300))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
         val ctrlRateHz = sampleRateHz / 64.0
         maxAbStepDbPerCtrl = l6.MAX_SLEW_DB_PER_SEC / ctrlRateHz
+        abQuietAtkCtrl = 1.0 - exp(-1.0 / (ctrlRateHz * l6.QUIET_RELIEF_ATK_SEC))
+        abQuietRelCtrl = 1.0 - exp(-1.0 / (ctrlRateHz * l6.QUIET_RELIEF_REL_SEC))
         dcPole = exp(-2.0 * PI * l7.DC_BLOCKER_HZ / sampleRateHz)
 
         // Configure 1.50 ms predictive lookahead ring buffer (72 samples @ 48 kHz, -25% algorithmic latency)
@@ -341,6 +349,8 @@ class Limiter : DspStage {
         dqHead = 0; dqTail = 0; laSampleCounter = 0L
         refKPowerByMode.fill(1e-6)
         procKPowerByMode.fill(1e-6)
+        refInstPowerSmooth = 1e-6
+        abQuietReliefSm = 0.0
         abGainDbSmooth = 0.0; abGainLin = 1.0
         inPkFast = 0.0; inPwrSlow = 1e-9; dirPwrSlow = 1e-9; ambPwrSlow = 1e-12
         outPkFast = 0.0; outPwrSlow = 1e-9
@@ -769,12 +779,22 @@ class Limiter : DspStage {
         val kProcR = kwHpfProc.processR(kwShelfProc.processR(outR))
 
         val refInstPower = 0.5 * (kRefL * kRefL + kRefR * kRefR)
+        if (frame.isNextOrCustom) {
+            refInstPowerSmooth += refPwrAlpha * (refInstPower - refInstPowerSmooth)
+        }
         val vManComp = if (frame.vBassDelta > 0.0) {
             l6.VOC_MAN_PWR_COMP * frame.vBassDelta * frame.vocGateSmooth
         } else {
             0.0
         }
-        val vAutoComp = if (frame.isNextOrCustom) l6.VOC_AUTO_PWR_COMP * frame.vocGateSmooth else 0.0
+        val vAutoComp = if (frame.isNextOrCustom) {
+            val neuralDemaskComp = 0.14 * frame.stemVoiceMasking *
+                frame.neuralVoiceRemix.coerceIn(0.0, 1.5) *
+                (1.0 - 0.85 * frame.musicPureScore)
+            (l6.VOC_AUTO_PWR_COMP + 0.14 * frame.softVocLiftDb) * frame.vocGateSmooth + neuralDemaskComp
+        } else {
+            0.0
+        }
         val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp)
         val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
@@ -891,13 +911,33 @@ class Limiter : DspStage {
                     abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
                 }
             }
+            // Relieve negative BS.1770 A/B pull-down on quiet active syllabic dialogue following louder scenes
+            val quietReliefTgt = if (!frame.abMatchLocked && abGainDbSmooth < 0.0) {
+                val refInstDb = 10.0 * log10(refInstPowerSmooth + 1e-12)
+                val refIntDb = 10.0 * log10(refKPowerByMode[modeIdx] + 1e-12)
+                val relQuiet = smoothStep(3.0, 10.0, refIntDb - refInstDb)
+                val absQuiet = 1.0 - smoothStep(-32.0, -25.5, refInstDb)
+                val dlgQuietCue = max(relQuiet, absQuiet) *
+                    frame.quietFloorGate *
+                    smoothStep(0.22, 0.55, frame.vocGateSmooth) *
+                    smoothStep(0.08, 0.24, frame.stftSyllabicMod) *
+                    (1.0 - 0.85 * frame.musicPureScore) *
+                    (1.0 - 0.70 * smoothStep(13.0, 17.5, frame.inCrestDbLive))
+                l6.QUIET_RELIEF_MAX * dlgQuietCue
+            } else {
+                0.0
+            }
+            val relAlpha = if (quietReliefTgt > abQuietReliefSm) abQuietAtkCtrl else abQuietRelCtrl
+            abQuietReliefSm += relAlpha * (quietReliefTgt - abQuietReliefSm)
+            val effAbDb = if (abGainDbSmooth < 0.0) abGainDbSmooth * (1.0 - abQuietReliefSm) else abGainDbSmooth
             val macroDb = if (!frame.abMatchLocked) frame.sfMacroGainDb else 0.0
-            abGainLin = 10.0.pow((abGainDbSmooth + macroDb) / 20.0)
+            abGainLin = 10.0.pow((effAbDb + macroDb) / 20.0)
         } else {
             if (!frame.abMatchLocked) {
                 val diff = -abGainDbSmooth
                 abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
             }
+            abQuietReliefSm = 0.0
             abGainLin = 1.0
         }
     }

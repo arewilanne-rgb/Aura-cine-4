@@ -3578,26 +3578,31 @@ pico.instantiate_detection_memory = function(size)
   catch (e) {}
   function refreshTrackingBadge() {
     if (!trackingBadge) return;
-    var collapsed = trackingPanelCollapsed;
-    var showPro = !collapsed && trackingProOpen;
+    var inFs = typeof isCinemaFullscreen === "function" && isCinemaFullscreen();
+    var collapsed = !inFs && trackingPanelCollapsed;
+    var showPro = !inFs && !collapsed && trackingProOpen;
     var toggleLabel = collapsed ? "Afficher la pilule Traversée audio" : "Réduire la pilule Traversée audio";
     trackingBadge.collapse.textContent = collapsed ? "‹" : "›";
     trackingBadge.collapse.title = toggleLabel;
     trackingBadge.collapse.setAttribute("aria-label", toggleLabel);
     trackingBadge.collapse.setAttribute("aria-expanded", String(!collapsed));
+    trackingBadge.collapse.hidden = inFs;
     const panel = trackingBadge;
     const mode = motionBadgeEntry?.mode() || "off";
     const track = trackingBadgeEntry?.wanted();
     const active = motionBadgeEntry ? mode !== "off" : !!track;
-    panel.switch.hidden = collapsed;
+    panel.switch.hidden = inFs || collapsed;
     panel.switch.textContent = (active ? "● " : "○ ") + "Traversée";
     panel.switch.setAttribute("aria-checked", String(active));
     panel.switch.setAttribute("aria-pressed", String(active));
     if (panel.abQuickBtn) {
       panel.abQuickBtn.hidden = collapsed;
     }
+    if (panel.studioBtn) {
+      panel.studioBtn.hidden = !inFs;
+    }
     if (panel.proBtn) {
-      panel.proBtn.hidden = collapsed;
+      panel.proBtn.hidden = inFs || collapsed;
       panel.proBtn.textContent = trackingProOpen ? "Pro ▴" : "Pro ▾";
       panel.proBtn.setAttribute("aria-expanded", String(trackingProOpen));
     }
@@ -3622,6 +3627,9 @@ pico.instantiate_detection_memory = function(size)
     }
     if (panel.syncCalUi) {
       panel.syncCalUi();
+    }
+    if (typeof applyFullscreenHudVisibility === "function") {
+      applyFullscreenHudVisibility();
     }
     motionBadgeEntry?.reportDetails(false);
   }

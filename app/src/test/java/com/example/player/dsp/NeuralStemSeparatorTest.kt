@@ -17,7 +17,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -251,7 +254,7 @@ class NeuralStemSeparatorTest {
 
         // Check expected ONNX graph signature strings inside the protobuf binary
         val ascii = String(bytes, Charsets.ISO_8859_1)
-        assertTrue("ONNX protobuf must declare AuraStemNetV1_CausalInt8 graph", ascii.contains("AuraStemNetV1_CausalInt8"))
+        assertTrue("ONNX protobuf must declare AuraStemNetV2_CausalInt8 graph", ascii.contains("AuraStemNetV2_CausalInt8"))
         assertTrue("ONNX protobuf must contain DequantizeLinear INT8 nodes", ascii.contains("DequantizeLinear"))
         assertTrue("ONNX protobuf must contain MatMul nodes", ascii.contains("MatMul"))
         assertTrue("ONNX protobuf must contain Softmax output node", ascii.contains("Softmax"))
@@ -817,6 +820,111 @@ class NeuralStemSeparatorTest {
         assertEquals("V66 must keep zero neural voice stem", 0f, procV66.lastStemVoice, 1e-7f)
         assertEquals("V66 must keep zero neural sfx stem", 0f, procV66.lastStemSfx, 1e-7f)
         assertEquals("V66 must keep zero neural amb stem", 0f, procV66.lastStemAmb, 1e-7f)
+    }
+
+    @Test
+    fun neuralV2CleanBassAndSpectralDemaskRemixerModulateSafelyWithStrictModeIsolation() {
+        val frames = (fs * 1.4).toInt()
+        val start = (fs * 0.45).toInt()
+
+        // 1. Musical clean bass signal (78 Hz + 117 Hz) for tablet speaker Clean Deep Bass verification
+        val bassBuf = FloatArray(frames * 2)
+        val exc38Buf = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val t = i.toDouble() / fs
+            val env = 0.72 + 0.28 * sin(2.0 * PI * 1.1 * t)
+            val b = (0.24 * env * (sin(2.0 * PI * 78.0 * t) + 0.35 * sin(2.0 * PI * 117.0 * t))).toFloat()
+            bassBuf[i * 2] = b
+            bassBuf[i * 2 + 1] = b
+            val e = (0.24 * sin(2.0 * PI * 38.0 * t)).toFloat()
+            exc38Buf[i * 2] = e
+            exc38Buf[i * 2 + 1] = e
+        }
+
+        fun toneMagDb(buf: FloatArray, freqHz: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            val count = frames - start
+            for (i in start until frames) {
+                val ang = 2.0 * PI * freqHz * i / fs
+                val x = buf[i * 2].toDouble()
+                re += x * cos(ang)
+                im += x * sin(ang)
+            }
+            val mag = 2.0 * hypot(re, im) / max(1, count)
+            return 20.0 * log10(mag + 1e-12)
+        }
+
+        val baseCfg = AuraNativeDspProcessor.DspConfig(
+            calMode = AuraCalMode.NEXT,
+            bass = 0.60f,
+            voice = 0.60f,
+            immersion = 0.65f,
+            abMatchEnabled = false,
+            tabS8UltraCalEnabled = false,
+            isExternalOutput = false,
+            isLandscape = true,
+        )
+        val (outBassOff, _) = runProcessor(baseCfg.copy(neuralBassDepth = 0.0f), bassBuf)
+        val (outBassOn, procBassOn) = runProcessor(baseCfg.copy(neuralBassDepth = 1.25f), bassBuf)
+        val bassLiftDb = toneMagDb(outBassOn, 78.0) - toneMagDb(outBassOff, 78.0)
+        assertTrue(
+            "Neural v2 Clean Deep Tablet Bass must lift 78 Hz cleanly on tablet speakers (+0.30..+3.5 dB, got $bassLiftDb dB)",
+            bassLiftDb in 0.30..3.5,
+        )
+        assertEquals("Neural v2 must add zero latency (72 samples @ 48 kHz)", 72, procBassOn.totalLatencySamples)
+
+        // 2. Zero sub-55 Hz speaker excursion boost at 38 Hz
+        val (outExcOff, _) = runProcessor(baseCfg.copy(neuralBassDepth = 0.0f), exc38Buf)
+        val (outExcOn, _) = runProcessor(baseCfg.copy(neuralBassDepth = 1.25f), exc38Buf)
+        val excDeltaDb = abs(toneMagDb(outExcOn, 38.0) - toneMagDb(outExcOff, 38.0))
+        assertTrue("38 Hz speaker excursion must stay tightly guarded (delta=$excDeltaDb dB)", excDeltaDb <= 0.15)
+
+        // 3. Voice + Bass + Music mix engages v2 spectral signals cleanly while preserving Solo Voice
+        val voiceBuf = genPureVoice(frames, gain = 0.22)
+        val musicBuf = genPureMusic(frames, gain = 0.18)
+        val mixBuf = FloatArray(frames * 2) { idx ->
+            (voiceBuf[idx] + 0.85f * musicBuf[idx] + 0.55f * bassBuf[idx]).coerceIn(-0.95f, 0.95f)
+        }
+        val stft = StftDialogueAnalyzer().apply { prepare(fs) }
+        var maxBassClean = 0.0
+        var maxOverlap = 0.0
+        var maxVoiceMask = 0.0
+        for (i in 0 until frames) {
+            stft.pushSample(
+                rawL = mixBuf[i * 2].toDouble(),
+                rawR = mixBuf[i * 2 + 1].toDouble(),
+                effPlaneSep = 1.0,
+                effAmb = 1.0,
+                voiceSetting = 0.65,
+                prevVocGateSmooth = 0.6,
+                reducedCpuTier = false,
+                sidechainOnly = true,
+            )
+            if (i >= start) {
+                maxBassClean = max(maxBassClean, stft.neuralSeparator.bassClean)
+                maxOverlap = max(maxOverlap, stft.neuralSeparator.lowOverlap)
+                maxVoiceMask = max(maxVoiceMask, stft.neuralSeparator.voiceMasking)
+            }
+        }
+        assertTrue(
+            "Voice+Bass+Music mix must activate v2 neural cues (bassClean=$maxBassClean, overlap=$maxOverlap, mask=$maxVoiceMask)",
+            maxOverlap > 0.10 || maxVoiceMask > 0.10,
+        )
+
+        val (outSoloOff, _) = runProcessor(baseCfg.copy(neuralVoiceRemix = 0.0f), voiceBuf)
+        val (outSoloOn, _) = runProcessor(baseCfg.copy(neuralVoiceRemix = 1.25f), voiceBuf)
+        val soloDeltaDb = abs(20.0 * log10((rms(outSoloOn, start, 0) + 1e-12) / (rms(outSoloOff, start, 0) + 1e-12)))
+        assertTrue("Solo voice must not be over-colored by neuralVoiceRemix (delta=$soloDeltaDb dB)", soloDeltaDb < 0.30)
+
+        // 4. Strict 0.00e+0 isolation on V66 and CURRENT regardless of neuralBassDepth / neuralVoiceRemix
+        for (refMode in listOf(AuraCalMode.V66, AuraCalMode.CURRENT)) {
+            val (r0, _) = runProcessor(baseCfg.copy(calMode = refMode, neuralBassDepth = 0.0f, neuralVoiceRemix = 0.0f), mixBuf)
+            val (r1, _) = runProcessor(baseCfg.copy(calMode = refMode, neuralBassDepth = 1.5f, neuralVoiceRemix = 1.5f), mixBuf)
+            var maxDiff = 0f
+            for (i in r0.indices) maxDiff = max(maxDiff, abs(r0[i] - r1[i]))
+            assertEquals("$refMode must remain bit-identical (0.00e+0) across Neural v2 controls", 0f, maxDiff, 0f)
+        }
     }
 
     private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray): Int {

@@ -55,6 +55,8 @@ class AuraPreferencesRepository(private val context: Context) {
         val CAL_PLANE_SEP = floatPreferencesKey("cal_plane_sep")
         val CAL_AMB_CLARITY = floatPreferencesKey("cal_amb_clarity")
         val CAL_SUB_IMPACT = floatPreferencesKey("cal_sub_impact")
+        val NEURAL_BASS_DEPTH = floatPreferencesKey("neural_bass_depth")
+        val NEURAL_VOICE_REMIX = floatPreferencesKey("neural_voice_remix")
         val AB_REF_MODE = stringPreferencesKey("ab_ref_mode")
         val AB_MATCH_ENABLED = booleanPreferencesKey("ab_match_enabled")
         val AB_MATCH_LOCKED = booleanPreferencesKey("ab_match_locked")
@@ -109,6 +111,8 @@ class AuraPreferencesRepository(private val context: Context) {
             calPlaneSep = (prefs[Keys.CAL_PLANE_SEP] ?: 1.00f).coerceIn(0.50f, 1.80f),
             calAmbClarity = (prefs[Keys.CAL_AMB_CLARITY] ?: 1.00f).coerceIn(0.50f, 1.80f),
             calSubImpact = (prefs[Keys.CAL_SUB_IMPACT] ?: 1.00f).coerceIn(0.50f, 1.80f),
+            neuralBassDepth = (prefs[Keys.NEURAL_BASS_DEPTH] ?: 1.00f).coerceIn(0.0f, 1.50f),
+            neuralVoiceRemix = (prefs[Keys.NEURAL_VOICE_REMIX] ?: 1.00f).coerceIn(0.0f, 1.50f),
             abRefMode = if (prefs[Keys.AB_REF_MODE] == AuraCalMode.CURRENT.wireValue) {
                 AuraCalMode.CURRENT
             } else {
@@ -174,6 +178,8 @@ class AuraPreferencesRepository(private val context: Context) {
             prefs[Keys.CAL_PLANE_SEP] = settings.calPlaneSep
             prefs[Keys.CAL_AMB_CLARITY] = settings.calAmbClarity
             prefs[Keys.CAL_SUB_IMPACT] = settings.calSubImpact
+            prefs[Keys.NEURAL_BASS_DEPTH] = settings.neuralBassDepth.coerceIn(0.0f, 1.50f)
+            prefs[Keys.NEURAL_VOICE_REMIX] = settings.neuralVoiceRemix.coerceIn(0.0f, 1.50f)
             prefs[Keys.AB_REF_MODE] = if (settings.abRefMode == AuraCalMode.CURRENT) {
                 AuraCalMode.CURRENT.wireValue
             } else {

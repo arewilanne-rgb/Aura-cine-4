@@ -117,6 +117,15 @@ object DspTuning {
         const val CHAR_CHEST_SLOPE_DB = 5.2
         const val CHAR_WARMTH_SLOPE_DB = 4.2
         const val CHAR_PRES_SLOPE_DB = 2.2
+
+        // Syllabic-speech-gated Soft-Voice Consistency Lift (Next/Custom only; 0.0 dB on V66/CURRENT, silence, pure tones & loud speech)
+        const val SOFT_VOC_LIFT_MAX_DB = 2.8
+        const val SOFT_VOC_PRES_MAX_DB = 0.85
+        const val SOFT_VOC_ENV_LO = 0.032
+        const val SOFT_VOC_ENV_HI = 0.105
+        const val SOFT_VOC_ATK_SEC = 0.055
+        const val SOFT_VOC_FAST_ATK_SEC = 0.022
+        const val SOFT_VOC_REL_SEC = 0.160
     }
 
     /**
@@ -403,6 +412,9 @@ object DspTuning {
         const val TARGET_MAX_DB = 2.2
         const val DEADBAND_DB = 0.25
         const val MAX_SLEW_DB_PER_SEC = 3.2
+        const val QUIET_RELIEF_MAX = 0.72
+        const val QUIET_RELIEF_ATK_SEC = 0.120
+        const val QUIET_RELIEF_REL_SEC = 0.350
     }
 
     /**
@@ -516,12 +528,12 @@ object DspTuning {
     }
 
     /**
-     * [LOOP 10] On-Device Real-Time AI 4-Stem Separation (`AuraStemNet-v1` INT8 on NPU/NNAPI; Next & Custom only).
+     * [LOOP 10] On-Device Real-Time AI 4-Stem Separation (`AuraStemNet-v2` GRU-64 INT8 on NPU/NNAPI; Next & Custom only).
      * Strictly 0.0 on frozen reference modes `V66` and `CURRENT`.
      * Routes 4 clean separated stems:
-     *  1. Pure Voice -> VocalPlane battle protection & dedicated micro-ER room anchor (0% FDN/music bleed)
-     *  2. Pure SFX -> Aggressive Dual-Band XTC & off-screen lateral reflections (0% voice/orchestra touch)
-     *  3. Pure Orchestra/Music -> 100% free stereo width, analog tape H2 grain & Dynamic Stage Bloom
+     *  1. Pure Voice -> VocalPlane battle protection, 1.65 kHz spoken de-masker & dedicated micro-ER room anchor (0% FDN/music bleed)
+     *  2. Pure SFX -> Aggressive Dual-Band XTC, clean tablet bass & off-screen lateral reflections (0% voice/orchestra touch)
+     *  3. Pure Orchestra/Music -> 100% free stereo width, clean tablet bass, analog tape H2 grain & Dynamic Stage Bloom
      *  4. Pure Ambience/Rain/Crowd -> Direct 8x8 Sylvester-Hadamard FDN & Blauert vertical overhead dome
      */
     object L10_Neural4Stem {
@@ -535,6 +547,18 @@ object DspTuning {
         const val MUSIC_STAGE_BLOOM_BOOST = 0.42
         const val AMB_FDN_ROUTE_BOOST = 0.52
         const val AMB_DOME_ROUTE_BOOST = 0.56
+        // Neural Engine v2: Clean Deep Tablet Bass (60-138 Hz), 225 Hz Overlap Anti-Mud & 1.65 kHz Spoken Voice De-Masker
+        const val CLEAN_BASS_HPF_HZ = 60.0
+        const val CLEAN_BASS_LPF_HZ = 138.0
+        const val CLEAN_BASS_FUND_GAIN = 0.15
+        const val CLEAN_BASS_H2_GAIN = 0.08
+        const val ANTI_MUD_HZ = 225.0
+        const val ANTI_MUD_Q = 1.35
+        const val ANTI_MUD_SIDE_CUT_MAX = 0.24
+        const val ANTI_MUD_MID_CUT_MAX = 0.09
+        const val VOICE_DEMASK_HZ = 1650.0
+        const val VOICE_DEMASK_Q = 1.15
+        const val VOICE_DEMASK_MAX_GAIN = 0.165
     }
 }
 
