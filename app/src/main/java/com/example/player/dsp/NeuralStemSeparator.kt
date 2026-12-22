@@ -116,6 +116,9 @@ class NeuralStemSeparator {
     var voiceMasking: Double = 0.0
         private set
 
+    // Zero-alloc stale-output guard (decays async masks smoothly to neutral if worker stalls > 6 hops)
+    private var staleHops = 0
+
     // Hop-rate smoothing coefficients (fast attack cuts neural reaction latency ~50-61%)
     private var aAtk = 0.45
     private var aRel = 0.19
@@ -235,6 +238,7 @@ class NeuralStemSeparator {
         bassClean = 0.0
         lowOverlap = 0.0
         voiceMasking = 0.0
+        staleHops = 0
         val newGen = resetGen.incrementAndGet()
         if (!workerRunning.get()) {
             // Safe to clear buffers directly when worker is not running
@@ -275,8 +279,12 @@ class NeuralStemSeparator {
             val mbOut = mailboxOut.get()
             if ((mbOut and DIRTY_BIT) != 0) {
                 audioOutReadSlot = mailboxOut.getAndSet(audioOutReadSlot) and SLOT_MASK
+                staleHops = 0
+            } else if (staleHops < 1000) {
+                staleHops++
             }
         } else {
+            staleHops = 0
             // Deterministic zero-alloc synchronous INT8 path (JVM tests / standalone DspChain)
             val rSlot = audioOutReadSlot
             val outMasks = outMaskSlots[rSlot]
@@ -294,7 +302,8 @@ class NeuralStemSeparator {
         val masks = outMaskSlots[rSlot]
         val posts = outPostSlots[rSlot]
 
-        val g = if (validGen) activeGate.coerceIn(0.0, 1.0) else 0.0
+        val staleAtten = if (staleHops > STALE_GRACE_HOPS) exp(-(staleHops - STALE_GRACE_HOPS) * 0.12) else 1.0
+        val g = if (validGen) activeGate.coerceIn(0.0, 1.0) * staleAtten else 0.0
         val tV = posts[0].toDouble() * g
         val tX = posts[1].toDouble() * g
         val tM = posts[2].toDouble() * g
@@ -486,5 +495,6 @@ class NeuralStemSeparator {
     companion object {
         private const val SLOT_MASK = 0x3
         private const val DIRTY_BIT = 0x4
+        private const val STALE_GRACE_HOPS = 6
     }
 }

@@ -44,11 +44,17 @@ class StreamAndMusicAnalyzer {
     private var aMusicUp = 0.0011
     private var aMusicDn = 0.0053
 
+    private var aRngRel = 0.000074
+    private var ctrlDtSec = 64.0 / 48000.0
+
     // StreamAdapt slow internal state
     private var sfConf = 0.0
+    private var sfActiveSec = 0.0
     private var sfVocObs = 0.0
     private var sfWidthObs = 0.0
     private var sfLufsSlow = -18.0
+    private var sfLufsMin = -18.0
+    private var sfLufsMax = -18.0
     private var sfCrestSlow = 12.0
     private var sfHarshSlow = 0.08
     private var sfWidthSlow = 0.25
@@ -82,6 +88,8 @@ class StreamAndMusicAnalyzer {
         aOutRel = 1.0 - exp(-dt / l8.OUT_REL_SEC)
         aPkAtk = 1.0 - exp(-dt / 0.035)
         aPkRel = 1.0 - exp(-dt / 12.0)
+        ctrlDtSec = dt
+        aRngRel = 1.0 - exp(-dt / 18.0)
         aMusicUp = 1.0 - exp(-dt / l9.RISE_TC_SEC)
         aMusicDn = 1.0 - exp(-dt / l9.FALL_TC_SEC)
         reset()
@@ -100,9 +108,12 @@ class StreamAndMusicAnalyzer {
         blkHarshSq = 0.0
         blkPk = 0.0
         sfConf = 0.0
+        sfActiveSec = 0.0
         sfVocObs = 0.0
         sfWidthObs = 0.0
         sfLufsSlow = -18.0
+        sfLufsMin = -18.0
+        sfLufsMax = -18.0
         sfCrestSlow = 12.0
         sfHarshSlow = 0.08
         sfWidthSlow = 0.25
@@ -223,12 +234,17 @@ class StreamAndMusicAnalyzer {
         if (totDb > l8.ACT_FLOOR_DB) {
             val lufsSample = (-0.691 + 10.0 * log10(meanTot + 1e-12)).coerceIn(-36.0, -4.0)
             val crestSample = frame.inCrestDbLive.coerceIn(3.5, 20.0)
-            if (sfConf < 1e-3) {
+            if (sfActiveSec < 0.25) {
                 sfLufsSlow = lufsSample
+                sfLufsMin = lufsSample
+                sfLufsMax = lufsSample
                 sfCrestSlow = crestSample
             } else {
                 sfLufsSlow += aLufs * (lufsSample - sfLufsSlow)
+                sfLufsMin += (if (lufsSample < sfLufsMin) aObs * 0.35 else aRngRel) * (lufsSample - sfLufsMin)
+                sfLufsMax += (if (lufsSample > sfLufsMax) aObs * 0.35 else aRngRel) * (lufsSample - sfLufsMax)
             }
+            sfActiveSec += ctrlDtSec
             sfConf = min(1.0, sfConf + aObs * (1.0 - sfConf))
 
             if (totDb > -36.0) {
@@ -261,7 +277,10 @@ class StreamAndMusicAnalyzer {
         val quietNeed = 1.0 - smoothStep(l8.LUFS_LO_FULL, l8.LUFS_LO_DEAD, sfLufsSlow)
         val headroomGuard = (1.0 - smoothStep(0.18, 0.36, sfPeakSlow)) * (1.0 - smoothStep(13.5, 17.5, sfCrestSlow))
         val loudNeed = smoothStep(l8.LUFS_HI_DEAD, l8.LUFS_HI_FULL, sfLufsSlow)
-        val tMacro = cW * l8.MACRO_MAX_DB * (quietNeed * headroomGuard - loudNeed)
+        val sfDynSpanDb = max(0.0, sfLufsMax - sfLufsMin)
+        val macroTimeW = smoothStep(3.0, 4.8, sfActiveSec)
+        val macroDynScale = 1.0 - smoothStep(4.0, 8.0, sfDynSpanDb)
+        val tMacro = cW * macroTimeW * macroDynScale * l8.MACRO_MAX_DB * (quietNeed * headroomGuard - loudNeed)
         val tHarsh = cW * smoothStep(0.18, 0.36, sfHarshSlow)
         val vocObsW = smoothStep(0.08, 0.55, sfVocObs)
         val tVoc = cW * vocObsW * (1.0 - smoothStep(0.16, 0.48, sfVocBrightSlow)) *

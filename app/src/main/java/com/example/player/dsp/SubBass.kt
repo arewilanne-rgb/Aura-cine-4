@@ -73,6 +73,7 @@ class SubBass : DspStage {
     private var subArticSlow = 0.0
     private var subArticEnv = 0.0
     private var excursionEnv = 0.0
+    private var cleanBassFundEnv = 0.0
     private var subFundEnv = 0.0
     private var midBassEnv = 0.0
     private var subLimGain = 1.0
@@ -179,7 +180,7 @@ class SubBass : DspStage {
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
         postImpactPeak = 0.0; subBreathDuck = 0.0
         subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0
-        excursionEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
+        excursionEnv = 0.0; cleanBassFundEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
         subLimGain = 1.0
     }
 
@@ -464,10 +465,14 @@ class SubBass : DspStage {
         // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz phase-coherent; strictly non-vocal Music/SFX, zero <48 Hz excursion)
         if (spkNext) {
             val cbFund = cleanBassLpf.process(cleanBassHpf1.process(frame.mid))
+            val absCbFund = abs(cbFund)
+            cleanBassFundEnv += (if (absCbFund > cleanBassFundEnv) excAtk else excRel) * (absCbFund - cleanBassFundEnv)
             val cbDepth = frame.neuralBassDepth.coerceIn(0.0, 1.5)
             if (frame.stemBassClean > 1e-3 && cbDepth > 1e-3) {
                 val l10 = DspTuning.L10_Neural4Stem
-                val excSafe = (1.0 - rumbleW) * (1.0 - smoothStep(0.065, 0.115, excursionEnv))
+                val cbInfraRatio = excursionEnv / (cleanBassFundEnv + 1e-6)
+                val cbFreqSafe = 1.0 - smoothStep(0.65, 0.95, cbInfraRatio)
+                val excSafe = (1.0 - rumbleW) * (1.0 - smoothStep(0.065, 0.115, excursionEnv)) * cbFreqSafe
                 val ovSafe = 1.0 - 0.55 * frame.stemLowOverlap
                 val nightSafe = if (frame.nightModeActive) 0.55 else 1.0
                 val widthSafe = 1.0 - 0.72 * frame.sfWidthBoost

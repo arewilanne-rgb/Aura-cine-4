@@ -919,8 +919,8 @@ class Limiter : DspStage {
                 val absQuiet = 1.0 - smoothStep(-32.0, -25.5, refInstDb)
                 val dlgQuietCue = max(relQuiet, absQuiet) *
                     frame.quietFloorGate *
-                    smoothStep(0.22, 0.55, frame.vocGateSmooth) *
-                    smoothStep(0.08, 0.24, frame.stftSyllabicMod) *
+                    smoothStep(0.20, 0.55, frame.vocGateSmooth) *
+                    smoothStep(0.04, 0.14, frame.stftSyllabicMod) *
                     (1.0 - 0.85 * frame.musicPureScore) *
                     (1.0 - 0.70 * smoothStep(13.0, 17.5, frame.inCrestDbLive))
                 l6.QUIET_RELIEF_MAX * dlgQuietCue
