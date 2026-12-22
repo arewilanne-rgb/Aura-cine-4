@@ -304,7 +304,8 @@ class SidePlane : DspStage {
             // [LOOP 10 v2] Neural 225 Hz overlap anti-mud pocket on Side (0.00 dB at 82 Hz & 0.00 dB on solo voice/music)
             val nmSig = neuralAntiMudBand.process(sideSpatial)
             val vRemix = frame.neuralVoiceRemix.coerceIn(0.0, 1.5)
-            val nmCut = (l10.ANTI_MUD_SIDE_CUT_MAX * frame.stemLowOverlap * vRemix).coerceAtMost(0.30)
+            val ovThr = smoothStep(0.18, 0.50, frame.stemLowOverlap)
+            val nmCut = (l10.ANTI_MUD_SIDE_CUT_MAX * ovThr * vRemix).coerceAtMost(0.30)
             if (nmCut > 1e-4) {
                 sideOut -= nmCut * nmSig
             }

@@ -74,6 +74,12 @@ class VocalPlane : DspStage {
     private var softVocAtk = 0.00038
     private var softVocFastAtk = 0.00095
     private var softVocRel = 0.00013
+    private var macroEnvAtk = 0.000046
+    private var macroEnvRel = 0.0000046
+    private var phraseEnvAtk = 0.000095
+    private var phraseEnvRel = 0.000046
+    private var macroSceneEnv = 0.0
+    private var phraseVocEnv = 0.0
     private var softVocLiftDbSm = 0.0
     private var softVocLiftGainSm = 1.0
     private var grainEnv = 0.0
@@ -129,6 +135,10 @@ class VocalPlane : DspStage {
         softVocAtk = 1.0 - exp(-1.0 / (sampleRateHz * l1.SOFT_VOC_ATK_SEC))
         softVocFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * l1.SOFT_VOC_FAST_ATK_SEC))
         softVocRel = 1.0 - exp(-1.0 / (sampleRateHz * l1.SOFT_VOC_REL_SEC))
+        macroEnvAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.450))
+        macroEnvRel = 1.0 - exp(-1.0 / (sampleRateHz * 4.500))
+        phraseEnvAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.220))
+        phraseEnvRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.450))
         midSpeechBand.setBandPass(sampleRateHz, l1.SPEECH_BP_HZ, l1.SPEECH_BP_Q)
         midVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
         sideVocalRefHp.setHighPass(sampleRateHz, l1.SPEECH_HPF_HZ, 0.7071)
@@ -184,6 +194,8 @@ class VocalPlane : DspStage {
         sceneIntimacy = 0.0
         sceneCrescendo = 0.0
         charLevelGainSm = 1.0
+        macroSceneEnv = 0.0
+        phraseVocEnv = 0.0
         softVocLiftDbSm = 0.0
         softVocLiftGainSm = 1.0
         grainEnv = 0.0
@@ -538,13 +550,15 @@ class VocalPlane : DspStage {
             val midMudSig = neuralMidAntiMud.process(midOut)
             val dmSig = neuralVoiceDemask.process(midOut)
             if (vRemix > 1e-3) {
+                val ovThr = smoothStep(0.18, 0.50, frame.stemLowOverlap)
                 val soloVoiceKeep = 1.0 - 0.80 * (frame.stemVoice * (1.0 - 0.70 * frame.stemMusic))
-                val midMudCut = (l10.ANTI_MUD_MID_CUT_MAX * frame.stemLowOverlap * vRemix * soloVoiceKeep)
+                val midMudCut = (l10.ANTI_MUD_MID_CUT_MAX * ovThr * vRemix * soloVoiceKeep)
                     .coerceAtMost(0.12)
                 if (midMudCut > 1e-4) {
                     midOut -= midMudCut * midMudSig
                 }
-                val spokenGate = smoothStep(0.06, 0.22, frame.stftSyllabicMod) *
+                val nsSpeechBackup = 0.72 * frame.stemVoice * (1.0 - 0.80 * frame.musicPureScore)
+                val spokenGate = max(smoothStep(0.06, 0.22, frame.stftSyllabicMod), nsSpeechBackup) *
                     (1.0 - 0.85 * frame.musicPureScore) *
                     frame.quietFloorGate
                 val tensionSafe = 1.0 - 0.85 * (tensionDuckSm / l1.TENSION_GUARD_MAX_CUT).coerceIn(0.0, 1.0)
@@ -587,13 +601,22 @@ class VocalPlane : DspStage {
         // Syllabic-speech-gated Soft-Voice Consistency Lift (Next/Custom only; strictly 0.0 dB on V66/CURRENT,
         // silence, unmodulated pure tones, pure music, risers, and loud dialogue)
         if (effNextOrCustom) {
+            val sceneAbs = max(absMidVoc, absSide)
+            if (sceneAbs > 0.003) {
+                macroSceneEnv += (if (sceneAbs > macroSceneEnv) macroEnvAtk else macroEnvRel) * (sceneAbs - macroSceneEnv)
+            }
+            phraseVocEnv += (if (absMidVoc > phraseVocEnv) phraseEnvAtk else phraseEnvRel) * (absMidVoc - phraseVocEnv)
             val softVocGate = smoothStep(0.18, 0.52, vocGate) *
                 smoothStep(0.08, 0.28, frame.stftSyllabicMod) *
                 frame.quietFloorGate *
                 (1.0 - 0.85 * frame.musicPureScore) *
                 frame.riserVeto *
                 (if (frame.isImpact) 0.25 else 1.0)
-            val softVocNeed = (1.0 - smoothStep(l1.SOFT_VOC_ENV_LO, l1.SOFT_VOC_ENV_HI, midEnvSlow)) *
+            val absSoftNeed = 1.0 - smoothStep(l1.SOFT_VOC_ENV_LO, l1.SOFT_VOC_ENV_HI, midEnvSlow)
+            val relSoftNeed = smoothStep(1.50, 3.00, macroSceneEnv / (phraseVocEnv + 1e-4)) *
+                (1.0 - smoothStep(0.075, 0.145, phraseVocEnv))
+            val softVocNeed = max(absSoftNeed, relSoftNeed) *
+                (1.0 - smoothStep(0.085, 0.155, phraseVocEnv)) *
                 (1.0 - 0.70 * smoothStep(13.0, 17.5, frame.inCrestDbLive))
             val softVocTgtDb = (l1.SOFT_VOC_LIFT_MAX_DB * softVocGate * softVocNeed)
                 .coerceIn(0.0, l1.SOFT_VOC_LIFT_MAX_DB)
@@ -606,6 +629,8 @@ class VocalPlane : DspStage {
             softVocLiftGainSm = if (softVocLiftDbSm > 1e-4) 10.0.pow(softVocLiftDbSm / 20.0) else 1.0
             frame.softVocLiftDb = softVocLiftDbSm
         } else {
+            macroSceneEnv *= 0.99
+            phraseVocEnv *= 0.99
             softVocLiftDbSm = 0.0
             softVocLiftGainSm = 1.0
             frame.softVocLiftDb = 0.0

@@ -704,7 +704,8 @@ class Spatial : DspStage {
 
             // Exact RMS-matched stereo decorrelated tap summation (+/-0.1 dB vs 4x4)
             // [LOOP 10] Stem 2 (Pure/Simultaneous SFX) -> lateral ER projection; Stem 4 (Pure/Simultaneous Ambience) -> direct 8x8 FDN routing
-            val ambFdnMul = 1.0 + l10.AMB_FDN_ROUTE_BOOST * ambDiffEff
+            val ambVocSoftGate = 1.0 - 0.52 * smoothStep(0.28, 0.72, max(voicePure, vocGate))
+            val ambFdnMul = (1.0 + l10.AMB_FDN_ROUTE_BOOST * ambDiffEff) * ambVocSoftGate
             val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2 + fdnLp4 + fdnLp6) * ambFdnMul
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3 + fdnLp5 + fdnLp7) * ambFdnMul
