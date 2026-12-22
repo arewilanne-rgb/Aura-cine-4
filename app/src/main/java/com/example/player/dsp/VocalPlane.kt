@@ -666,8 +666,16 @@ class VocalPlane : DspStage {
         } else {
             0.0
         }
-        val charPresDb = (frame.vBassDelta * l1.CHAR_PRES_SLOPE_DB * frame.vocGateSmooth + sfVoiceBoostDb + softVocPresDb)
+        val rawCharPresDb = (frame.vBassDelta * l1.CHAR_PRES_SLOPE_DB * frame.vocGateSmooth + sfVoiceBoostDb + softVocPresDb)
             .coerceIn(-1.8, 2.8)
+        val charPresDb = if (frame.isNextOrCustom && rawCharPresDb > 0.0) {
+            val baseUpperMidDb = (if (curV66ClarityDb.isNaN()) 0.0 else curV66ClarityDb).coerceAtLeast(0.0) +
+                (if (curPresenceDb.isNaN()) 0.0 else curPresenceDb).coerceAtLeast(0.0)
+            val remHeadroomDb = (6.2 - baseUpperMidDb).coerceAtLeast(0.0)
+            rawCharPresDb.coerceAtMost(remHeadroomDb)
+        } else {
+            rawCharPresDb
+        }
         val activeChestHz = if (frame.isNextOrCustom) l1.CHEST_HZ_NEXT else l1.CHEST_HZ
         val activeChestQ = if (frame.isNextOrCustom) l1.CHEST_Q_NEXT else l1.CHEST_Q
         val activeWarmthQ = if (frame.isNextOrCustom) l1.WARMTH_Q_NEXT else l1.WARMTH_Q

@@ -126,7 +126,7 @@ dependencies {
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
-  implementation(libs.onnxruntime.android)
+  // implementation(libs.onnxruntime.android) // Replaced by deterministic zero-alloc CausalStemNetInt8 (V11)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

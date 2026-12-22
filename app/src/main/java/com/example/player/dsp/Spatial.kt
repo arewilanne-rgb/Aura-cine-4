@@ -653,8 +653,10 @@ class Spatial : DspStage {
                 0.55 * max(frame.sceneIntimacy, vocGate * (1.0 - effMusicBloom))).coerceIn(0.0, 1.0)
             val dynFdnAirA = fdnAirLpMinA + fdnAirOpen * (fdnAirLpMaxA - fdnAirLpMinA)
             fdnAirLp += dynFdnAirA * (preDelayed - fdnAirLp)
+            if (fdnAirLp > -1e-20 && fdnAirLp < 1e-20) fdnAirLp = 0.0
             // 1-pole Schroeder all-pass input diffuser (g = 0.45) smooths transients before FDN injection
-            val diffY = -0.45 * fdnAirLp + fdnDiffX1 + 0.45 * fdnDiffY1
+            var diffY = -0.45 * fdnAirLp + fdnDiffX1 + 0.45 * fdnDiffY1
+            if (diffY > -1e-20 && diffY < 1e-20) diffY = 0.0
             fdnDiffX1 = fdnAirLp
             fdnDiffY1 = diffY
 
@@ -677,6 +679,14 @@ class Spatial : DspStage {
             fdnLp2 += lpA * (d2 - fdnLp2); fdnLp3 += lpA * (d3 - fdnLp3)
             fdnLp4 += lpA * (d4 - fdnLp4); fdnLp5 += lpA * (d5 - fdnLp5)
             fdnLp6 += lpA * (d6 - fdnLp6); fdnLp7 += lpA * (d7 - fdnLp7)
+            if (fdnLp0 > -1e-20 && fdnLp0 < 1e-20) fdnLp0 = 0.0
+            if (fdnLp1 > -1e-20 && fdnLp1 < 1e-20) fdnLp1 = 0.0
+            if (fdnLp2 > -1e-20 && fdnLp2 < 1e-20) fdnLp2 = 0.0
+            if (fdnLp3 > -1e-20 && fdnLp3 < 1e-20) fdnLp3 = 0.0
+            if (fdnLp4 > -1e-20 && fdnLp4 < 1e-20) fdnLp4 = 0.0
+            if (fdnLp5 > -1e-20 && fdnLp5 < 1e-20) fdnLp5 = 0.0
+            if (fdnLp6 > -1e-20 && fdnLp6 < 1e-20) fdnLp6 = 0.0
+            if (fdnLp7 > -1e-20 && fdnLp7 < 1e-20) fdnLp7 = 0.0
 
             // Fast 8-point orthogonal Sylvester-Hadamard butterfly (zero allocation, ||H/sqrt(8)||_2 == 1.0)
             val a0 = fdnLp0 + fdnLp1; val a1 = fdnLp0 - fdnLp1

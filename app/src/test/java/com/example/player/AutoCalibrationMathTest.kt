@@ -277,6 +277,36 @@ class AutoCalibrationMathTest {
     }
 
     @Test
+    fun internalMonoMicEnforcesSymmetricLowMidEqAndZeroHaasTrim() {
+        val chirp = AcousticRoomCalibrator.generateLogChirp()
+        val asymRec = synthesizeRoomRecording(chirp = chirp, directDelayL = 240, directDelayR = 244, reverbGain = 0.01)
+        val bqDip = com.example.player.dsp.MonoBiquad().apply {
+            setPeaking(AcousticRoomCalibrator.SAMPLE_RATE.toDouble(), 4200.0, 1.15, -9.0)
+        }
+        val filtered = asymRec.copyOf()
+        for (i in filtered.indices) {
+            filtered[i] = bqDip.process(filtered[i].toDouble()).toFloat()
+        }
+
+        val monoRes = AcousticRoomCalibrator.analyzeRecording(filtered, chirp, internalMonoMic = true)
+        val refRes = AcousticRoomCalibrator.analyzeRecording(filtered, chirp, internalMonoMic = false)
+
+        assertTrue("Internal mono mic calibration must succeed", monoRes.success)
+        assertEquals("Internal mono mic must never apply L/R gain trim", 0f, monoRes.lrGainTrimDb, 1e-4f)
+        assertEquals("Internal mono mic must never apply L/R Haas delay", 0f, monoRes.lrDelayMicros, 1e-4f)
+        assertEquals("Internal mono mic must enforce symmetric L/R EQ", monoRes.roomEqBandsDb, monoRes.roomEqBandsLeftDb)
+        assertEquals("Internal mono mic must enforce symmetric L/R EQ", monoRes.roomEqBandsDb, monoRes.roomEqBandsRightDb)
+        assertTrue(
+            "Internal mono mic must keep XTC trim strictly within [-18, +18] us (got ${monoRes.xtcCalOffsetUs})",
+            monoRes.xtcCalOffsetUs in -18f..18f,
+        )
+        assertTrue(
+            "Internal mono mic must attenuate 4.2 kHz boost vs full-band mode (mono=${monoRes.roomEqBandsDb[4]}, ref=${refRes.roomEqBandsDb[4]})",
+            abs(monoRes.roomEqBandsDb[4]) < abs(refRes.roomEqBandsDb[4]) * 0.5f,
+        )
+    }
+
+    @Test
     fun liveHeadPoseSmootherEnforcesDeadzoneEmaAndDarkSceneHold() {
         val smoother = LiveHeadTracker.HeadPoseSmoother(fallbackDistMeters = 0.55f)
 

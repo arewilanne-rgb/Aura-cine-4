@@ -36,9 +36,9 @@ class SubBass : DspStage {
     // [BOOST+ Piste 2] Psychoacoustic Cinema Punch (65-130 Hz transient body + 130-240 Hz even-harmonic peak)
     private val cinemaPunchBp = MonoBiquad()
     private val cinemaPunchH2Bp = MonoBiquad()
-    // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz, 4th-order <60 Hz excursion barrier, strictly non-vocal Music/SFX)
+    // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz; single 2nd-order HPF + 2nd-order LPF gives ~+20 deg net phase
+    // at 78 Hz for constructive parallel summation with mid, while excSafe gates <48 Hz excursion to 0 dB)
     private val cleanBassHpf1 = MonoBiquad()
-    private val cleanBassHpf2 = MonoBiquad()
     private val cleanBassLpf = MonoBiquad()
 
     private var sampleRateHz = 48000.0
@@ -118,7 +118,6 @@ class SubBass : DspStage {
         cinemaPunchH2Bp.setBandPass(sampleRateHz, l4.CINEMA_PUNCH_H2_BP_HZ, l4.CINEMA_PUNCH_H2_BP_Q)
         val l10 = DspTuning.L10_Neural4Stem
         cleanBassHpf1.setHighPass(sampleRateHz, l10.CLEAN_BASS_HPF_HZ, 0.7071)
-        cleanBassHpf2.setHighPass(sampleRateHz, l10.CLEAN_BASS_HPF_HZ, 0.7071)
         cleanBassLpf.setLowPass(sampleRateHz, l10.CLEAN_BASS_LPF_HZ, 0.7071)
         cpAtk = 1.0 - exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_ATK_MS * 0.001))
         cpDec = exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_DECAY_MS * 0.001))
@@ -173,7 +172,6 @@ class SubBass : DspStage {
         cinemaPunchBp.resetState()
         cinemaPunchH2Bp.resetState()
         cleanBassHpf1.resetState()
-        cleanBassHpf2.resetState()
         cleanBassLpf.resetState()
         cinemaPunchEnv = 0.0; cpSigEnv = 0.0; lastCinemaPunchEnv = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0

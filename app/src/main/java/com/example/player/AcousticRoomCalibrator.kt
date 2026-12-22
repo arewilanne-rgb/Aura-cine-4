@@ -394,6 +394,7 @@ class AcousticRoomCalibrator {
             recorded: FloatArray,
             chirp: FloatArray,
             sampleRate: Int = SAMPLE_RATE,
+            internalMonoMic: Boolean = false,
         ): AcousticMeasurementResult {
             val minNeeded = NOISE_WINDOW_SAMPLES + 5 * SLOT_SAMPLES
             if (recorded.size < minNeeded) {
@@ -486,10 +487,21 @@ class AcousticRoomCalibrator {
                 // Open low-reflection space -> slight positive XTC aperture trim
                 6.0 * (dryFactor - 0.5)
             }
-            val xtcTrimUs = (0.22 * lrAsymUs + boundaryTrimUs).coerceIn(-45.0, 45.0).toFloat()
+            val xtcTrimUs = if (internalMonoMic) {
+                // Built-in mono tablet mic is physically off-center: never inject fake Haas/ITD offset from L/R arrival delta
+                boundaryTrimUs.coerceIn(-18.0, 18.0).toFloat()
+            } else {
+                (0.22 * lrAsymUs + boundaryTrimUs).coerceIn(-45.0, 45.0).toFloat()
+            }
 
             // 5. Extract zero-fatigue 5-band Room Auto-EQ (140, 320, 750, 1800, 4200 Hz)
             // Normalized against the exact auto-correlation spectrum of the log chirp so 0 dB tilt error.
+            // With an off-axis internal mono tablet mic, attenuate >1 kHz weighting so voice timbre stays neutral.
+            val bandWeights = if (internalMonoMic) {
+                doubleArrayOf(1.0, 1.0, 1.0, 0.45, 0.25)
+            } else {
+                null
+            }
             val roomEqBands = extractRoomEqBands(
                 irL = irL,
                 peakL = stL.peakIndex,
@@ -499,11 +511,12 @@ class AcousticRoomCalibrator {
                 peakStereo = stStereo.peakIndex,
                 chirp = chirp,
                 sampleRate = sampleRate,
+                bandWeights = bandWeights,
             )
 
             // 5b. Independent L/R asymmetric Room Auto-EQ, gain trim (+/-2 dB), and micro-delay (+/-1.5 ms)
-            // Automatically falls back to symmetric EQ if per-channel SNR < 15 dB.
-            val asymAllowed = avgSnrDb >= 15.0 && stL.snrDb >= 15.0 && stR.snrDb >= 15.0
+            // Strictly disabled on the off-center built-in mono tablet mic (forces symmetric EQ & 0 Haas shift).
+            val asymAllowed = !internalMonoMic && avgSnrDb >= 15.0 && stL.snrDb >= 15.0 && stR.snrDb >= 15.0
             val roomEqLeft = if (asymAllowed) {
                 extractRoomEqBandsSingleChannel(irL, stL.peakIndex, chirp, sampleRate)
             } else {
@@ -566,6 +579,7 @@ class AcousticRoomCalibrator {
             peakStereo: Int,
             chirp: FloatArray,
             sampleRate: Int = SAMPLE_RATE,
+            bandWeights: DoubleArray? = null,
         ): List<Float> {
             val fftSize = 4096 // ~11.7 Hz/bin at 48 kHz -> clean resolution even at 140 Hz
             val preSamples = (sampleRate * 0.002).toInt() // 2 ms pre-peak
@@ -641,7 +655,8 @@ class AcousticRoomCalibrator {
             val meanCorr = inverted.average()
             return List(inverted.size) { b ->
                 val maxBoost = if (b == 4) 1.5 else 3.5 // Strict anti-fatigue ceiling at 4.2 kHz
-                val centered = (inverted[b] - meanCorr).coerceIn(-3.5, maxBoost)
+                val weight = if (bandWeights != null && b < bandWeights.size) bandWeights[b].coerceIn(0.0, 1.0) else 1.0
+                val centered = (inverted[b] - meanCorr).coerceIn(-3.5, maxBoost) * weight
                 // Quantize cleanly to 0.1 dB steps
                 (kotlin.math.round(centered * 10.0) / 10.0).toFloat()
             }
@@ -831,7 +846,7 @@ class AcousticRoomCalibrator {
                     )
                 }
                 onProgress("Calcul de la réponse acoustique…", 0.98f, 0f)
-                analyzeRecording(recorded, chirp, SAMPLE_RATE)
+                analyzeRecording(recorded, chirp, SAMPLE_RATE, internalMonoMic = true)
             }
         } catch (t: Throwable) {
             AcousticMeasurementResult(

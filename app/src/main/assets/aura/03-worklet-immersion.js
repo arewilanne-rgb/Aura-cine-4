@@ -1998,7 +1998,7 @@ xtcFbL=bandLoL+satHiL+hiProj*this.xtcIldHiL;
 xtcFbR=bandLoR+satHiR+hiProj*this.xtcIldHiR;
 xtcFb=.5*(xtcFbL+xtcFbR);
 }else{
-const dXtc=v5Web?this._readThiran(this.xtcBuf,this.xtcW,xtcMask,this.xtcTapF,4):this.xtcBuf[(this.xtcW-xtcTap)&xtcMask];
+const dXtc=v5Web?this._readHermite4(this.xtcBuf,this.xtcW,xtcMask,this.xtcTapF):this.xtcBuf[(this.xtcW-xtcTap)&xtcMask];
 this.xtcLp+=xtcLpA*(dXtc-this.xtcLp);
 const xLegLim=T.spatial.xtcLegacyTanh;
 const musXtcEase=v5Web?(1-T.musicPure.xtcHiEase*this.musicPureScore):1;

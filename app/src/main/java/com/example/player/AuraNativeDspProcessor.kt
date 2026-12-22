@@ -246,6 +246,8 @@ class AuraNativeDspProcessor(
     private var bypassPassthroughActive = false
     private var flushFadeFrames = 240
     private var flushFadePos = 240
+    private var lastActiveIsNextOrCustom = false
+    private var lastActiveExternal = false
     // Deterministic zero-alloc xorshift32 PRNG seed for 16-bit TPDF dithering (reset on flush/reset)
     private var ditherSeed: Int = 0x6D2B79F5
 
@@ -710,7 +712,17 @@ class AuraNativeDspProcessor(
             strictAbRefMixSm = strictAbRefTarget
             wetSmooth = wetTarget
             dryDelayTap = if (cfg.enabled) targetDryDelay else 0.0
+            lastActiveIsNextOrCustom = isNextOrCustom
+            lastActiveExternal = isExternalEffective
             paramsInitialized = true
+        } else if (cfg.enabled &&
+            (isNextOrCustom != lastActiveIsNextOrCustom || isExternalEffective != lastActiveExternal)
+        ) {
+            // Smooth 5 ms fade masks the 72-sample lookahead delta or speakers<->headphones switch without clicks
+            flushFadePos = 0
+            dryDelayTap = targetDryDelay
+            lastActiveIsNextOrCustom = isNextOrCustom
+            lastActiveExternal = isExternalEffective
         }
 
         val inEnc = encoding

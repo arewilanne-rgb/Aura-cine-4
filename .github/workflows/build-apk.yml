@@ -26,12 +26,16 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Vérifier le moteur DSP (invariants, Héritage & StreamAdapt)
+      - name: Vérifier le moteur DSP (invariants, Héritage, StreamAdapt & Neural v2)
         run: |
           node scripts/check-immersion.cjs
           node scripts/test-heritage.cjs
           node scripts/dsp-impact-report.mjs --strict
           node scripts/bench-stream-adapt.mjs --assert
+          node scripts/bench-neural-4stem.mjs --assert
+          node scripts/bench-7points.mjs --assert
+          node scripts/bench-audit9.mjs --assert
+          node scripts/bench-voice-audit.mjs --assert
           node scripts/test-web-dsp.mjs
 
       - name: Préparer debug.keystore
