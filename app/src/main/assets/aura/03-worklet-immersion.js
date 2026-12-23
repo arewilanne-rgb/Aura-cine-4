@@ -1068,9 +1068,9 @@ this.sbMusicScore+=(sbMpTgt>this.sbMusicScore?this.aMusPureUp:this.aMusPureDn)*(
 }
 // === [LOOP 7] BOUCLIER ANTI-FATIGUE SPECTRAL (douceur v66 + marge ouverte anti-tassement sur scènes chargées) ===
 const rmsH=Math.sqrt(eHarsh*norm),rmsSib=Math.sqrt(eSib*norm),rmsCh=Math.sqrt(eChas*norm);
-const hMul=(1-.18*wVoi-.26*wEmo-.12*wFan-.08*wAct)*(1-T.streamAdapt.harshThrDropMax*sfHarshAssist),hThr=((isNext?.042:.056)-.012*hiVol)*hMul;
+const hMul=(1-.18*wVoi-.26*wEmo-.12*wFan-.08*wAct)*(1-T.streamAdapt.harshThrDropMax*sfHarshAssist),hThr=((isNext?.045:.056)-.012*hiVol)*hMul;
 const hT=rmsH>hThr?Math.min(.36+.16*wEmo+.06*wFan+.08*sfHarshAssist,(rmsH-hThr)/(rmsH+(isNext?.044:.055)))*Math.max(spk,.78):0;
-const sibRel=rmsSib/(rmsVoc+.006),sT=Math.min(.62,Math.max(this.ss(.032,.092,rmsSib),rmsSib>.004?this.ss(isNext?.38:.28,isNext?.80:.72,sibRel)*Math.max(.38,this.dlgFast,this.dlgConf):0));
+const sibRel=rmsSib/(rmsVoc+.006),sT=Math.min(.62,Math.max(this.ss(.032,.092,rmsSib),rmsSib>(isNext?.006:.004)?this.ss(isNext?.46:.28,isNext?.92:.72,sibRel)*Math.max(.38,this.dlgFast,this.dlgConf):0));
 const chT=spk>.05&&rmsCh>.075?Math.min(.26,(rmsCh-.075)/(rmsCh+.095))*(.45+.55*hiVol)*spk:0;
 this.cHarshCut+=(hT>this.cHarshCut?.46:.14)*(hT-this.cHarshCut);
 this.cSibCut+=(sT>this.cSibCut?.54:.16)*(sT-this.cSibCut);
@@ -1271,7 +1271,7 @@ const sfDarkGate=sfVoiceDark>1e-4?Math.max(vocStrictGate,sfVocAct*this.centerLoc
 const gLowMid=actD*conGuard*sigFloorGate*Math.max(-.22,((isNext?.02:0)+.78*vCharDelta)*vocStrictGate)*Math.min(1.35,vScale)*(1-.50*sfxDom);
 const vCharPres=Math.max(-.16,.24*vCharSigned)*(1-.55*this.cHarshCut)*(1-.45*this.cSibCut);
 const densePresEase=isNext?(1-.18*this.ss(-15,-7,totDb)*(1-.88*dlgAny)):1;
-const sfVocPresEase=isCust?(1-.55*dlgAny):1;
+const sfVocPresEase=1;
 const sfVocPresAdd=sfVoiceLift>1e-4?(Math.exp(.11512925*T.streamAdapt.vocLiftMaxDb*sfVoiceLift)-1)*actD*conGuard*sfVocAct*this.centerLock*sfVocPresEase*(1-.85*this.cHarshCut)*(1-.85*this.cSibCut)*(1-.65*this.singScore):0;
 const sfVocAirAdd=.62*sfVocPresAdd;
 const gPres=actD*vScale*conGuard*((P.gPresBase+.13*wAct+.14*wVoi+.14*wEmo+.07*wFan+.06*wCon+(isNext?.06:.06)*lowVol+.04*deepLowVol+.07*nightQuietLift+.10*softVocLiftN*(1-.85*this.cHarshCut))*Math.max(dlgAny,(isNext?.38:.42)*this.singScore)*singCenterEase*densePresEase*vocAdapt+vCharPres);
@@ -1704,8 +1704,16 @@ const spkRumbleTrim=isNextP?(1-.12*rumbleW):1;
 const imdGuard=spkNextP?this.ss(.14,.36,this.excEnv)*this.ss(.20,.65,this.dlgConf||0):0;
 const expBodyBoost=isNextP?(1+.30*explosionW):1;
 const subRoom=isNextP?Math.max(T.sub.subRoomBsFloor,1-(1-T.sub.subRoomBsFloor)*this.ss(.62,.96,this.bS))*Math.max(T.sub.subRoomTotFloor,1-(1-T.sub.subRoomTotFloor)*this.ss(T.sub.subRoomTotLoDb,T.sub.subRoomTotHiDb,this.totDb)):1;
+const dlgSustB=isNextP?Math.min(1,this.dlgConf*singProt):0;
+const musBassKeep=isNextP?Math.min(1,Math.max(this.scMusic,this.singScore,this.sbMusicScore)):1;
+const subOverMid=isNextP?(this.subFundEnv/(this.midBassEnv+.004)):2;
+const realSubPres=isNextP?(this.ss(.98,1.52,subOverMid)*this.ss(.014,.032,this.subFundEnv)):1;
+const realImpactCue=isNextP?Math.max(realSubPres,this.ss(.10,.26,this.tdA)*this.ss(.85,1.35,subOverMid)):1;
+const nonMusVoiceBias=isNextP?(1-musBassKeep):0;
+const dlgPunchKeep=isNextP?(1-.88*dlgSustB*(1-realImpactCue*this.ss(.25,.60,this.bAtt)))*(1-.86*nonMusVoiceBias*(1-realImpactCue)):1;
+const bodySustFloor=isNextP?((.46-.24*dlgSustB)*((.55+.45*musBassKeep)+(.45-.45*musBassKeep)*realSubPres)):.22;
 const subAddSpkRaw=spkMix>1e-4?(isNextP
-?(this.gHarmBass*subRoom*(1+.16*imdGuard)*harmClean+this.gBassBody*((.46+.24*eCBas+.34*this.bWave)*subRoom*subLullKeep+2.45*bAttEff)*expBodyBoost*spkRumbleTrim*bassBody+this.gBassPunch*(.06*subLullKeep+4.10*bGate*bAttEff)*(1+.20*explosionW)*bassPunch)
+?(this.gHarmBass*subRoom*(1+.16*imdGuard)*harmClean+this.gBassBody*((bodySustFloor+.24*eCBas+.34*this.bWave)*subRoom*subLullKeep+2.45*bAttEff*dlgPunchKeep)*expBodyBoost*spkRumbleTrim*bassBody+this.gBassPunch*(.06*subLullKeep+4.10*bGate*bAttEff*dlgPunchKeep)*(1+.20*explosionW)*bassPunch)
 :(this.gHarmBass*harmClean+this.gBassBody*((.22+.24*eCBas+.20*this.bWave+(this.heritage?.24*this.hImpact:0))*subLullKeep+2.10*bAttEff)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch)):0;
 const subAddHpRaw=hpMix>1e-4?(isNextP
 ?(this.gHpSub*((.24+.32*eCBas+.28*this.bWave)*subRoom+1.35*this.bAtt)*expBodyBoost*hpSubSig+this.gBassBody*((.06+.16*eCBas)*subRoom+.72*this.bAtt)*bassBody+this.gHarmBass*.16*subRoom*harmClean)
