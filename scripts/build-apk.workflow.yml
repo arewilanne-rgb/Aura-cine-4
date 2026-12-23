@@ -25,6 +25,7 @@ jobs:
 
       - name: Vérifier le moteur DSP (check-immersion & test-web-dsp)
         run: |
+          node scripts/check-dsp-parity.mjs
           node scripts/check-immersion.cjs
           node scripts/test-web-dsp.mjs
 

@@ -918,14 +918,18 @@ const impRejNext=isNext?Math.max(activeSpeechShield,1-Math.min(1,1.35*Math.max(t
 // [LOOP 2] Détection réaliste de voix parlée sur mix cinéma/musique (strictement isolée sur Aura Next / Sur-Mesure, immunisée musique/sub/impacts)
 const realMixDlgNext=isNext?(this.centerLock*vGate*formantGateNext*impRejNext*this.ss(.34,.72,vocBinPurity)*this.ss(.20,.58,priorConf)*this.ss(1.5,5.8,snrVoc)*this.ss(.042,.15,Math.max(syllOscNext,.85*this.pConf*this.syllMod))*(1-.88*this.singScore)*tuneRejNext):0;
 const herFormantGuard=this.heritage?this.ss(.0009,.0068,eFormant/(eVoc+1e-18)):1;
-const dFastT=isNext?Math.max(sFoc*vGate*formantGateNext*impRejNext*(1-.88*this.singScore)*tuneRejNext*(1-.48*this.ptTPen*(1-.60*this.pConf)),realMixDlgNext):Math.max(sFoc*vGate*herFormantGuard*(1-.82*this.singScore)*(1-.48*this.ptTPen*(1-pitchHold)),realMixDlgNext);
-const dConfT=isNext?Math.max(sFoc*vGate*formantGateNext*impRejNext*(1-.88*this.singScore)*tuneRejNext*(.15+.85*vConfEff),.92*realMixDlgNext):Math.max(sFoc*vGate*herFormantGuard*(1-.84*this.singScore)*(1-.55*this.tuneSing*(1-pitchHold))*(.15+.85*vConfEff),.92*realMixDlgNext);
+const nsNonVoc=(isNextOrCust&&!this.neuralBypass)?(this.ss(.48,.76,this.stemMusic+.75*this.stemSfx)*(1-this.ss(.08,.22,this.stemVoice))):0;
+const nsSubDom=nsNonVoc>0?(isNext?(this.ss(.09,.18,this.bS)*this.ss(2.2,4.2,this.subFundEnv/(this.hfEnvS+.004))):(this.heritage?(this.ss(.10,.20,this.bS)*this.ss(4.8,9.5,this.bS/(this.hfEnvS+.004))):0)):0;
+const nsNonVocHold=nsNonVoc*(1-this.ss(.18,.42,this.pConf))*nsSubDom;
+const nsDlgKeep=1-.88*nsNonVocHold;
+const dFastT=(isNext?Math.max(sFoc*vGate*formantGateNext*impRejNext*(1-.88*this.singScore)*tuneRejNext*(1-.48*this.ptTPen*(1-.60*this.pConf)),realMixDlgNext):Math.max(sFoc*vGate*herFormantGuard*(1-.82*this.singScore)*(1-.48*this.ptTPen*(1-pitchHold)),realMixDlgNext))*nsDlgKeep;
+const dConfT=(isNext?Math.max(sFoc*vGate*formantGateNext*impRejNext*(1-.88*this.singScore)*tuneRejNext*(.15+.85*vConfEff),.92*realMixDlgNext):Math.max(sFoc*vGate*herFormantGuard*(1-.84*this.singScore)*(1-.55*this.tuneSing*(1-pitchHold))*(.15+.85*vConfEff),.92*realMixDlgNext))*nsDlgKeep;
 // Bascule rapide (~22 ms, 0 ms de latence audio) sur vraie coupure de plan / musique large, sans jamais couper une réplique active
 const cutNow=this.cutPend;this.cutPend=false;
 if(cutNow){this.panAbs*=.42;this.dlgHold=0;}
 const pAttAny=Math.max(this.pAtt,this.pAttL,this.pAttR);
-const speechStillPresent=isNextOrCust&&this.dlgConf>.30&&syllOsc>.10&&this.tuneSing<.18&&(1-this.singScore)>.50&&vGate>.22&&mPurityRaw>.36&&!cutNow&&!stereoBreak;
-const sceneShift=dConfT<.10&&(cutNow||stereoBreak||diffInst>.34||this.tdA>.28||((!(speechStillPresent&&rmsLowB>.025))&&this.bAtt>.28)||(!speechStillPresent&&(pAttAny>.28||Math.abs(panS)>.24))||Math.abs(panS)>(isNextOrCust?.38:.24)||Math.abs(this.ctrlLat)>.14||eUpN>1.75*this.eSwS);
+const speechStillPresent=isNextOrCust&&this.dlgConf>.30&&syllOsc>.10&&this.tuneSing<.18&&(1-this.singScore)>.50&&vGate>.22&&mPurityRaw>.36&&!cutNow&&!stereoBreak&&nsNonVocHold<.50;
+const sceneShift=dConfT<.10&&(cutNow||stereoBreak||nsNonVocHold>.72||diffInst>.34||this.tdA>.28||((!(speechStillPresent&&rmsLowB>.025))&&this.bAtt>.28)||(!speechStillPresent&&(pAttAny>.28||Math.abs(panS)>.24))||Math.abs(panS)>(isNextOrCust?.38:.24)||Math.abs(this.ctrlLat)>.14||eUpN>1.75*this.eSwS);
 const aDlgAtk=Math.min(.62,this.aDlgUp*(1+.85*spkChg));
 const aDlgRel=sceneShift?.34:this.aDlgDn;
 this.dlgFast+=(dFastT>this.dlgFast?aDlgAtk:aDlgRel)*(dFastT-this.dlgFast);
@@ -1044,8 +1048,8 @@ this.sfDynLift+=(tDyn>this.sfDynLift?this.aSfAtk:this.aSfRel)*(tDyn-this.sfDynLi
 // [LOOP 9] Bascule Automatique Musique Pure (montée 1,2 s, repli rapide 250 ms sur parole sèche)
 const mpSideFrac=eSideU/(eMidU+eSideU+1e-18);
 const mpMidPres=this.ss(.005,.020,Math.sqrt(eMidU*norm));
-const mpNotSp=(1-this.ss(.16,.44,dlgNow))*(1-this.ss(.20,.42,syllOsc*this.centerLock));
-const mpCue=Math.min(1,.88*this.ss(.06,.24,mpSideFrac)+.65*this.ss(.10,.45,Math.max(this.singScore,this.scMusic,musCue)));
+const mpNotSp=(1-this.ss(.16,.44,dlgNow))*(1-this.ss(.20,.42,syllOsc*this.centerLock*(1-.85*this.nsMusicPure)));
+const mpCue=Math.min(1,.88*this.ss(.06,.24,mpSideFrac)+.65*this.ss(.10,.45,Math.max(this.singScore,this.scMusic,musCue))+.52*this.nsMusicPure);
 const mpCrestG=1-this.ss(15.5,18.0,this.inCrestDb);
 const mpTgt=this.ss(sa.actFloorDb,-34,totDb)*mpMidPres*mpNotSp*mpCue*mpCrestG;
 this.musicPureScore+=(mpTgt>this.musicPureScore?this.aMusPureUp:this.aMusPureDn)*(mpTgt-this.musicPureScore);
@@ -1060,8 +1064,8 @@ if(isNextOrCust){
 const dlgSb=Math.max(this.dlgConf,.84*this.dlgFast);
 const sbSideFrac=eSideU/(eMidU+eSideU+1e-18);
 const sbMidPres=this.ss(.005,.020,Math.sqrt(eMidU*norm));
-const sbNotSp=(1-this.ss(.16,.44,dlgSb))*(1-this.ss(.20,.42,syllOsc*this.centerLock));
-const sbCue=Math.min(1,.88*this.ss(.06,.24,sbSideFrac)+.65*this.ss(.10,.45,Math.max(this.singScore,this.scMusic,musCue))+.35*this.nsMusicPure*(1-d20));
+const sbNotSp=(1-this.ss(.16,.44,dlgSb))*(1-this.ss(.20,.42,syllOsc*this.centerLock*(1-.85*this.nsMusicPure)));
+const sbCue=Math.min(1,.88*this.ss(.06,.24,sbSideFrac)+.65*this.ss(.10,.45,Math.max(this.singScore,this.scMusic,musCue))+.68*this.nsMusicPure*(1-d20));
 const sbCrestG=1-this.ss(15.5,18.0,this.inCrestDb);
 const sbMpTgt=this.ss(T.streamAdapt.actFloorDb,-34,totDb)*sbMidPres*sbNotSp*sbCue*sbCrestG;
 this.sbMusicScore+=(sbMpTgt>this.sbMusicScore?this.aMusPureUp:this.aMusPureDn)*(sbMpTgt-this.sbMusicScore);
@@ -1715,6 +1719,10 @@ const spkRumbleTrim=isNextP?(1-.12*rumbleW):1;
 const imdGuard=spkNextP?this.ss(.14,.36,this.excEnv)*this.ss(.20,.65,this.dlgConf||0):0;
 const expBodyBoost=isNextP?(1+.30*explosionW):1;
 const subRoom=isNextP?Math.max(T.sub.subRoomBsFloor,1-(1-T.sub.subRoomBsFloor)*this.ss(.62,.96,this.bS))*Math.max(T.sub.subRoomTotFloor,1-(1-T.sub.subRoomTotFloor)*this.ss(T.sub.subRoomTotLoDb,T.sub.subRoomTotHiDb,this.totDb)):1;
+const subSat=isNextP?(this.ss(.14,.32,this.bS)*this.ss(1.8,4.0,this.subFundEnv/(this.hfEnvS+.004))):0;
+const subSatKeep=1-.78*subSat;
+const herSubSat=this.heritage?(this.ss(.16,.34,this.bS)*this.ss(5.5,11.0,this.bS/(this.hfEnvS+.004))):0;
+const herSubKeep=1-.62*herSubSat;
 const dlgSustB=isNextP?Math.min(1,this.dlgConf*singProt):0;
 const musBassKeep=isNextP?Math.min(1,Math.max(this.scMusic,this.singScore,this.sbMusicScore)):1;
 const subOverMid=isNextP?(this.subFundEnv/(this.midBassEnv+.004)):2;
@@ -1724,8 +1732,8 @@ const nonMusVoiceBias=isNextP?(1-musBassKeep):0;
 const dlgPunchKeep=isNextP?(1-.88*dlgSustB*(1-realImpactCue*this.ss(.25,.60,this.bAtt)))*(1-.86*nonMusVoiceBias*(1-realImpactCue)):1;
 const bodySustFloor=isNextP?((.46-.24*dlgSustB)*((.55+.45*musBassKeep)+(.45-.45*musBassKeep)*realSubPres)):.22;
 const subAddSpkRaw=spkMix>1e-4?(isNextP
-?(this.gHarmBass*subRoom*(1+.16*imdGuard)*harmClean+this.gBassBody*((bodySustFloor+.24*eCBas+.34*this.bWave)*subRoom*subLullKeep+2.45*bAttEff*dlgPunchKeep)*expBodyBoost*spkRumbleTrim*bassBody+this.gBassPunch*(.06*subLullKeep+4.10*bGate*bAttEff*dlgPunchKeep)*(1+.20*explosionW)*bassPunch)
-:(this.gHarmBass*harmClean+this.gBassBody*((.22+.24*eCBas+.20*this.bWave+(this.heritage?.24*this.hImpact:0))*subLullKeep+2.10*bAttEff)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch)):0;
+?(subSatKeep*(this.gHarmBass*subRoom*(1+.16*imdGuard)*harmClean+this.gBassBody*((bodySustFloor+.24*eCBas+.34*this.bWave)*subRoom*subLullKeep+2.45*bAttEff*dlgPunchKeep)*expBodyBoost*spkRumbleTrim*bassBody+this.gBassPunch*(.06*subLullKeep+4.10*bGate*bAttEff*dlgPunchKeep)*(1+.20*explosionW)*bassPunch))
+:(herSubKeep*(this.gHarmBass*harmClean+this.gBassBody*((.22+.24*eCBas+.20*this.bWave+(this.heritage?.24*this.hImpact:0))*subLullKeep+2.10*bAttEff)*bassBody+this.gBassPunch*(.04+3.45*bGate*this.bAtt)*bassPunch))):0;
 const subAddHpRaw=hpMix>1e-4?(isNextP
 ?(this.gHpSub*((.24+.32*eCBas+.28*this.bWave)*subRoom+1.35*this.bAtt)*expBodyBoost*hpSubSig+this.gBassBody*((.06+.16*eCBas)*subRoom+.72*this.bAtt)*bassBody+this.gHarmBass*.16*subRoom*harmClean)
 :(this.gHpSub*(1+.36*eC+.35*this.bAtt)*hpSubSig+this.gBassBody*(.34+.18*eC)*bassBody+this.gHarmBass*.16*harmClean)):0;
@@ -1762,8 +1770,9 @@ const cbDepth=Math.min(1.5,this.neuralBassDepth);
 const cbSubScale=Math.min(1.35,this.subS/.18)*this.calSubImpact*this.calImpactBody;
 const cbNight=1-.45*this.nightS*this.ss(-14,-4,this.totDb||-40);
 const cbWidthGuard=1-.72*this.sfWidthBoost;
+const cbVocGuard=1-.55*this.ss(.16,.42,this.stemVoice);
 const cbDynScale=.42+.58*this.ss(-28.0,-15.5,this.totDb||-40);
-const cbGain=excSafe*subRoom*totSafe*ovSafe*cbNight*cbWidthGuard*cbDynScale*this.nsBassClean*cbDepth*cbSubScale*this.activeDrive*this.sigFloorGateSm;
+const cbGain=excSafe*subRoom*totSafe*ovSafe*cbNight*cbWidthGuard*cbVocGuard*cbDynScale*this.nsBassClean*cbDepth*cbSubScale*this.activeDrive*this.sigFloorGateSm;
 neuralCleanBassSig=cbGain*(T.neural4Stem.cleanBassFundGain*cbFund+T.neural4Stem.cleanBassH2Gain*harmClean);
 }
 }

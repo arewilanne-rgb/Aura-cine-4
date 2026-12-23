@@ -28,6 +28,7 @@ jobs:
 
       - name: Vérifier le moteur DSP (invariants, Héritage, StreamAdapt & Neural v2)
         run: |
+          node scripts/check-dsp-parity.mjs
           node scripts/check-immersion.cjs
           node scripts/test-heritage.cjs
           node scripts/dsp-impact-report.mjs --strict

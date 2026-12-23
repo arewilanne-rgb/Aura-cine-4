@@ -346,12 +346,12 @@ object DspTuning {
         const val AMB_DRIFT_HZ = 0.035
         const val AMB_DRIFT_DEPTH = 0.03
         const val ER_SCENE_DEPTH_SPAN = 0.14
-        // Dynamic Stage Bloom on orchestral climaxes outside dialogue (+24..26% Plan 3 diffuse & aerial dome)
+        // Dynamic Stage Bloom on orchestral climaxes outside dialogue (+14..15% Plan 3 diffuse & aerial dome)
         const val STAGE_BLOOM_RISE_TC_SEC = 1.15
         const val STAGE_BLOOM_FALL_TC_SEC = 0.65
         const val STAGE_BLOOM_DLG_FALL_TC_SEC = 0.35
-        const val STAGE_BLOOM_PLAN3_MAX = 0.24
-        const val STAGE_BLOOM_DOME_MAX = 0.26
+        const val STAGE_BLOOM_PLAN3_MAX = 0.14
+        const val STAGE_BLOOM_DOME_MAX = 0.15
         const val REAR_VOC_DUCK = 0.16
         const val DOME_VOC_DUCK = 0.28
         const val DOME_HP_HZ_NEXT = 4200.0
@@ -506,7 +506,7 @@ object DspTuning {
         const val MACRO_MAX_DB = 2.2
         const val VOC_LIFT_MAX_DB = 2.2
         const val HARSH_THR_DROP_MAX = 0.24
-        const val WIDTH_OPEN_MAX = 0.24
+        const val WIDTH_OPEN_MAX = 0.30
         const val DYN_LIFT_MAX = 0.20
         const val DEMUD_HZ = 235.0
         const val DEMUD_Q = 1.15
@@ -540,13 +540,13 @@ object DspTuning {
         const val SIMULT_BLEND = 0.68
         const val VOICE_BATTLE_PROTECT_BOOST = 0.32
         const val VOICE_MICRO_ER_BOOST = 0.36
-        const val SFX_XTC_PROJ_BOOST = 0.52
-        const val SFX_LATERAL_ER_BOOST = 0.58
-        const val MUSIC_WIDTH_FREE_BOOST = 0.28
-        const val MUSIC_GRAIN_FREE_BOOST = 0.40
-        const val MUSIC_STAGE_BLOOM_BOOST = 0.42
-        const val AMB_FDN_ROUTE_BOOST = 0.52
-        const val AMB_DOME_ROUTE_BOOST = 0.56
+        const val SFX_XTC_PROJ_BOOST = 0.46
+        const val SFX_LATERAL_ER_BOOST = 0.52
+        const val MUSIC_WIDTH_FREE_BOOST = 0.16
+        const val MUSIC_GRAIN_FREE_BOOST = 0.38
+        const val MUSIC_STAGE_BLOOM_BOOST = 0.24
+        const val AMB_FDN_ROUTE_BOOST = 0.44
+        const val AMB_DOME_ROUTE_BOOST = 0.48
         // Neural Engine v2: Clean Deep Tablet Bass (60-138 Hz), 225 Hz Overlap Anti-Mud & 1.65 kHz Spoken Voice De-Masker
         const val CLEAN_BASS_HPF_HZ = 60.0
         const val CLEAN_BASS_LPF_HZ = 138.0
