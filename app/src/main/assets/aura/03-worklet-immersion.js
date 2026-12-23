@@ -493,6 +493,7 @@ this.nsFeat=new Float32Array(56);this.nsX1=new Float32Array(hd);this.nsZ=new Flo
 this.nsLogits=new Float32Array(64);this.nsMasks=new Float32Array(64);
 this.nsBandV=new Float32Array(16);this.nsBandX=new Float32Array(16);this.nsBandM=new Float32Array(16);this.nsBandA=new Float32Array(16);
 this.aNsEnvF=1-Math.exp(-hopS/.008);this.aNsEnvS=1-Math.exp(-hopS/.110);
+this.aNsSpeech=1-Math.exp(-hopS/.004);
 this.aNsVocAtk=1-Math.exp(-hopS/.016);this.aNsSfxAtk=1-Math.exp(-hopS/.0055);
 this.aNsMusAtk=1-Math.exp(-hopS/.022);this.aNsAmbAtk=1-Math.exp(-hopS/.024);
 this.aNsPostRel=1-Math.exp(-hopS/.042);this.aNsBandRel=1-Math.exp(-hopS/.038);
@@ -505,7 +506,7 @@ if(this.nsPrevBandE)this.nsPrevBandE.fill(0);
 if(this.nsMasks)this.nsMasks.fill(0);
 if(this.nsBandV){this.nsBandV.fill(0);this.nsBandX.fill(0);this.nsBandM.fill(0);this.nsBandA.fill(0);}
 this.nsHasPrev=false;this.nsEnvFast=0;this.nsEnvSlow=0;
-this.stemVoice=0;this.stemSfx=0;this.stemMusic=0;this.stemAmb=0;
+this.instantSpeech=0;this.stemVoice=0;this.stemSfx=0;this.stemMusic=0;this.stemAmb=0;
 this.nsVoiceMaskMid=0;this.nsSfxMaskHi=0;this.nsMusicMaskFull=0;this.nsAmbMaskDiffuse=0;this.nsAmbMaskDome=0;
 this.nsVoicePure=0;this.nsSfxPure=0;this.nsMusicPure=0;this.nsAmbPure=0;
 this.nsSfxSimult=0;this.nsAmbDomeSimult=0;this.nsAmbDiffSimult=0;this.nsMusicSimult=0;
@@ -575,6 +576,8 @@ if(b>=3&&b<=13)mA+=p3;
 if(b>=10&&b<=15)mD+=p3;
 }
 const tV=(s0/wSum)*fg,tX=(s1/wSum)*fg,tM=(s2/wSum)*fg,tA=(s3/wSum)*fg;
+// Fast syllable estimate, independent of the longer scene classification.
+this.instantSpeech+=this.aNsSpeech*(tV-this.instantSpeech);
 this.stemVoice+=(tV>this.stemVoice?aVA:aPR)*(tV-this.stemVoice);
 this.stemSfx+=(tX>this.stemSfx?aXA:aPR)*(tX-this.stemSfx);
 this.stemMusic+=(tM>this.stemMusic?aMA:aPR)*(tM-this.stemMusic);
@@ -1317,7 +1320,7 @@ const isV66=P.isV66,isNext=P.isNext,nx=P.nx,isNextOrCust=this.calMode>=2;
 const spk=this.spkMix,actD=this.activeDrive,immC=Math.min(1,this.immS),wFan=this.wFan,wAct=this.wAct,wEmo=this.wEmo,wCon=this.wCon;
 const cRe=this.cRe,cIm=this.cIm,rlRe=this.rlRe,rlIm=this.rlIm,rrRe=this.rrRe,rrIm=this.rrIm,aFr=this.aFr,wOffPan=this.wOffPan,spC=this.spC,dmC=this.dmC,spR=this.spR,speechPrior=this.speechPrior;
 const bLo=this.barkLo,bHi=this.barkHi,bWLo=this.barkWLo,bWHi=this.barkWHi,wVoc=this.wVoc,wHarsh=this.wHarsh,wSib=this.wSib,wChas=this.wChas,kLo=this.kLo;
-const sigFloorGate=h[42],intimate=h[43],nightPeakTame=h[46],totDb=h[47],depthCue=h[61],latCue=h[62],swPos=h[63],emoU=h[65],sfVoiceDark=h[71],sfWidthBoost=h[72],vocObsGate=h[74];
+const sigFloorGate=h[42],intimate=h[43],deepLowVol=h[44],nightPeakTame=h[46],totDb=h[47],depthCue=h[61],latCue=h[62],swPos=h[63],emoU=h[65],sfVoiceDark=h[71],sfWidthBoost=h[72],vocObsGate=h[74];
 const cPlane=h[77],scInt=h[83],scMus=h[84],scAct=h[85],lvNext=h[86],respSideMul=h[88],shotW=h[91],dlgAny=h[92],calmBed=h[94],domeAmt=h[96],vScale=h[97],hissAtt=h[98],climaxGuard=h[99],macroBreath=h[100],bgMaskNeed=h[101],cVoiceBase=h[102],vCharDelta=h[103],vBassDelta=h[104],cVoiceVoc=h[105],vBassBoost=h[106],singCenterEase=h[107],gVocLift=h[108],gVocChar=h[109],nvsLoCut=h[110],nvsDetBoost=h[111],nvsSibEase=h[112],gChest=h[113],gVocSub=h[114],sfDarkGate=h[115],gLowMid=h[116],densePresEase=h[117],sfVocPresAdd=h[118],sfVocAirAdd=h[119],gPres=h[120],gV66PresMul=h[121],gS8uShieldMul=h[122],spkNextHop=h[123]>.5,gAirC=h[124],speechBlockD20=h[125],d20Free=h[126],gAmb=h[127];
 const gSideD20=this._gSideD20,gCocon=this._gCocon,gAirA=this._gAirA,sfWOpen=this._sfWOpen,gAmbFree=this._gAmbFree,vocStrictGate=this.vocStrictGate;
 const nsDlgSupport=isNextOrCust?Math.max(dlgAny,this.stemVoice*(1-.85*this.singScore)*(1-.80*this.tuneSing)):dlgAny;
@@ -1349,6 +1352,20 @@ const nsIrmOn=isNextOrCust&&sigFloorGate>1e-3,nsHotKeep=nsIrmOn?(1-this.ss(-10,-
 const nsAmbKeep=nsHotKeep*(1-this.tailDampingSmooth),nsVocConG=nsIrmOn?(1-this.cHarshCut)*(1-this.cSibCut)*h[93]:0;
 const nsVRemix=Math.max(0,Math.min(1.5,this.neuralVoiceRemix));
 const nsDemaskSpk=nsIrmOn?(T.neural4Stem.voiceDemaskMaxGain*this.nsVoiceMasking*nsVRemix*nsVocConG*(1-.90*this.singScore)*(1-.85*this.tuneSing)*actD):0;
+// Heritage HP only. The centre already contains the dialogue. Restore body
+// on clear speech and use the smoothed stem masks only when it competes.
+const spoken=this.heritage?actD*sigFloorGate*this.centerLock*(1-.95*this.singScore)*(1-.9*this.tuneSing)*this.ss(.18,.70,dlgAny):0;
+// Do not darken a soft room tone or a distant effect just because it is centred.
+const speechEvidence=spoken>0?this.ss(.04,.28,this.stemVoice):0;
+const warmth=spoken*(.32+.68*speechEvidence)*(1-.54*this.nsVoiceMasking)*(1-.55*this.nsLowOverlap);
+const focus=this.heritage&&!this.neuralBypass?actD*sigFloorGate*Math.min(1.2,nsVRemix)*
+    this.ss(.04,.25,this.stemMusic+this.stemAmb)*this.ss(.10,.85,this.instantSpeech)*
+    (1-.95*this.singScore)*(1-.9*this.tuneSing):0;
+// The air shelf starts at 6.2 kHz. At low speaker volume, retain a
+// little upper-mid side detail without lifting the dialogue centre.
+const quietSideDetail=this.calMode===3
+    ? .014*deepLowVol*actD*sigFloorGate*immC*(1-this.cHarshCut)*(1-.5*this.cSibCut)
+    : 0;
 const nsOvThr=nsIrmOn?this.ss(.18,.50,this.nsLowOverlap):0;
 const nsAntiMudSide=nsIrmOn?(T.neural4Stem.antiMudSideCutMax*nsOvThr*nsVRemix*actD):0;
 const nsAntiMudMid=nsIrmOn?(T.neural4Stem.antiMudMidCutMax*nsOvThr*nsVRemix*actD*(1-.80*this.nsVoicePure)):0;
@@ -1402,6 +1419,8 @@ const aRaw=nb>=10?(ba-.40*bv-.45*bm):(nb>=4?(ba-.65*bv-.58*bm):0);if(aRaw>0)irmA
 }
 if(irmV>0)gc*=1+.10*irmV*nsVocConG;
 if(nsDemaskSpk>1e-4&&wDemask1650[k]>1e-4)gc*=1+nsDemaskSpk*Math.max(spK,.55*nsDlgSupport)*wDemask1650[k];
+if(warmth>0)gc*=1+warmth*(.21*wLowMid[k]+.08*wChest[k]-.20*wPres[k]);
+if(focus>0)gc*=1+.30*focus*nsVocConG*wVoc[k];
 if(gc<.50)gc=.50;else if(gc>gcMax)gc=gcMax;
 const vocMaskK=isNext?this.wVocMask[k]:1;
 const tfDlgPrio=useDlgPrio?Math.min(1,dlgAny*speechPrior[k]*(.35+.65*this.ss(.10,.48,spK))*1.20)*vocMaskK:0;
@@ -1443,6 +1462,7 @@ const sBarkKeep=isNext?(1-.16*bDkAmb*vocMaskK):1;
 const aBarkKeep=isNext?(1-.18*bDkAmb*vocMaskK):1;
 const lowMidDeCong=isNext?(1-.08*dlgAny*wLowMid[k]):1;
 let gRemSide=(pf*gp*sBarkKeep*gSideP+af*ga*aBarkKeep*gSideA)*lowMidDeCong*(1+(respSideMul-1)*(1-.52*vSideLk))*offPanLift*irmBleedCut*(1+.34*irmX+.24*irmM)*amSideKeep;
+if(quietSideDetail>0)gRemSide*=1+quietSideDetail*wHarsh[k]*(1-.65*vSideLk);
 if(isNext&&this.tailDamping>0&&gRemSide>1){
 const keep=1-(1-1/gRemSide)*tailLateCut*this.tailDamping*af*(1-spK);
 gRemSide*=keep;
@@ -1450,6 +1470,23 @@ gRemSide*=keep;
 const mRemR=.5*(rlr+rrr)*gRemMid,mRemI=.5*(rli+rri)*gRemMid,sRemR=.5*(rlr-rrr)*gRemSide,sRemI=.5*(rli-rri)*gRemSide;
 const cD20Trim=1-.14*d20Free*(1-Math.min(1,(isNext?1.5:1)*spK*dlgAny))*(1-.06*irmA);
 ylr=gc*cD20Trim*cr+mRemR+sRemR;yli=gc*cD20Trim*ci+mRemI+sRemI;yrr=gc*cD20Trim*cr+mRemR-sRemR;yri=gc*cD20Trim*ci+mRemI-sRemI;
+}
+// Use the side signal as a local reference for music leaking into mid.
+// Subtract only the bounded projection. Leave the stereo difference intact.
+if(focus>0 && wVoc[k]>0){
+    const l=this.PLL[k],r=this.PRR[k],lr=this.PLRr[k];
+    const sideR=.5*(rlr-rrr),sideI=.5*(rli-rri);
+    const midR=.5*(ylr+yrr),midI=.5*(yli+yri);
+    const denom=1.10*(l+r)-1.80*lr+1e-14;
+    const ar=(l-r)/denom,ai=-2*this.PLRi[k]/denom;
+    const dr=ar*sideR-ai*sideI,di=ar*sideI+ai*sideR;
+    const midP=midR*midR+midI*midI;
+    const protect=midP/(midP+4*(dr*dr+di*di)+1e-14);
+    // Protect hard pans, off-axis dialogue and mono nulls. The regulariser
+    // limits the complex correction to 25% of current mid magnitude.
+    const balance=1-this.ss(.55,.95,Math.abs(l-r)/(l+r+1e-14));
+    const cut=Math.min(1,focus)*wVoc[k]*(1-wOffPan[k])*balance*protect;
+    ylr-=cut*dr;yrr-=cut*dr;yli-=cut*di;yri-=cut*di;
 }
 const panCenterG=(1-this.panAbs)*(1-this.panAbs);
 const d20Hall=.36*d20Free*panCenterG*(1-Math.min(1,speechBlockD20*2.5));
@@ -2569,7 +2606,21 @@ const aQRel=qTgt>this.abQuietRelief?(1-Math.exp(-n/(.12*this.fs))):(1-Math.exp(-
 this.abQuietRelief+=aQRel*(qTgt-this.abQuietRelief);
 }else{this.abQuietRelief=0;}
 const effComp=(isNextP&&!this.abLock&&rawComp<0)?(rawComp*(1-T.abMatch.quietReliefMax*this.abQuietRelief)):rawComp;
-this.abGainDb=effComp*this.activeDrive;
+// Keep low-level streams intact. Hold back the automatic lift during
+// lulls, reserving extra contrast only after sustained high programme levels.
+// abGainLin already smooths this target in the output path.
+let match=effComp;
+if(this.heritage&&this.abMatch&&!this.abLock&&lookId===0){
+    const span=this.sfLufsMax-this.sfLufsMin;
+    const bed=1-this.ss(-30,-19,this.abLufsPhrase);
+    const lift=.85*bed*this.ss(1.5,5,span)*Math.max(0,sfMacroEff);
+    const dense=this.ss(-25,-17,this.sfLufsMax)*this.ss(2,6,span);
+    const lull=this.ss(3,10,this.sfLufsMax-this.abLufsPhrase);
+    const loudBed=this.ss(-20,-14,this.sfLufsMax);
+    const reserve=dense*lull*(1+.80*loudBed)*(1-.75*this.dlgConf);
+    match=Math.max(minAbDb,effComp-lift-reserve);
+}
+this.abGainDb=match*this.activeDrive;
 this.abGainTgt=Math.pow(10,this.abGainDb/20);}
 this.diagCount+=n;
 const diagPeriod=this.hudOpen?(this.fs>>2):this.fs;
