@@ -2511,7 +2511,7 @@ const vMan=(this.calVoiceBody>1.0)?T.abMatch.vManWeight*(this.calVoiceBody-1.0)*
 const saAbOn=this.heritage||(this.useStreamAdapt&&mIdx===2);
 const sfVComp=saAbOn?0.14*this.sfVoiceLift*Math.max(this.dlgConf||0,this.dlgFast||0):0;
 const nsVComp=isNextP?0.10*this.nsVoiceMasking*Math.min(1.5,this.neuralVoiceRemix)*(1-.85*this.singScore)*this.bgMaskNeed:0;
-const nsBComp=isNextP&&this.spkMix>.5?0.048*this.nsBassClean*Math.min(1.5,this.neuralBassDepth)*(1-.70*(this.dlgConf||0)):0;
+const nsBComp=isNextP&&this.spkMix>.5?0.024*this.nsBassClean*Math.min(1.5,this.neuralBassDepth)*(1-.70*(this.dlgConf||0)):0;
 const vAutoW=isNextP&&!this.heritage?(.30+.08*this.bgMaskNeed):(this.heritage?.20:prof.vAutoWeight);
 const vAuto=vAutoW*Math.max(this.vocStrictGate||0,this.dlgConf*.75)+sfVComp+nsVComp+(isNextP?0.05*this.softVocLiftDb:0);
 const spComp=prof.spCompActive&&!this.heritage?T.abMatch.spCompWeight*Math.max(this.scMusic,this.scAction,this.emoBloom*.85)*Math.min(1,this.immS):0;
