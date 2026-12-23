@@ -918,7 +918,7 @@ const impRejNext=isNext?Math.max(activeSpeechShield,1-Math.min(1,1.35*Math.max(t
 // [LOOP 2] Détection réaliste de voix parlée sur mix cinéma/musique (strictement isolée sur Aura Next / Sur-Mesure, immunisée musique/sub/impacts)
 const realMixDlgNext=isNext?(this.centerLock*vGate*formantGateNext*impRejNext*this.ss(.34,.72,vocBinPurity)*this.ss(.20,.58,priorConf)*this.ss(1.5,5.8,snrVoc)*this.ss(.042,.15,Math.max(syllOscNext,.85*this.pConf*this.syllMod))*(1-.88*this.singScore)*tuneRejNext):0;
 const herFormantGuard=this.heritage?this.ss(.0009,.0068,eFormant/(eVoc+1e-18)):1;
-const nsNonVoc=(isNextOrCust&&!this.neuralBypass)?(this.ss(.48,.76,this.stemMusic+.75*this.stemSfx)*(1-this.ss(.08,.22,this.stemVoice))):0;
+const nsNonVoc=(isNextOrCust&&!this.neuralBypass)?(this.ss(.60,.82,this.stemMusic+.75*this.stemSfx)*(1-this.ss(.05,.10,this.stemVoice))):0;
 const nsSubDom=nsNonVoc>0?(isNext?(this.ss(.09,.18,this.bS)*this.ss(2.2,4.2,this.subFundEnv/(this.hfEnvS+.004))):(this.heritage?(this.ss(.10,.20,this.bS)*this.ss(4.8,9.5,this.bS/(this.hfEnvS+.004))):0)):0;
 const nsNonVocHold=nsNonVoc*(1-this.ss(.18,.42,this.pConf))*nsSubDom;
 const nsDlgKeep=1-.88*nsNonVocHold;
