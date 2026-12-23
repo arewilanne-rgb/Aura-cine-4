@@ -550,7 +550,8 @@ class VocalPlane : DspStage {
             val midMudSig = neuralMidAntiMud.process(midOut)
             val dmSig = neuralVoiceDemask.process(midOut)
             if (vRemix > 1e-3) {
-                val ovThr = smoothStep(0.18, 0.50, frame.stemLowOverlap)
+                val maskReal = smoothStep(0.14, 0.56, frame.barkSideDuckAvg)
+                val ovThr = smoothStep(0.18, 0.50, frame.stemLowOverlap) * (0.18 + 0.82 * maskReal)
                 val soloVoiceKeep = 1.0 - 0.80 * (frame.stemVoice * (1.0 - 0.70 * frame.stemMusic))
                 val midMudCut = (l10.ANTI_MUD_MID_CUT_MAX * ovThr * vRemix * soloVoiceKeep)
                     .coerceAtMost(0.12)
@@ -562,8 +563,8 @@ class VocalPlane : DspStage {
                     (1.0 - 0.85 * frame.musicPureScore) *
                     frame.quietFloorGate
                 val tensionSafe = 1.0 - 0.85 * (tensionDuckSm / l1.TENSION_GUARD_MAX_CUT).coerceIn(0.0, 1.0)
-                val dmGain = (l10.VOICE_DEMASK_MAX_GAIN * frame.stemVoiceMasking * vRemix * spokenGate * tensionSafe)
-                    .coerceAtMost(0.22)
+                val dmGain = (l10.VOICE_DEMASK_MAX_GAIN * frame.stemVoiceMasking * vRemix * (0.20 + 0.80 * maskReal) * spokenGate * tensionSafe)
+                    .coerceAtMost(0.28)
                 if (dmGain > 1e-4) {
                     midOut += dmGain * dmSig
                 }

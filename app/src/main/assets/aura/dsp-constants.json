@@ -215,7 +215,7 @@
       "antiMudMidCutMax": 0.09,
       "voiceDemaskHz": 1650.0,
       "voiceDemaskQ": 1.15,
-      "voiceDemaskMaxGain": 0.165
+      "voiceDemaskMaxGain": 0.215
     }
   }
 }

@@ -558,7 +558,7 @@ object DspTuning {
         const val ANTI_MUD_MID_CUT_MAX = 0.09
         const val VOICE_DEMASK_HZ = 1650.0
         const val VOICE_DEMASK_Q = 1.15
-        const val VOICE_DEMASK_MAX_GAIN = 0.165
+        const val VOICE_DEMASK_MAX_GAIN = 0.215
     }
 }
 
