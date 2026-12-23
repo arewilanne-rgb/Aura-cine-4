@@ -139,7 +139,7 @@
         catch (e) {}
         refreshTrackingBadge();
       });
-      proBtn.title = "Afficher ou masquer les réglages Pro (Suivi, Respiration, Caractère Voix)";
+      proBtn.title = "Afficher ou masquer les réglages Pro (Suivi, Respiration, Nuit, Objets 4D)";
       proBtn.setAttribute("aria-expanded", String(!!trackingProOpen));
       var headTrackBtn = pillButton("◎ Suivi", function () {
         var next = !settings.liveHeadTrack;

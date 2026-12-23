@@ -3623,7 +3623,7 @@ pico.instantiate_detection_memory = function(size)
       panel.objects4dWrap.hidden = collapsed || !trackingObjects4dOn || isRefB;
     }
     if (panel.voiceBassWrap) {
-      panel.voiceBassWrap.hidden = !showPro;
+      panel.voiceBassWrap.hidden = collapsed;
     }
     if (panel.syncCalUi) {
       panel.syncCalUi();
