@@ -211,11 +211,15 @@ class StreamAndMusicAnalyzer {
         val midPresence = smoothStep(0.010, 0.035, midRms)
         val tonalOrWarm = max(smoothStep(0.18, 0.45, frame.stftHarmonicity), smoothStep(0.012, 0.042, bodyRms))
         // True spoken speech = (STFT vocal gate WITH centered syllabic articulation) OR (strictly centered dry voice)
+        val l1 = DspTuning.L1_FloorAndVocal
         val modulatedSpeech = frame.stftVocGate *
             smoothStep(0.16, 0.42, frame.stftSyllabicMod) *
             smoothStep(0.52, 0.78, frame.centerPurityEnv)
         val dryMonoSpeech = frame.vocGateSmooth * smoothStep(0.76, 0.92, frame.centerPurityEnv)
-        val speechEvidence = max(modulatedSpeech, dryMonoSpeech)
+        val neuralUnderscoredSpeech = frame.stemVoice *
+            smoothStep(l1.VOC_NAT_SING_SYLL_LO, l1.VOC_NAT_SING_SYLL_HI, frame.stftSyllabicMod) *
+            smoothStep(0.38, 0.68, frame.stftCoherence)
+        val speechEvidence = max(max(modulatedSpeech, dryMonoSpeech), neuralUnderscoredSpeech)
         val notSpeech = 1.0 - smoothStep(0.18, 0.48, speechEvidence)
         val neuralMusicCue = frame.stemMusic * (1.0 - 0.85 * frame.stemVoice) * frame.stemMusicMaskFull *
             smoothStep(0.008, 0.030, bodyRms)

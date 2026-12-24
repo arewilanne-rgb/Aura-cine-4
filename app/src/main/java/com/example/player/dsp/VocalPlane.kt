@@ -473,7 +473,10 @@ class VocalPlane : DspStage {
             sibDuckSm += (if (sibTgt > sibDuckSm) sibAtk else sibRelNext) * (sibTgt - sibDuckSm)
 
             val breathSig = midIntimateBreathBand.process(midOut)
-            val intimateBreath = l1.INTIMATE_BREATH_MIX * vocGate * (1.0 - 0.75 * sibGate) * breathSig
+            val tensionSafe = 1.0 - (tensionDuckSm / (l1.TENSION_GUARD_MAX_CUT + 1e-6)).coerceIn(0.0, 1.0) * 0.70
+            val airBridgeSyll = smoothStep(0.06, 0.22, frame.stftSyllabicMod) * (1.0 - 0.85 * frame.musicPureScore) * frame.quietFloorGate
+            val airBridgeMix = (10.0.pow(l1.VOC_NAT_AIR_MAX_DB / 20.0) - 1.0) * 0.42 * airBridgeSyll
+            val intimateBreath = (l1.INTIMATE_BREATH_MIX + airBridgeMix) * vocGate * (1.0 - 0.85 * sibGate) * tensionSafe * breathSig
 
             midOut = midOut + grainAdd - (sibDuckSm * sibSig) + intimateBreath
         } else {
@@ -491,7 +494,12 @@ class VocalPlane : DspStage {
             vocLoEnv += (if (absMorphLo > vocLoEnv) grainAtk else grainRel) * (absMorphLo - vocLoEnv)
             vocMidRefEnv += (if (absMorphMid > vocMidRefEnv) grainAtk else grainRel) * (absMorphMid - vocMidRefEnv)
             val loRatio = vocLoEnv / (vocMidRefEnv + 0.004)
-            val baritoneCut = l1.VOC_MORPH_BARITONE_CUT_DB * smoothStep(0.78, 1.35, loRatio)
+            val baritoneScale = if (frame.calMode == AuraCalMode.CUSTOM && !frame.isExternalEffective) {
+                1.0 + 0.35 * l1.VOC_NAT_LOW_CUT_MAX
+            } else {
+                1.0
+            }
+            val baritoneCut = l1.VOC_MORPH_BARITONE_CUT_DB * baritoneScale * smoothStep(0.78, 1.35, loRatio)
             val thinLift = l1.VOC_MORPH_THIN_LIFT_DB * (1.0 - smoothStep(0.24, 0.44, loRatio)) * smoothStep(0.002, 0.012, vocMidRefEnv)
             vocMorphChestDeltaDb = (thinLift - baritoneCut) * vocGate * (1.0 - 0.85 * frame.musicPureScore)
 
@@ -654,7 +662,18 @@ class VocalPlane : DspStage {
         val morphDeltaDb = if (frame.isNextOrCustom) vocMorphChestDeltaDb else 0.0
         val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * l1.CHAR_CHEST_SLOPE_DB * frame.vocGateSmooth + morphDeltaDb)
             .coerceIn(-3.0, 7.8)
-        val warmthDb = (frame.look.warmthExtraDb + frame.vBassDelta * l1.CHAR_WARMTH_SLOPE_DB * frame.vocGateSmooth)
+        val natWarmSpkDb = if (frame.isNextOrCustom && !frame.isExternalEffective) {
+            val baseWarm = when {
+                frame.calMode == AuraCalMode.CUSTOM -> l1.VOC_NAT_WARM_CUST_DB
+                frame.heritageActive -> l1.VOC_NAT_WARM_HER_DB
+                else -> 0.0
+            }
+            baseWarm * frame.vocGateSmooth * smoothStep(0.08, 0.24, frame.stftSyllabicMod) *
+                (1.0 - 0.85 * frame.musicPureScore) * frame.quietFloorGate
+        } else {
+            0.0
+        }
+        val warmthDb = (frame.look.warmthExtraDb + frame.vBassDelta * l1.CHAR_WARMTH_SLOPE_DB * frame.vocGateSmooth + natWarmSpkDb)
             .coerceIn(-2.5, 6.2)
         val sfVoiceBoostDb = if (frame.isNextOrCustom) {
             val spokenUnderscoreKeep = 1.0 - 0.70 * smoothStep(0.15, 0.40, frame.stftSyllabicMod)

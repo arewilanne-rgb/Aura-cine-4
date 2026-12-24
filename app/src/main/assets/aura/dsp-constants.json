@@ -38,7 +38,15 @@
       "microAttMaxGain": 0.21,
       "quietFloorLoDb": -54.0,
       "quietFloorHiDb": -42.0,
-      "softVocLiftMaxDb": 2.8
+      "softVocLiftMaxDb": 2.8,
+      "vocNatAirStartHz": 4600.0,
+      "vocNatAirMaxDb": 1.85,
+      "vocNatWarmCustDb": 0.85,
+      "vocNatWarmHerDb": 0.50,
+      "vocNatLowCutMax": 0.88,
+      "vocNatCleanBassGuard": 0.55,
+      "vocNatSingSyllLo": 0.14,
+      "vocNatSingSyllHi": 0.30
     },
     "L1b_heritage": {
       "releaseGainDb": -6.0,

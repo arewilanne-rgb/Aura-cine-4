@@ -476,9 +476,10 @@ class SubBass : DspStage {
                 val ovSafe = 1.0 - 0.55 * frame.stemLowOverlap
                 val nightSafe = if (frame.nightModeActive) 0.55 else 1.0
                 val widthSafe = 1.0 - 0.72 * frame.sfWidthBoost
+                val vocSafe = 1.0 - DspTuning.L1_FloorAndVocal.VOC_NAT_CLEAN_BASS_GUARD * smoothStep(0.16, 0.42, frame.stemVoice)
                 val cbDynScale = 0.42 + 0.58 * smoothStep(0.036, 0.150, slowEnv)
                 val cbScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.35) * frame.quietFloorGate * cbDynScale
-                val cbGain = excSafe * ovSafe * nightSafe * widthSafe * frame.stemBassClean * cbDepth * cbScale
+                val cbGain = excSafe * ovSafe * nightSafe * widthSafe * vocSafe * frame.stemBassClean * cbDepth * cbScale
                 val cbSig = cbGain * (l10.CLEAN_BASS_FUND_GAIN * cbFund + l10.CLEAN_BASS_H2_GAIN * quadEff)
                 subTotalL += cbSig
                 subTotalR += cbSig

@@ -97,6 +97,14 @@ const STRICT_CHECKS = [
   ["L1.microAttBpQ", T.microAtt.bpQ, J.L1_floorAndVocal.microAttBpQ, kotlinVal(kt.L1, "MICRO_ATT_BP_Q")],
   ["L1.microAttDecayMs", T.microAtt.decSec * 1000, J.L1_floorAndVocal.microAttDecayMs, kotlinVal(kt.L1, "MICRO_ATT_DECAY_MS")],
   ["L1.microAttMaxGain", T.microAtt.maxGain, J.L1_floorAndVocal.microAttMaxGain, kotlinVal(kt.L1, "MICRO_ATT_MAX_GAIN")],
+  ["L1.vocNatAirStartHz", T.vocalNatural.airStartHz, J.L1_floorAndVocal.vocNatAirStartHz, kotlinVal(kt.L1, "VOC_NAT_AIR_START_HZ")],
+  ["L1.vocNatAirMaxDb", T.vocalNatural.airMaxDb, J.L1_floorAndVocal.vocNatAirMaxDb, kotlinVal(kt.L1, "VOC_NAT_AIR_MAX_DB")],
+  ["L1.vocNatWarmCustDb", T.vocalNatural.warmCustDb, J.L1_floorAndVocal.vocNatWarmCustDb, kotlinVal(kt.L1, "VOC_NAT_WARM_CUST_DB")],
+  ["L1.vocNatWarmHerDb", T.vocalNatural.warmHerDb, J.L1_floorAndVocal.vocNatWarmHerDb, kotlinVal(kt.L1, "VOC_NAT_WARM_HER_DB")],
+  ["L1.vocNatLowCutMax", T.vocalNatural.lowCutMax, J.L1_floorAndVocal.vocNatLowCutMax, kotlinVal(kt.L1, "VOC_NAT_LOW_CUT_MAX")],
+  ["L1.vocNatCleanBassGuard", T.vocalNatural.cleanBassGuard, J.L1_floorAndVocal.vocNatCleanBassGuard, kotlinVal(kt.L1, "VOC_NAT_CLEAN_BASS_GUARD")],
+  ["L1.vocNatSingSyllLo", T.vocalNatural.singSyllLo, J.L1_floorAndVocal.vocNatSingSyllLo, kotlinVal(kt.L1, "VOC_NAT_SING_SYLL_LO")],
+  ["L1.vocNatSingSyllHi", T.vocalNatural.singSyllHi, J.L1_floorAndVocal.vocNatSingSyllHi, kotlinVal(kt.L1, "VOC_NAT_SING_SYLL_HI")],
 
   // L4 Sub-Bass & Cinema Punch
   ["L4.cinemaPunchBpHz", T.cinemaPunch.bpHz, J.L4_subBassAndExcursion.cinemaPunchBpHz, kotlinVal(kt.L4, "CINEMA_PUNCH_BP_HZ")],

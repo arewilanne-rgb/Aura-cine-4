@@ -126,6 +126,16 @@ object DspTuning {
         const val SOFT_VOC_ATK_SEC = 0.055
         const val SOFT_VOC_FAST_ATK_SEC = 0.022
         const val SOFT_VOC_REL_SEC = 0.160
+
+        // Speech-gated Vocal Naturalness refinement (Next Heritage HP & Sur-Mesure HP only; 0.0 on V66/CURRENT/HP)
+        const val VOC_NAT_AIR_START_HZ = 4600.0
+        const val VOC_NAT_AIR_MAX_DB = 1.85
+        const val VOC_NAT_WARM_CUST_DB = 0.85
+        const val VOC_NAT_WARM_HER_DB = 0.50
+        const val VOC_NAT_LOW_CUT_MAX = 0.88
+        const val VOC_NAT_CLEAN_BASS_GUARD = 0.55
+        const val VOC_NAT_SING_SYLL_LO = 0.14
+        const val VOC_NAT_SING_SYLL_HI = 0.30
     }
 
     /**
