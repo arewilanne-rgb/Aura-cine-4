@@ -1,0 +1,1123 @@
+{
+ "genBy": "banc-scenes.mjs",
+ "profile": "Heritage-D20",
+ "winSec": 12,
+ "rows": [
+  {
+   "file": "Personnalis__1_5cd724c0.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 19,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.32,
+    "musique": 0.13,
+    "action": 1.39,
+    "calme": 0
+   },
+   "dRmsDb": 0.15,
+   "abDb": -2.13,
+   "crestDrop": -0.57,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.036,
+   "stems": [
+    0.032,
+    0.762,
+    0.05,
+    0.231
+   ],
+   "stemsPk": [
+    0.15,
+    0.97,
+    0.22,
+    0.93
+   ],
+   "vMask": 0,
+   "lowOv": 0.014,
+   "bClean": 0.309,
+   "maxStepDb": 13.51,
+   "smDb": 4.09,
+   "psdM": [
+    -38.7,
+    -33.7,
+    -30.8,
+    -40,
+    -47.1,
+    -53.7
+   ],
+   "psdS": [
+    -40.7,
+    -33.7,
+    -25.2,
+    -35.5,
+    -43.3,
+    -49.6
+   ],
+   "neur": {
+    "dRms": 0.07,
+    "dMid": [
+     -0.58,
+     -0.64,
+     -1.5,
+     -0.94,
+     -0.87,
+     -0.77
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__1_5cd724c0.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 64,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.21,
+    "musique": 0.44,
+    "action": 1.43,
+    "calme": 0
+   },
+   "dRmsDb": 0.24,
+   "abDb": -3.17,
+   "crestDrop": -1.54,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.024,
+    0.787,
+    0.177,
+    0.078
+   ],
+   "stemsPk": [
+    0.09,
+    0.95,
+    0.46,
+    0.44
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.663,
+   "maxStepDb": 15.01,
+   "smDb": 1.7,
+   "psdM": [
+    -36.3,
+    -32.6,
+    -36.1,
+    -45,
+    -48.2,
+    -51.1
+   ],
+   "psdS": [
+    -38.1,
+    -33.6,
+    -30.6,
+    -40.5,
+    -44.5,
+    -46.6
+   ],
+   "neur": {
+    "dRms": 0.07,
+    "dMid": [
+     -0.23,
+     -0.24,
+     -1.16,
+     -0.6,
+     -0.58,
+     -0.53
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__1_5cd724c0.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 109,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.36,
+    "musique": 0.73,
+    "action": 1.01,
+    "calme": 0
+   },
+   "dRmsDb": 0.43,
+   "abDb": -2.05,
+   "crestDrop": 1.6,
+   "minShHi": 0.89,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.036,
+    0.553,
+    0.293,
+    0.22
+   ],
+   "stemsPk": [
+    0.16,
+    0.91,
+    0.65,
+    0.92
+   ],
+   "vMask": 0,
+   "lowOv": 0.001,
+   "bClean": 0.509,
+   "maxStepDb": 11.07,
+   "smDb": 2.13,
+   "psdM": [
+    -34.7,
+    -29.2,
+    -30.5,
+    -35.2,
+    -38.6,
+    -48.6
+   ],
+   "psdS": [
+    -36.7,
+    -30.4,
+    -26.6,
+    -29.5,
+    -35.5,
+    -44.8
+   ],
+   "neur": {
+    "dRms": 0.04,
+    "dMid": [
+     -0.14,
+     -0.14,
+     -0.64,
+     -0.4,
+     -0.32,
+     -0.31
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__2_c831cf42.wav",
+   "note": "dialogue/musique (ancre dialogue)",
+   "start": 22,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.4,
+    "musique": 0.13,
+    "action": 1.24,
+    "calme": 0
+   },
+   "dRmsDb": 0.15,
+   "abDb": -1.99,
+   "crestDrop": -0.83,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.08,
+   "stems": [
+    0.035,
+    0.682,
+    0.053,
+    0.316
+   ],
+   "stemsPk": [
+    0.16,
+    0.95,
+    0.19,
+    0.93
+   ],
+   "vMask": 0,
+   "lowOv": 0.008,
+   "bClean": 0.299,
+   "maxStepDb": 13.19,
+   "smDb": 3.51,
+   "psdM": [
+    -37.6,
+    -33.3,
+    -30.1,
+    -38.6,
+    -47.9,
+    -49.4
+   ],
+   "psdS": [
+    -41.4,
+    -33.8,
+    -25.2,
+    -33.7,
+    -43.6,
+    -44.8
+   ],
+   "neur": {
+    "dRms": 0.13,
+    "dMid": [
+     -0.5,
+     -0.47,
+     -1.08,
+     -0.89,
+     -0.76,
+     -0.69
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__2_c831cf42.wav",
+   "note": "dialogue/musique (ancre dialogue)",
+   "start": 72,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.24,
+    "musique": 0.16,
+    "action": 1.3,
+    "calme": 0
+   },
+   "dRmsDb": -0.37,
+   "abDb": -2.02,
+   "crestDrop": -0.96,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.003,
+   "stems": [
+    0.021,
+    0.713,
+    0.063,
+    0.288
+   ],
+   "stemsPk": [
+    0.11,
+    0.94,
+    0.23,
+    0.88
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.196,
+   "maxStepDb": 11.67,
+   "smDb": 4.22,
+   "psdM": [
+    -47.6,
+    -35.6,
+    -30.9,
+    -37.9,
+    -45.8,
+    -43
+   ],
+   "psdS": [
+    -50.7,
+    -35.4,
+    -26.2,
+    -31.8,
+    -41.6,
+    -38.5
+   ],
+   "neur": {
+    "dRms": 0.08,
+    "dMid": [
+     -0.62,
+     -0.68,
+     -1.28,
+     -1.02,
+     -0.75,
+     -0.71
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__2_c831cf42.wav",
+   "note": "dialogue/musique (ancre dialogue)",
+   "start": 123,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.8,
+    "musique": 0.09,
+    "action": 0.46,
+    "calme": 0.58
+   },
+   "dRmsDb": -0.2,
+   "abDb": -2.13,
+   "crestDrop": 1.12,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.044,
+    0.255,
+    0.037,
+    0.725
+   ],
+   "stemsPk": [
+    0.36,
+    0.94,
+    0.26,
+    1
+   ],
+   "vMask": 0,
+   "lowOv": 0.019,
+   "bClean": 0.116,
+   "maxStepDb": 10.08,
+   "smDb": 5.84,
+   "psdM": [
+    -44.1,
+    -35.4,
+    -33.7,
+    -32.7,
+    -40.9,
+    -46.4
+   ],
+   "psdS": [
+    -47.7,
+    -38,
+    -30.6,
+    -23.9,
+    -37.4,
+    -42.4
+   ],
+   "neur": {
+    "dRms": -0.08,
+    "dMid": [
+     -0.59,
+     -0.61,
+     -0.76,
+     -0.76,
+     -0.7,
+     -0.72
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__3_81a41ee3.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 8,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.7,
+    "musique": 0.33,
+    "action": 1.05,
+    "calme": 0
+   },
+   "dRmsDb": 0.19,
+   "abDb": -0.28,
+   "crestDrop": 0.01,
+   "minShHi": 0.93,
+   "dlgPct": 0,
+   "maxDlg": 0.139,
+   "stems": [
+    0.02,
+    0.577,
+    0.132,
+    0.195
+   ],
+   "stemsPk": [
+    0.14,
+    0.94,
+    0.64,
+    0.99
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.505,
+   "maxStepDb": 19.84,
+   "smDb": 1.42,
+   "psdM": [
+    -42.2,
+    -32.4,
+    -36,
+    -46,
+    -53.9,
+    -49.3
+   ],
+   "psdS": [
+    -45.5,
+    -34.5,
+    -31.2,
+    -40.1,
+    -49.6,
+    -43.9
+   ],
+   "neur": {
+    "dRms": 0.16,
+    "dMid": [
+     -0.11,
+     -0.14,
+     -0.74,
+     -0.69,
+     -0.41,
+     -0.42
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__3_81a41ee3.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 26,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.88,
+    "musique": 0.09,
+    "action": 0.69,
+    "calme": 0.35
+   },
+   "dRmsDb": -0.37,
+   "abDb": -1.41,
+   "crestDrop": -0.26,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.031,
+   "stems": [
+    0.086,
+    0.378,
+    0.034,
+    0.546
+   ],
+   "stemsPk": [
+    0.85,
+    0.98,
+    0.49,
+    0.97
+   ],
+   "vMask": 0.014,
+   "lowOv": 0.046,
+   "bClean": 0.047,
+   "maxStepDb": 23.73,
+   "smDb": 3.36,
+   "psdM": [
+    -47.5,
+    -38.2,
+    -28.7,
+    -41.8,
+    -52.6,
+    -60.2
+   ],
+   "psdS": [
+    -56.1,
+    -38,
+    -25.2,
+    -35.6,
+    -48.6,
+    -55.6
+   ],
+   "neur": {
+    "dRms": 0.02,
+    "dMid": [
+     -0.48,
+     -0.36,
+     -0.45,
+     -0.36,
+     -0.33,
+     -0.49
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__3_81a41ee3.wav",
+   "note": "haute-dynamique (ancre action)",
+   "start": 44,
+   "dur": 12,
+   "contexte": {
+    "voix": 2,
+    "musique": 0.01,
+    "action": 0.6,
+    "calme": 0.43
+   },
+   "dRmsDb": -0.29,
+   "abDb": -1.24,
+   "crestDrop": -0.25,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.036,
+   "stems": [
+    0.164,
+    0.329,
+    0.002,
+    0.62
+   ],
+   "stemsPk": [
+    0.9,
+    0.89,
+    0.05,
+    0.99
+   ],
+   "vMask": 0.057,
+   "lowOv": 0.099,
+   "bClean": 0.002,
+   "maxStepDb": 14.96,
+   "smDb": 3.38,
+   "psdM": [
+    -55.9,
+    -39.3,
+    -27.4,
+    -44.5,
+    -58.1,
+    -63.1
+   ],
+   "psdS": [
+    -60.7,
+    -39.1,
+    -23.9,
+    -39.5,
+    -54.2,
+    -59.1
+   ],
+   "neur": {
+    "dRms": -0.06,
+    "dMid": [
+     -0.37,
+     -0.5,
+     -0.47,
+     -0.3,
+     -0.33,
+     -0.33
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__4_6599061e.wav",
+   "note": "contenu libre",
+   "start": 16,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.03,
+    "musique": 0.04,
+    "action": 1.15,
+    "calme": 0.08
+   },
+   "dRmsDb": -0.02,
+   "abDb": -1.64,
+   "crestDrop": -0.5,
+   "minShHi": 0.86,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.047,
+    0.632,
+    0.015,
+    0.41
+   ],
+   "stemsPk": [
+    0.46,
+    0.94,
+    0.11,
+    0.95
+   ],
+   "vMask": 0.001,
+   "lowOv": 0.024,
+   "bClean": 0.127,
+   "maxStepDb": 12.61,
+   "smDb": 4.07,
+   "psdM": [
+    -44.5,
+    -32,
+    -26.8,
+    -38.2,
+    -44.6,
+    -47.7
+   ],
+   "psdS": [
+    -46.8,
+    -30.9,
+    -22.2,
+    -32.5,
+    -40.5,
+    -43.2
+   ],
+   "neur": {
+    "dRms": 0,
+    "dMid": [
+     -0.58,
+     -0.73,
+     -1.3,
+     -0.89,
+     -0.79,
+     -0.73
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__4_6599061e.wav",
+   "note": "contenu libre",
+   "start": 55,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.58,
+    "musique": 0.29,
+    "action": 1.28,
+    "calme": 0
+   },
+   "dRmsDb": -0.04,
+   "abDb": -1.73,
+   "crestDrop": -0.57,
+   "minShHi": 0.86,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.035,
+    0.704,
+    0.115,
+    0.231
+   ],
+   "stemsPk": [
+    0.26,
+    0.96,
+    0.4,
+    0.78
+   ],
+   "vMask": 0,
+   "lowOv": 0.01,
+   "bClean": 0.135,
+   "maxStepDb": 13.12,
+   "smDb": 4.29,
+   "psdM": [
+    -44.7,
+    -34.1,
+    -27.9,
+    -34.3,
+    -36.7,
+    -39.8
+   ],
+   "psdS": [
+    -46.9,
+    -33.3,
+    -23.2,
+    -29,
+    -32.6,
+    -35.3
+   ],
+   "neur": {
+    "dRms": 0.08,
+    "dMid": [
+     -0.6,
+     -0.71,
+     -1.39,
+     -1.04,
+     -0.89,
+     -0.75
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__4_6599061e.wav",
+   "note": "contenu libre",
+   "start": 93,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.35,
+    "musique": 0.26,
+    "action": 1.17,
+    "calme": 0
+   },
+   "dRmsDb": -0.31,
+   "abDb": -1.86,
+   "crestDrop": -0.63,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0,
+   "stems": [
+    0.052,
+    0.643,
+    0.104,
+    0.294
+   ],
+   "stemsPk": [
+    0.61,
+    0.9,
+    0.39,
+    0.97
+   ],
+   "vMask": 0.001,
+   "lowOv": 0.035,
+   "bClean": 0.267,
+   "maxStepDb": 11.48,
+   "smDb": 3.3,
+   "psdM": [
+    -40.9,
+    -30.7,
+    -29,
+    -34.8,
+    -39.8,
+    -40.3
+   ],
+   "psdS": [
+    -43.1,
+    -30.1,
+    -25.1,
+    -29.2,
+    -35.7,
+    -35.9
+   ],
+   "neur": {
+    "dRms": -0.09,
+    "dMid": [
+     -0.48,
+     -0.62,
+     -1.1,
+     -0.98,
+     -0.73,
+     -0.65
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__5_ce562749.wav",
+   "note": "contenu libre",
+   "start": 16,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.88,
+    "musique": 0.14,
+    "action": 0.38,
+    "calme": 0.42
+   },
+   "dRmsDb": -0.36,
+   "abDb": -1.89,
+   "crestDrop": -1.39,
+   "minShHi": 0.87,
+   "dlgPct": 0,
+   "maxDlg": 0.063,
+   "stems": [
+    0.111,
+    0.211,
+    0.056,
+    0.258
+   ],
+   "stemsPk": [
+    0.85,
+    0.92,
+    0.37,
+    0.97
+   ],
+   "vMask": 0.017,
+   "lowOv": 0.07,
+   "bClean": 0.065,
+   "maxStepDb": 16.35,
+   "smDb": 1.96,
+   "psdM": [
+    -50.6,
+    -33.7,
+    -30.3,
+    -40.6,
+    -39.7,
+    -42.5
+   ],
+   "psdS": [
+    -53,
+    -34.9,
+    -28.6,
+    -34,
+    -35.7,
+    -37.5
+   ],
+   "neur": {
+    "dRms": -0.26,
+    "dMid": [
+     -0.53,
+     -0.61,
+     -0.38,
+     -0.39,
+     -0.45,
+     -0.52
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__5_ce562749.wav",
+   "note": "contenu libre",
+   "start": 53,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.38,
+    "musique": 0.17,
+    "action": 0.76,
+    "calme": 0.25
+   },
+   "dRmsDb": -0.13,
+   "abDb": -1.6,
+   "crestDrop": 1.04,
+   "minShHi": 0.71,
+   "dlgPct": 0,
+   "maxDlg": 0.035,
+   "stems": [
+    0.082,
+    0.418,
+    0.066,
+    0.54
+   ],
+   "stemsPk": [
+    0.62,
+    0.8,
+    0.25,
+    0.99
+   ],
+   "vMask": 0.007,
+   "lowOv": 0.08,
+   "bClean": 0.126,
+   "maxStepDb": 14.12,
+   "smDb": 2.75,
+   "psdM": [
+    -41.9,
+    -33.1,
+    -29.5,
+    -37.5,
+    -38.1,
+    -48.4
+   ],
+   "psdS": [
+    -44.5,
+    -33.8,
+    -26.2,
+    -32.6,
+    -34.4,
+    -44.3
+   ],
+   "neur": {
+    "dRms": -0.11,
+    "dMid": [
+     -0.41,
+     -0.48,
+     -0.62,
+     -0.42,
+     -0.4,
+     -0.44
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__5_ce562749.wav",
+   "note": "contenu libre",
+   "start": 90,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.16,
+    "musique": 0.2,
+    "action": 0.58,
+    "calme": 0.04
+   },
+   "dRmsDb": -0.34,
+   "abDb": -2.11,
+   "crestDrop": 2.08,
+   "minShHi": 0.61,
+   "dlgPct": 0.1,
+   "maxDlg": 0.233,
+   "stems": [
+    0.028,
+    0.318,
+    0.079,
+    0.668
+   ],
+   "stemsPk": [
+    0.16,
+    0.78,
+    0.5,
+    1
+   ],
+   "vMask": 0,
+   "lowOv": 0.005,
+   "bClean": 0.037,
+   "maxStepDb": 11.77,
+   "smDb": 4.68,
+   "psdM": [
+    -49.5,
+    -37.2,
+    -30.6,
+    -32,
+    -37.9,
+    -51.9
+   ],
+   "psdS": [
+    -51.8,
+    -37.4,
+    -27.1,
+    -25.3,
+    -33.8,
+    -47.2
+   ],
+   "neur": {
+    "dRms": -0.05,
+    "dMid": [
+     -0.59,
+     -0.6,
+     -0.65,
+     -0.69,
+     -0.63,
+     -0.61
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__6_77396a68.wav",
+   "note": "calme equilibre (ancre calme)",
+   "start": 25,
+   "dur": 12,
+   "contexte": {
+    "voix": 1.77,
+    "musique": 0.12,
+    "action": 1.01,
+    "calme": 0.01
+   },
+   "dRmsDb": -0.15,
+   "abDb": -2.32,
+   "crestDrop": 0,
+   "minShHi": 1,
+   "dlgPct": 0.9,
+   "maxDlg": 0.355,
+   "stems": [
+    0.019,
+    0.557,
+    0.048,
+    0.458
+   ],
+   "stemsPk": [
+    0.08,
+    0.92,
+    0.19,
+    0.99
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.172,
+   "maxStepDb": 12.11,
+   "smDb": 5.44,
+   "psdM": [
+    -48.5,
+    -37.1,
+    -33,
+    -36.4,
+    -42.9,
+    -43.8
+   ],
+   "psdS": [
+    -50.7,
+    -36.9,
+    -27,
+    -29.5,
+    -38.3,
+    -39
+   ],
+   "neur": {
+    "dRms": 0.02,
+    "dMid": [
+     -0.69,
+     -0.77,
+     -1.4,
+     -0.93,
+     -0.86,
+     -0.81
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__6_77396a68.wav",
+   "note": "calme equilibre (ancre calme)",
+   "start": 82,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.45,
+    "musique": 0.25,
+    "action": 0.85,
+    "calme": 0.11
+   },
+   "dRmsDb": -0.19,
+   "abDb": -2.25,
+   "crestDrop": -0.63,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.09,
+   "stems": [
+    0.01,
+    0.465,
+    0.101,
+    0.502
+   ],
+   "stemsPk": [
+    0.03,
+    0.89,
+    0.27,
+    0.99
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.211,
+   "maxStepDb": 10.5,
+   "smDb": 5.19,
+   "psdM": [
+    -49.1,
+    -38,
+    -35.9,
+    -35.4,
+    -36.3,
+    -42.5
+   ],
+   "psdS": [
+    -51,
+    -37.7,
+    -29.6,
+    -29.2,
+    -31.7,
+    -37.8
+   ],
+   "neur": {
+    "dRms": 0.01,
+    "dMid": [
+     -0.62,
+     -0.68,
+     -1.26,
+     -0.87,
+     -0.74,
+     -0.69
+    ]
+   }
+  },
+  {
+   "file": "Personnalis__6_77396a68.wav",
+   "note": "calme equilibre (ancre calme)",
+   "start": 139,
+   "dur": 12,
+   "contexte": {
+    "voix": 0.12,
+    "musique": 0.35,
+    "action": 1.22,
+    "calme": 0
+   },
+   "dRmsDb": -0.25,
+   "abDb": -2.09,
+   "crestDrop": -1,
+   "minShHi": 1,
+   "dlgPct": 0,
+   "maxDlg": 0.023,
+   "stems": [
+    0.011,
+    0.669,
+    0.139,
+    0.262
+   ],
+   "stemsPk": [
+    0.05,
+    0.94,
+    0.48,
+    0.89
+   ],
+   "vMask": 0,
+   "lowOv": 0,
+   "bClean": 0.038,
+   "maxStepDb": 9.25,
+   "smDb": 5.3,
+   "psdM": [
+    -52,
+    -41.7,
+    -32.2,
+    -32.4,
+    -40.4,
+    -50.1
+   ],
+   "psdS": [
+    -54.2,
+    -40.9,
+    -26.1,
+    -27.4,
+    -36.3,
+    -45.4
+   ],
+   "neur": {
+    "dRms": 0.07,
+    "dMid": [
+     -0.55,
+     -0.72,
+     -1.57,
+     -1.05,
+     -0.86,
+     -0.81
+    ]
+   }
+  }
+ ]
+}
