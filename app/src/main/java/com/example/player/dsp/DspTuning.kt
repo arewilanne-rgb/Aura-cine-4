@@ -552,7 +552,7 @@ object DspTuning {
         const val VOICE_MICRO_ER_BOOST = 0.36
         const val SFX_XTC_PROJ_BOOST = 0.46
         const val SFX_LATERAL_ER_BOOST = 0.52
-        const val MUSIC_WIDTH_FREE_BOOST = 0.16
+        const val MUSIC_WIDTH_FREE_BOOST = 0.20
         const val MUSIC_GRAIN_FREE_BOOST = 0.38
         const val MUSIC_STAGE_BLOOM_BOOST = 0.24
         const val AMB_FDN_ROUTE_BOOST = 0.44
@@ -564,11 +564,11 @@ object DspTuning {
         const val CLEAN_BASS_H2_GAIN = 0.08
         const val ANTI_MUD_HZ = 225.0
         const val ANTI_MUD_Q = 1.35
-        const val ANTI_MUD_SIDE_CUT_MAX = 0.24
-        const val ANTI_MUD_MID_CUT_MAX = 0.09
+        const val ANTI_MUD_SIDE_CUT_MAX = 0.30
+        const val ANTI_MUD_MID_CUT_MAX = 0.11
         const val VOICE_DEMASK_HZ = 1650.0
         const val VOICE_DEMASK_Q = 1.15
-        const val VOICE_DEMASK_MAX_GAIN = 0.215
+        const val VOICE_DEMASK_MAX_GAIN = 0.285
     }
 }
 

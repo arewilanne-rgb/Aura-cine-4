@@ -788,7 +788,7 @@ class Limiter : DspStage {
             0.0
         }
         val vAutoComp = if (frame.isNextOrCustom) {
-            val neuralDemaskComp = 0.14 * frame.stemVoiceMasking *
+            val neuralDemaskComp = 0.05 * frame.stemVoiceMasking *
                 frame.neuralVoiceRemix.coerceIn(0.0, 1.5) *
                 (1.0 - 0.85 * frame.musicPureScore)
             (l6.VOC_AUTO_PWR_COMP + 0.14 * frame.softVocLiftDb) * frame.vocGateSmooth + neuralDemaskComp

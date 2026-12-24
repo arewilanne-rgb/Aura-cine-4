@@ -63,6 +63,12 @@ class StftDialogueAnalyzer {
     private var nsBinBand = IntArray(256) { -1 }
     private val nsBandE = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsBandInPhNum = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandPanNum = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandPeak = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandSumE = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandCnt = IntArray(AuraStemNetWeights.BANDS)
+    private val nsBandFastE = DoubleArray(AuraStemNetWeights.BANDS)
+    private val nsBandSlowE = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsPrevBandE = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsBandEF = FloatArray(AuraStemNetWeights.BANDS)
     private val nsFeatures = FloatArray(AuraStemNetWeights.IN_DIM)
@@ -70,6 +76,8 @@ class StftDialogueAnalyzer {
     private var nsEnvSlow = 0.0
     private var nsEnvFastA = 0.40
     private var nsEnvSlowA = 0.08
+    private var nsBandFastA = 0.20
+    private var nsBandSlowA = 0.02
     private var nsHasPrevBand = false
 
     // Precomputed F0 candidates spanning human speech (90 Hz .. 340 Hz)
@@ -253,6 +261,8 @@ class StftDialogueAnalyzer {
         aSyllModRel = 1.0 - exp(-hopS / 0.110)
         nsEnvFastA = 1.0 - exp(-hopS / 0.010)
         nsEnvSlowA = 1.0 - exp(-hopS / 0.120)
+        nsBandFastA = 1.0 - exp(-hopS / 0.024)
+        nsBandSlowA = 1.0 - exp(-hopS / 0.240)
         neuralSeparator.prepare(hopS)
         reset()
     }
@@ -265,6 +275,8 @@ class StftDialogueAnalyzer {
         stftPmc.fill(0.0); stftFlC.fill(1.0); stftSpC.fill(0.0); stftSpCs.fill(0.0)
         eBarkC.fill(0.0); eBarkBg.fill(0.0); barkDuck.fill(0.0)
         nsBandE.fill(0.0); nsBandInPhNum.fill(0.0); nsPrevBandE.fill(0.0)
+        nsBandPanNum.fill(0.0); nsBandPeak.fill(0.0); nsBandSumE.fill(0.0); nsBandCnt.fill(0)
+        nsBandFastE.fill(0.0); nsBandSlowE.fill(0.0)
         nsBandEF.fill(0f); nsFeatures.fill(0f)
         nsEnvFast = 0.0; nsEnvSlow = 0.0; nsHasPrevBand = false
         neuralSeparator.reset()
@@ -383,6 +395,10 @@ class StftDialogueAnalyzer {
             eBarkBg.fill(0.0)
             nsBandE.fill(0.0)
             nsBandInPhNum.fill(0.0)
+            nsBandPanNum.fill(0.0)
+            nsBandPeak.fill(0.0)
+            nsBandSumE.fill(0.0)
+            nsBandCnt.fill(0)
 
             var eMidU = 1e-20
             var eDiffU = 1e-20
@@ -482,6 +498,10 @@ class StftDialogueAnalyzer {
                     val signedInPh = (plr / (0.5 * (pll + prr) + 1e-20)).coerceIn(-1.0, 1.0)
                     nsBandE[nb] += eBin
                     nsBandInPhNum[nb] += eBin * signedInPh * (1.0 - 0.45 * bal)
+                    nsBandPanNum[nb] += eBin * bal
+                    nsBandSumE[nb] += eBin
+                    nsBandCnt[nb]++
+                    if (eBin > nsBandPeak[nb]) nsBandPeak[nb] = eBin
                 }
                 if (fHz in 120.0..3200.0) {
                     if (fHz <= 400.0) eOrchBody += eBin else if (fHz >= 450.0) eOrchUpper += eBin
@@ -684,12 +704,18 @@ class StftDialogueAnalyzer {
             barkDuckMid = max(max(barkDuck[2], barkDuck[3]), max(barkDuck[4], barkDuck[5])).coerceIn(0.0, 1.0)
             barkDuckHiMid = max(barkDuck[6], barkDuck[7]).coerceIn(0.0, 1.0)
 
-            // [LOOP 10] Extract 56 strictly level-invariant features & run causal INT8 4-stem neural separator
+            // [LOOP 10] Extract 104 strictly level-invariant v5 features & run causal INT8 4-stem neural separator
             val nsTotE = eOrchTot + 1e-18
             val nsRms = sqrt(nsTotE * norm)
-            if (!nsHasPrevBand) {
+            val hadPrev = nsHasPrevBand
+            if (!hadPrev) {
                 nsEnvFast = nsRms
                 nsEnvSlow = nsRms
+                for (b in 0 until AuraStemNetWeights.BANDS) {
+                    val sh = (nsBandE[b] + 1e-18) / nsTotE
+                    nsBandFastE[b] = sh
+                    nsBandSlowE[b] = sh
+                }
             } else {
                 nsEnvFast += nsEnvFastA * (nsRms - nsEnvFast)
                 nsEnvSlow += nsEnvSlowA * (nsRms - nsEnvSlow)
@@ -704,14 +730,28 @@ class StftDialogueAnalyzer {
                 if (b in 2..14 && share > 0.008) activeBroadBands++
                 val logShare = ((ln(share) * invLn10 + 3.0) / 3.0).coerceIn(0.0, 1.0)
                 val bCoh = (nsBandInPhNum[b] / (eb + 1e-18)).coerceIn(-1.0, 1.0)
-                val flux = if (!nsHasPrevBand) {
+                val flux = if (!hadPrev) {
                     0.0
                 } else {
                     (max(0.0, (eb - nsPrevBandE[b]) / (eb + nsPrevBandE[b] + 1e-18)) * 2.0).coerceIn(0.0, 1.0)
                 }
-                nsFeatures[b * 3 + 0] = logShare.toFloat()
-                nsFeatures[b * 3 + 1] = bCoh.toFloat()
-                nsFeatures[b * 3 + 2] = flux.toFloat()
+                val bPan = (nsBandPanNum[b] / (eb + 1e-18)).coerceIn(0.0, 1.0)
+                val cntB = nsBandCnt[b]
+                val meanB = nsBandSumE[b] / cntB.coerceAtLeast(1) + 1e-20
+                val p2mB = if (cntB >= 2) nsBandPeak[b] / meanB else 1.0
+                val bTone = smoothStep(1.5, 6.0, p2mB).coerceIn(0.0, 1.0)
+                if (hadPrev) {
+                    nsBandFastE[b] += nsBandFastA * (share - nsBandFastE[b])
+                    nsBandSlowE[b] += nsBandSlowA * (share - nsBandSlowE[b])
+                }
+                val bMod = (((nsBandFastE[b] - nsBandSlowE[b]) / (nsBandFastE[b] + nsBandSlowE[b] + 1e-6)) * 2.5).coerceIn(-1.0, 1.0)
+                val fi = b * 6
+                nsFeatures[fi + 0] = logShare.toFloat()
+                nsFeatures[fi + 1] = bCoh.toFloat()
+                nsFeatures[fi + 2] = flux.toFloat()
+                nsFeatures[fi + 3] = bPan.toFloat()
+                nsFeatures[fi + 4] = bTone.toFloat()
+                nsFeatures[fi + 5] = bMod.toFloat()
                 nsPrevBandE[b] = eb
                 geoLogSum += ln(eb + 1e-18)
             }
@@ -727,14 +767,14 @@ class StftDialogueAnalyzer {
             val nsHfRatio = (nsEHi / nsTotE).coerceIn(0.0, 1.0)
             val nsTrCrest = ((nsEnvFast / (nsEnvSlow + 1e-5) - 1.05) / 1.4).coerceIn(0.0, 1.0)
 
-            nsFeatures[48] = nsHarm.toFloat()
-            nsFeatures[49] = syllModEnv.coerceIn(0.0, 1.0).toFloat()
-            nsFeatures[50] = nsFlatness.toFloat()
-            nsFeatures[51] = nsPanAsym.toFloat()
-            nsFeatures[52] = nsDiffRatio.toFloat()
-            nsFeatures[53] = nsSubRatio.toFloat()
-            nsFeatures[54] = nsHfRatio.toFloat()
-            nsFeatures[55] = nsTrCrest.toFloat()
+            nsFeatures[96] = nsHarm.toFloat()
+            nsFeatures[97] = syllModEnv.coerceIn(0.0, 1.0).toFloat()
+            nsFeatures[98] = nsFlatness.toFloat()
+            nsFeatures[99] = nsPanAsym.toFloat()
+            nsFeatures[100] = nsDiffRatio.toFloat()
+            nsFeatures[101] = nsSubRatio.toFloat()
+            nsFeatures[102] = nsHfRatio.toFloat()
+            nsFeatures[103] = nsTrCrest.toFloat()
 
             nsBroadbandGate = smoothStep(2.0, 4.0, activeBroadBands.toDouble())
             val nsFloorGate = smoothStep(0.0020, 0.0079, nsRms)

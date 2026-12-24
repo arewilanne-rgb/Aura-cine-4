@@ -201,14 +201,14 @@
       "modelAsset": "aura/aura_stem4_int8.onnx",
       "bands": 16,
       "stems": 4,
-      "hiddenDim": 64,
+      "hiddenDim": 96,
       "causalLatencyMs": 16.0,
       "simultBlend": 0.68,
       "voiceBattleProtectBoost": 0.32,
       "voiceMicroErBoost": 0.36,
       "sfxXtcProjBoost": 0.46,
       "sfxLateralErBoost": 0.52,
-      "musicWidthFreeBoost": 0.16,
+      "musicWidthFreeBoost": 0.20,
       "musicGrainFreeBoost": 0.38,
       "musicStageBloomBoost": 0.24,
       "ambFdnRouteBoost": 0.44,
@@ -219,11 +219,11 @@
       "cleanBassH2Gain": 0.08,
       "antiMudHz": 225.0,
       "antiMudQ": 1.35,
-      "antiMudSideCutMax": 0.24,
-      "antiMudMidCutMax": 0.09,
+      "antiMudSideCutMax": 0.30,
+      "antiMudMidCutMax": 0.11,
       "voiceDemaskHz": 1650.0,
       "voiceDemaskQ": 1.15,
-      "voiceDemaskMaxGain": 0.215
+      "voiceDemaskMaxGain": 0.285
     }
   }
 }

@@ -258,7 +258,7 @@ class NeuralStemSeparator {
 
     /**
      * Audio-thread entry point (called once per STFT hop, zero allocations, zero locks).
-     * @param features Length-56 level-invariant acoustic-spatial features.
+     * @param features Length-104 level-invariant acoustic-spatial features (`AuraStemNetWeights.IN_DIM`).
      * @param bandEnergy Length-16 Bark band energies for posterior weighting.
      * @param activeGate Smooth signal floor gate (0 in silence, 1 on active audio).
      */
