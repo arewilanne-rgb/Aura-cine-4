@@ -913,7 +913,7 @@ const mPurity=Math.max(mPurityRaw,.94*vConfEff);
 const subTuneGuard=(this.ptF0Hz<115&&vocBinPurity>.55)?(1-.80*this.ss(.035,.15,this.syllMod)):1;
 const herNotPureMus=1-.90*this.ss(.35,.68,this.nsMusicPure);
 const herCenteredSpk=this.heritage?(this.centerLock*this.ss(.38,.62,vocBinPurity)*this.ss(.52,.80,mPurityRaw)):0;
-const herStemSpk=this.heritage?(this.ss(.25,.58,this.stemVoice)*this.ss(.08,.20,syllOscNext)):0;
+const herStemSpk=this.heritage?(this.ss(.10,.32,this.stemVoice)*this.ss(.08,.20,syllOscNext)):0;
 const herSyllSingEsc=this.heritage?herNotPureMus*Math.max(this.ss(T.vocalNatural.singSyllLo,T.vocalNatural.singSyllHi,syllOsc),herCenteredSpk*this.ss(.095,.20,syllOscNext),.92*herStemSpk):0;
 const herSpeechSingGuard=this.heritage?(1-Math.max(this.ss(.34,.44,this.syllMod),herSyllSingEsc)):1;
 const singDiffBranch=this.cDiffUp>.24&&this.syllMod<.22?(1-this.ss(.10,.24,this.syllMod))*this.ss(.20,.50,this.cDiffUp)*(this.heritage?(1-.90*herSyllSingEsc):1):0;
@@ -1301,10 +1301,10 @@ const vnBodyGate=this.ss(1.5e-7,2.5e-6,eVocMid500*norm);
 const vnSyllEsc=this.ss(T.vocalNatural.singSyllLo,T.vocalNatural.singSyllHi,syllOscNext)*this.centerLock*this.ss(.38,.68,vocBinPurity)*vnBodyGate;
 const vnTuneGuard=1-.85*this.tuneSing*(1-.92*vnSyllEsc);
 const vnMusGuard=Math.max(.88*vnSyllEsc*(1-.95*this.singScore),this.heritage?(1-.90*this.ss(.38,.72,this.stemMusic)*(1-this.ss(.28,.55,this.stemVoice))):nsMusSingGuard);
-const vocNatSpeakGate=sigFloorGate*vnBodyGate*this.ss(-46,-34,totDb)*this.ss(.16,.38,dlgAny)*(isNext?formantGateNext:1)*this.centerLock*this.ss(.26,.60,mPurity)*this.ss(.045,.16,Math.max(syllOscNext,this.syllMod))*(1-.95*this.singScore)*vnTuneGuard*vnMusGuard;
+const vocNatSpeakGate=sigFloorGate*vnBodyGate*this.ss(-46,-34,totDb)*this.ss(.04,.16,dlgAny)*(isNext?formantGateNext:1)*this.centerLock*this.ss(.26,.60,mPurity)*this.ss(.045,.16,Math.max(syllOscNext,this.syllMod))*(1-.95*this.singScore)*vnTuneGuard*vnMusGuard;
 if(custSpk>1e-4){
 const vocLoRatioC=eVocLo120/(eVocMid500+1e-18);
-const custRichTgt=this.ss(.05,.32,vocLoRatioC)*this.ss(.16,.38,dlgAny)*this.centerLock;
+const custRichTgt=this.ss(.05,.32,vocLoRatioC)*this.ss(.04,.16,dlgAny)*this.centerLock;
 this.custVocRichSm+=(custRichTgt>this.custVocRichSm?.28:.12)*(custRichTgt-this.custVocRichSm);
 custLoCut=custSpk*T.vocalNatural.lowCutMax*Math.min(1,this.custVocRichSm)*(.70+.30*(1-bgMaskNeed))*vocNatSpeakGate;
 custSubTrim=custLoCut*(1-.45*bgMaskNeed);
@@ -1568,7 +1568,7 @@ stageBloomDomeMul=1+T.stageBloom.domeMax*this.stageBloom*nsBloomFree;
 const nsSfxEff=isNextOrCust?Math.max(this.nsSfxPure,T.neural4Stem.simultBlend*this.nsSfxSimult):0;
 const nsAmbDomeEff=isNextOrCust?Math.max(this.nsAmbPure*this.nsAmbMaskDome,T.neural4Stem.simultBlend*this.nsAmbDomeSimult):0;
 const nsAmbDomeMul=isNextOrCust?(1+T.neural4Stem.ambDomeRouteBoost*nsAmbDomeEff*(1-this.tailDampingSmooth)*(1-.35*dlgAny)):1;
-const nsSfxXtcMul=isNextOrCust?(1+T.neural4Stem.sfxXtcProjBoost*nsSfxEff*(1-this.ss(-8,-2,totDb))):1;
+const nsSfxXtcMul=isNextOrCust?(1+T.neural4Stem.sfxXtcProjBoost*(1-.60*this.ss(.10,.30,this.stemVoice))*nsSfxEff*(1-this.ss(-8,-2,totDb))):1;
 const sfxErDrive=isNext?actD*sigFloorGate*immC*this.ss(.14,.50,nsSfxEff)*(1-this.ss(-6,-1,totDb)):0;
 const ambAntiPhaseGuard=isNext?(1-.42*this.ss(.55,.92,this.nsAmbPure)*(1-this.dlgConf)):1;
 this.tVelvet=actD*cAmb*sigFloorGate*rAmt*(1-.22*calmBed)*(P.velvetBase+1.08*emoU+.36*wFan+.32*wCon+.55*d20Free+1.35*sfWOpen-.26*wAct-.40*wVoi)*(.45+.55*imm)*(1-.22*scInt+.18*scMus+.16*musDepth)*sideAmbVoiceKeep*respAmbMul*arcAmbMul*stageBloomPlan3Mul;
@@ -1963,7 +1963,7 @@ const rawGeoR=.48*vnBuf[(vnW-this.tGeoR1)&vnMask]-.28*vnBuf[(vnW-this.tGeoR2)&vn
 let geoErL=rawGeoL,geoErR=rawGeoR;
 if(spkOutOfBox){this.erAirLpL+=this.erAirLpA*(rawGeoL-this.erAirLpL);this.erAirLpR+=this.erAirLpA*(rawGeoR-this.erAirLpR);geoErL=this.bq(35,this.erAirLpL);geoErR=this.bq(36,this.erAirLpR);}
 const nsSfxErEff=this.calMode>=2?Math.max(this.nsSfxPure,T.neural4Stem.simultBlend*this.nsSfxSimult):0;
-const nsSfxErMul=this.calMode>=2?(1+T.neural4Stem.sfxLateralErBoost*nsSfxErEff):1;
+const nsSfxErMul=this.calMode>=2?(1+T.neural4Stem.sfxLateralErBoost*(1-.60*this.ss(.10,.30,this.stemVoice))*nsSfxErEff):1;
 const erMixL=.64*this.rearLp+.42*geoErL*nsSfxErMul*tailProtGlobal;
 const erMixR=.64*this.rearLpR+.42*geoErR*nsSfxErMul*tailProtGlobal;
 if(isNextP){
