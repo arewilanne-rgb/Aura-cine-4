@@ -260,7 +260,7 @@ class SidePlane : DspStage {
             val sfxPure = frame.stemSfx * (1.0 - 0.85 * frame.stemVoice) * (1.0 - 0.75 * frame.stemMusic) *
                 (0.50 * frame.stemSfxMaskHi + 0.50 * frame.stemSfxCrack)
             val sfxEff = maxOf(sfxPure, l10.SIMULT_BLEND * frame.stemSfxSimult)
-            val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
+            val sfxMicroMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * (1.0 - 0.60 * smoothStep(0.10, 0.30, frame.stemVoice)) * sfxEff
             val sideMicroLift = 1.0 + l5.SIDE_MICRO_LIFT_MAX * sideTrAtt * sfxMicroMul * (1.0 / (1.0 + 1.2 * sideTrFast))
 
             val aSideVoc = abs(sideVocBand)

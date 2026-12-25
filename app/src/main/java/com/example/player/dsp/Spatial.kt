@@ -163,6 +163,10 @@ class Spatial : DspStage {
     private var stageBloomAtk = 0.000013
     private var stageBloomRel = 0.000038
     private var stageBloomDlgRel = 0.000055
+    // Smoothed side presence envelope (2 ms atk / 25 ms rel) to avoid zero-crossing chopper clicks on Next/Custom
+    private var sidePresEnv = 0.0
+    private var sidePresAtk = 0.01036
+    private var sidePresRel = 0.000833
 
     companion object {
         private const val INV_SQRT_8 = 0.35355339059327373
@@ -278,6 +282,8 @@ class Spatial : DspStage {
         stageBloomAtk = 1.0 - exp(-1.0 / (fs * l5.STAGE_BLOOM_RISE_TC_SEC))
         stageBloomRel = 1.0 - exp(-1.0 / (fs * l5.STAGE_BLOOM_FALL_TC_SEC))
         stageBloomDlgRel = 1.0 - exp(-1.0 / (fs * l5.STAGE_BLOOM_DLG_FALL_TC_SEC))
+        sidePresAtk = 1.0 - exp(-1.0 / (fs * 0.002))
+        sidePresRel = 1.0 - exp(-1.0 / (fs * 0.025))
 
         reset()
     }
@@ -300,6 +306,7 @@ class Spatial : DspStage {
         reflBufL.fill(0f); reflBufR.fill(0f); reflWriteIdx = 0
         vocHaloBuf.fill(0f); vocHaloW = 0; vocHaloHpState = 0.0; vocHaloLpL = 0.0; vocHaloLpR = 0.0
         midEarlyLpL = 0.0; midEarlyLpR = 0.0
+        sidePresEnv = 0.0
         fdnPreBuf.fill(0f); fdnPreW = 0; fdnAirLp = 0.0
         rearShadowLpL = 0.0; rearShadowLpR = 0.0
         domeLpL = 0.0; domeLpR = 0.0
@@ -462,7 +469,13 @@ class Spatial : DspStage {
         }
 
         // 1. Early reflections buffer write (zero bleed on pure centered mono dialogue; discrete 5.1/7.1 SL/SR/BL/BR feed rear/ER)
-        val sidePresent = smoothStep(0.0002, 0.0025, abs(sideOut))
+        val sidePresent = if (isNextOrCustom) {
+            val absSide = abs(sideOut)
+            sidePresEnv += (if (absSide > sidePresEnv) sidePresAtk else sidePresRel) * (absSide - sidePresEnv)
+            smoothStep(0.0002, 0.0025, sidePresEnv)
+        } else {
+            smoothStep(0.0002, 0.0025, abs(sideOut))
+        }
         val quietGate = if (isNextOrCustom) frame.quietFloorGate else 1.0
         // [LOOP 10] On-Device AI 4-Stem clean routing gates (strictly 0.0 on V66 & CURRENT)
         val l10 = DspTuning.L10_Neural4Stem
@@ -716,7 +729,7 @@ class Spatial : DspStage {
             // [LOOP 10] Stem 2 (Pure/Simultaneous SFX) -> lateral ER projection; Stem 4 (Pure/Simultaneous Ambience) -> direct 8x8 FDN routing
             val ambVocSoftGate = 1.0 - 0.52 * smoothStep(0.28, 0.72, max(voicePure, vocGate))
             val ambFdnMul = (1.0 + l10.AMB_FDN_ROUTE_BOOST * ambDiffEff) * ambVocSoftGate
-            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
+            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * (1.0 - 0.60 * smoothStep(0.10, 0.30, frame.stemVoice)) * sfxEff
             val fdnOutL = 0.38 * (fdnLp0 + fdnLp2 + fdnLp4 + fdnLp6) * ambFdnMul
             val fdnOutR = 0.38 * (fdnLp1 + fdnLp3 + fdnLp5 + fdnLp7) * ambFdnMul
             val fdnWgt = (0.42 + 0.12 * musicDepthOpen) * fdnFade
@@ -732,7 +745,7 @@ class Spatial : DspStage {
                 fdnLp4 *= 0.96; fdnLp5 *= 0.96; fdnLp6 *= 0.96; fdnLp7 *= 0.96
                 fdnDiffX1 *= 0.96; fdnDiffY1 *= 0.96
             }
-            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * sfxEff
+            val sfxErMul = 1.0 + l10.SFX_LATERAL_ER_BOOST * (1.0 - 0.60 * smoothStep(0.10, 0.30, frame.stemVoice)) * sfxEff
             rL = earlyRefL * sfxErMul * effRoomMix * dlgPriorityMul
             rR = earlyRefR * sfxErMul * effRoomMix * dlgPriorityMul
         }
@@ -798,7 +811,7 @@ class Spatial : DspStage {
         val sideLo = xtcSplitLpState
         val sideHi = sideForXtc - sideLo
         // [LOOP 10] Stem 2 (Pure/Simultaneous SFX) -> aggressive off-screen Dual-Band XTC projection (0% voice/orchestra touch)
-        val sfxXtcMul = 1.0 + l10.SFX_XTC_PROJ_BOOST * sfxEff
+        val sfxXtcMul = 1.0 + l10.SFX_XTC_PROJ_BOOST * (1.0 - 0.60 * smoothStep(0.10, 0.30, frame.stemVoice)) * sfxEff
         val effXtcMix = (frame.xtcMixSm * frame.xtcCpuFade * respXtcMul * sfxXtcMul * quietGate).coerceAtMost(l5.XTC_EFF_MIX_CAP)
         val xtcAddL: Double
         val xtcAddR: Double

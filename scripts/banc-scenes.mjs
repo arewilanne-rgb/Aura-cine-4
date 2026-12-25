@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * check-real-wavs.mjs
+ * banc-scenes.mjs
  *
- * Repeatable Real-WAV Neural 4-Stem & Spatial A/B Evaluation Harness for Aura Ciné.
+ * Real-WAV scene evaluation harness for Aura Ciné (Mid/Side band deltas, stems, safety & L/R metrics).
  * Evaluates user-uploaded short tablet/movie WAV clips (16-bit, 24-bit, or 32-bit float; mono/stereo)
  * across landscape tablet speaker profiles (Next10-Std & Heritage-D20) with:
  *   - Neural ON vs Neural OFF exact 1024-pt Hann FFT PSD Mid/Side band deltas
@@ -13,9 +13,9 @@
  *   - Optional --json <report.json> output for round-over-round tracking
  *
  * Usage:
- *   node scripts/check-real-wavs.mjs [clip1.wav clip2.wav ...]
- *   node scripts/check-real-wavs.mjs --dir public/assets/aistudio
- *   node scripts/check-real-wavs.mjs --compare path/to/old-03-worklet-immersion.js --json tmp/round.json
+ *   node scripts/banc-scenes.mjs [clip1.wav clip2.wav ...]
+ *   node scripts/banc-scenes.mjs --dir public/assets/aistudio
+ *   node scripts/banc-scenes.mjs --compare path/to/old-03-worklet-immersion.js --json tmp/round.json
  */
 
 import assert from "node:assert/strict";

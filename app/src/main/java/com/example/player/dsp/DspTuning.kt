@@ -538,7 +538,7 @@ object DspTuning {
     }
 
     /**
-     * [LOOP 10] On-Device Real-Time AI 4-Stem Separation (`AuraStemNet-v2` GRU-64 INT8 on NPU/NNAPI; Next & Custom only).
+     * [LOOP 10] On-Device Real-Time AI 4-Stem Separation (`AuraStemNet-v3` GRU-96 INT8 on NPU/NNAPI; Next & Custom only).
      * Strictly 0.0 on frozen reference modes `V66` and `CURRENT`.
      * Routes 4 clean separated stems:
      *  1. Pure Voice -> VocalPlane battle protection, 1.65 kHz spoken de-masker & dedicated micro-ER room anchor (0% FDN/music bleed)
