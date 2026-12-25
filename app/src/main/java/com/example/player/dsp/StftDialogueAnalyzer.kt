@@ -61,6 +61,26 @@ class StftDialogueAnalyzer {
     // [LOOP 10] On-Device AI 4-Stem Separator (16-band level-invariant feature buffers, zero-alloc)
     val neuralSeparator = NeuralStemSeparator()
     private var nsBinBand = IntArray(256) { -1 }
+    // [Palier 1A] Raised-cosine 16-band interpolation tables & zero-alloc STFT spectral-mask sidechain buffers
+    internal var nsBandLo = IntArray(256) { -1 }
+        private set
+    internal var nsBandHi = IntArray(256) { -1 }
+        private set
+    internal var nsBandWLo = DoubleArray(256)
+        private set
+    internal var nsBandWHi = DoubleArray(256)
+        private set
+    internal var nsBassTaper = DoubleArray(256)
+        private set
+    private var stemRe = DoubleArray(512)
+    private var stemIm = DoubleArray(512)
+    private var accStemAmb = DoubleArray(512)
+    private var accStemBass = DoubleArray(512)
+    private var nsBinV = DoubleArray(256)
+    private var nsBinX = DoubleArray(256)
+    private var nsBinM = DoubleArray(256)
+    private var nsBinA = DoubleArray(256)
+    private var nsBinTmp = DoubleArray(256)
     private val nsBandE = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsBandInPhNum = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsBandPanNum = DoubleArray(AuraStemNetWeights.BANDS)
@@ -134,6 +154,10 @@ class StftDialogueAnalyzer {
         private set
     var outRefAlignedR: Double = 0.0
         private set
+    var outStemAmb: Double = 0.0
+        private set
+    var outStemBassNonVoc: Double = 0.0
+        private set
 
     fun prepare(fs: Double) {
         sampleRateHz = fs
@@ -157,6 +181,10 @@ class StftDialogueAnalyzer {
             fftIm = DoubleArray(n)
             fftWin = DoubleArray(n)
             fftBr = IntArray(n)
+            stemRe = DoubleArray(n)
+            stemIm = DoubleArray(n)
+            accStemAmb = DoubleArray(n)
+            accStemBass = DoubleArray(n)
         }
         if (fftCos.size != h) {
             fftCos = DoubleArray(h)
@@ -175,6 +203,16 @@ class StftDialogueAnalyzer {
             stftBarkWLo = DoubleArray(h)
             stftBarkWHi = DoubleArray(h)
             nsBinBand = IntArray(h) { -1 }
+            nsBandLo = IntArray(h) { -1 }
+            nsBandHi = IntArray(h) { -1 }
+            nsBandWLo = DoubleArray(h)
+            nsBandWHi = DoubleArray(h)
+            nsBassTaper = DoubleArray(h)
+            nsBinV = DoubleArray(h)
+            nsBinX = DoubleArray(h)
+            nsBinM = DoubleArray(h)
+            nsBinA = DoubleArray(h)
+            nsBinTmp = DoubleArray(h)
         }
 
         var bits = 0
@@ -194,6 +232,9 @@ class StftDialogueAnalyzer {
         // 8 Bark bands spanning strictly 150 Hz – 5 kHz with raised-cosine inter-band transitions
         val bMids = doubleArrayOf(210.0, 355.0, 570.0, 900.0, 1425.0, 2200.0, 3175.0, 4350.0)
         val nsEdges = AuraStemNetWeights.BAND_EDGES_HZ
+        val nsMids = DoubleArray(AuraStemNetWeights.BANDS) { b ->
+            sqrt(nsEdges[b] * nsEdges[b + 1])
+        }
         for (k in 0 until h) {
             fftCos[k] = cos(2.0 * PI * k / n)
             fftSin[k] = sin(2.0 * PI * k / n)
@@ -204,6 +245,41 @@ class StftDialogueAnalyzer {
                     if (f >= nsEdges[nb] && f < nsEdges[nb + 1]) {
                         nsBinBand[k] = nb
                         break
+                    }
+                }
+            }
+            nsBandLo[k] = -1
+            nsBandHi[k] = -1
+            nsBandWLo[k] = 0.0
+            nsBandWHi[k] = 0.0
+            nsBassTaper[k] = when {
+                k == 0 -> 0.0
+                f < 40.0 -> 0.0
+                f <= 160.0 -> 1.0
+                f < 240.0 -> 0.5 + 0.5 * cos(PI * (f - 160.0) / 80.0)
+                else -> 0.0
+            }
+            if (k > 0 && f >= nsEdges[0] && f <= nsEdges[AuraStemNetWeights.BANDS]) {
+                when {
+                    f <= nsMids[0] -> {
+                        nsBandLo[k] = 0
+                        nsBandWLo[k] = 1.0
+                    }
+                    f >= nsMids[AuraStemNetWeights.BANDS - 1] -> {
+                        nsBandLo[k] = AuraStemNetWeights.BANDS - 1
+                        nsBandWLo[k] = 1.0
+                    }
+                    else -> {
+                        for (b in 0 until AuraStemNetWeights.BANDS - 1) {
+                            if (f >= nsMids[b] && f <= nsMids[b + 1]) {
+                                val t = 0.5 - 0.5 * cos(PI * (f - nsMids[b]) / (nsMids[b + 1] - nsMids[b]))
+                                nsBandLo[k] = b
+                                nsBandHi[k] = b + 1
+                                nsBandWLo[k] = 1.0 - t
+                                nsBandWHi[k] = t
+                                break
+                            }
+                        }
                     }
                 }
             }
@@ -271,6 +347,10 @@ class StftDialogueAnalyzer {
         inRingL.fill(0f); inRingR.fill(0f)
         accL.fill(0.0); accR.fill(0.0)
         fftRe.fill(0.0); fftIm.fill(0.0)
+        stemRe.fill(0.0); stemIm.fill(0.0)
+        accStemAmb.fill(0.0); accStemBass.fill(0.0)
+        nsBinV.fill(0.0); nsBinX.fill(0.0); nsBinM.fill(0.0); nsBinA.fill(0.0)
+        nsBinTmp.fill(0.0)
         stftPll.fill(0.0); stftPrr.fill(0.0); stftPlrRe.fill(0.0); stftPlrIm.fill(0.0)
         stftPmc.fill(0.0); stftFlC.fill(1.0); stftSpC.fill(0.0); stftSpCs.fill(0.0)
         eBarkC.fill(0.0); eBarkBg.fill(0.0); barkDuck.fill(0.0)
@@ -298,6 +378,7 @@ class StftDialogueAnalyzer {
         syllModEnv = 0.0
         outSigL = 0.0; outSigR = 0.0
         outRefAlignedL = 0.0; outRefAlignedR = 0.0
+        outStemAmb = 0.0; outStemBassNonVoc = 0.0
         barkDuckLowMid = 0.0; barkDuckMid = 0.0; barkDuckHiMid = 0.0
     }
 
@@ -326,6 +407,8 @@ class StftDialogueAnalyzer {
             outSigR = rawR
             outRefAlignedL = rawL
             outRefAlignedR = rawR
+            outStemAmb = accStemAmb[hopCnt]
+            outStemBassNonVoc = accStemBass[hopCnt]
             hopCnt++
             if (hopCnt >= vfH) {
                 hopCnt = 0
@@ -781,7 +864,71 @@ class StftDialogueAnalyzer {
             neuralSeparator.processHop(nsFeatures, nsBandEF, nsFloorGate)
         }
 
-        if (skipSynthesis) return
+        if (skipSynthesis) {
+            System.arraycopy(accStemAmb, h, accStemAmb, 0, h)
+            java.util.Arrays.fill(accStemAmb, h, n, 0.0)
+            System.arraycopy(accStemBass, h, accStemBass, 0, h)
+            java.util.Arrays.fill(accStemBass, h, n, 0.0)
+            if (reducedCpuTier) return
+
+            // Interpolate 16-band AuraStemNet-v3 soft masks with raised-cosine curves + 3-bin [0.2, 0.6, 0.2] smoothing
+            interpolateStemMask(0, nsBinV, h)
+            interpolateStemMask(1, nsBinX, h)
+            interpolateStemMask(2, nsBinM, h)
+            interpolateStemMask(3, nsBinA, h)
+
+            val bbGate = nsBroadbandGate
+            stemRe[0] = 0.0; stemIm[0] = 0.0
+            stemRe[h] = 0.0; stemIm[h] = 0.0
+            for (k in 1 until h) {
+                val kn = n - k
+                val zr = re[k]; val zi = im[k]
+                val nr = re[kn]; val ni = im[kn]
+                val xlr = 0.5 * (zr + nr); val xli = 0.5 * (zi - ni)
+                val xrr = 0.5 * (zi + ni); val xri = 0.5 * (nr - zr)
+
+                val bv = nsBinV[k]
+                val bx = nsBinX[k]
+                val bm = nsBinM[k]
+                val ba = nsBinA[k]
+
+                val fHz = k * binHz
+                val wAmbSpec = if (fHz >= 150.0) {
+                    max(0.0, ba + 0.30 * bm - 0.85 * bv - 0.55 * bx) * bbGate
+                } else {
+                    0.0
+                }
+                val sideR = 0.5 * (xlr - xrr)
+                val sideI = 0.5 * (xli - xri)
+                val ambR = sideR * wAmbSpec
+                val ambI = sideI * wAmbSpec
+
+                val taper = nsBassTaper[k]
+                val wBassSpec = if (taper > 0.0) {
+                    taper * ((bm + bx) - 0.90 * bv).coerceIn(0.0, 1.0)
+                } else {
+                    0.0
+                }
+                val midR = 0.5 * (xlr + xrr)
+                val midI = 0.5 * (xli + xri)
+                val basR = midR * wBassSpec
+                val basI = midI * wBassSpec
+
+                stemRe[k] = ambR - basI
+                stemIm[k] = ambI + basR
+                stemRe[kn] = ambR + basI
+                stemIm[kn] = basR - ambI
+            }
+
+            fftInPlace(stemRe, stemIm, inv = true)
+            val sc = 1.0 / n
+            for (j in 0 until n) {
+                val wsc = w[j] * sc
+                accStemAmb[j] += stemRe[j] * wsc
+                accStemBass[j] += stemIm[j] * wsc
+            }
+            return
+        }
 
         // Pass 2: Spectral re-synthesis — Side ducking strictly confined to 8 Bark bands (150 Hz–5 kHz)
         val l2 = DspTuning.L2_StftDialogue
@@ -891,6 +1038,34 @@ class StftDialogueAnalyzer {
             }
             size = size shl 1
             step = step shr 1
+        }
+    }
+
+    private fun interpolateStemMask(stem: Int, dst: DoubleArray, h: Int) {
+        val tmp = nsBinTmp
+        val ns = neuralSeparator
+        val loArr = nsBandLo
+        val hiArr = nsBandHi
+        val wLoArr = nsBandWLo
+        val wHiArr = nsBandWHi
+        tmp[0] = 0.0
+        for (k in 1 until h) {
+            val lo = loArr[k]
+            val hi = hiArr[k]
+            var v = 0.0
+            if (lo >= 0) v += ns.maskAt(lo, stem).toDouble() * wLoArr[k]
+            if (hi >= 0) v += ns.maskAt(hi, stem).toDouble() * wHiArr[k]
+            tmp[k] = v
+        }
+        dst[0] = 0.0
+        if (h > 2) {
+            dst[1] = 0.8 * tmp[1] + 0.2 * tmp[2]
+            for (k in 2 until h - 1) {
+                dst[k] = 0.2 * tmp[k - 1] + 0.6 * tmp[k] + 0.2 * tmp[k + 1]
+            }
+            dst[h - 1] = 0.2 * tmp[h - 2] + 0.8 * tmp[h - 1]
+        } else if (h > 1) {
+            dst[1] = tmp[1]
         }
     }
 }

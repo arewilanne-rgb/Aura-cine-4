@@ -659,7 +659,14 @@ class Spatial : DspStage {
         val fdnFade = frame.fdnCpuFade
         if (isNextOrCustom && effRoomMix > 1e-4 && fdnFade > 1e-4) {
             // Plan 3 acoustic separation: 22 ms pre-delay + dynamic 3.3–6.4 kHz air absorption before FDN (0% centered voice in FDN!)
-            fdnPreBuf[fdnPreW] = sideOut.toFloat()
+            val fdnInput = if (spkNext && (frame.stemAmbMaskDiffuse > 0.05 || frame.stemAmb > 0.05)) {
+                val fdnSpecBlend = (0.75 * smoothStep(0.10, 0.42, max(frame.stemAmb, frame.stemAmbDiffSimult))).coerceIn(0.0, 0.75)
+                val soloVoiceAtten = 1.0 - 0.55 * smoothStep(0.35, 0.75, frame.stemVoice * (1.0 - 0.70 * frame.stemMusic))
+                (sideOut * (1.0 - fdnSpecBlend) + frame.stemAmbAudio * fdnSpecBlend) * soloVoiceAtten
+            } else {
+                sideOut
+            }
+            fdnPreBuf[fdnPreW] = fdnInput.toFloat()
             val preDelayed = fdnPreBuf[(fdnPreW - fdnPreTap) and fdnPreMask].toDouble()
             fdnPreW = (fdnPreW + 1) and fdnPreMask
             val fdnAirOpen = (0.45 + 0.55 * max(frame.sceneCrescendo, effMusicBloom) -

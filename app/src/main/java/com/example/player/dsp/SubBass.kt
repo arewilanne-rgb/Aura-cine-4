@@ -74,6 +74,7 @@ class SubBass : DspStage {
     private var subArticEnv = 0.0
     private var excursionEnv = 0.0
     private var cleanBassFundEnv = 0.0
+    private var stemBassNonVocEnv = 0.0
     private var subFundEnv = 0.0
     private var midBassEnv = 0.0
     private var subLimGain = 1.0
@@ -180,7 +181,7 @@ class SubBass : DspStage {
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
         postImpactPeak = 0.0; subBreathDuck = 0.0
         subArticFast = 0.0; subArticSlow = 0.0; subArticEnv = 0.0
-        excursionEnv = 0.0; cleanBassFundEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
+        excursionEnv = 0.0; cleanBassFundEnv = 0.0; stemBassNonVocEnv = 0.0; subFundEnv = 0.0; midBassEnv = 0.0; lastHarmBackoff = 1.0
         subLimGain = 1.0
     }
 
@@ -464,9 +465,13 @@ class SubBass : DspStage {
         }
         // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz phase-coherent; strictly non-vocal Music/SFX, zero <48 Hz excursion)
         if (spkNext) {
+            // Keep cbFund strictly on zero-latency frame.mid (+20 deg constructive phase across 60-138 Hz) and
+            // apply the STFT spectral-masked non-vocal bass ratio via stemBassNonVocEnv to avoid 21.3 ms comb dips
             val cbFund = cleanBassLpf.process(cleanBassHpf1.process(frame.mid))
             val absCbFund = abs(cbFund)
             cleanBassFundEnv += (if (absCbFund > cleanBassFundEnv) excAtk else excRel) * (absCbFund - cleanBassFundEnv)
+            val absStemBass = abs(frame.stemBassNonVocAudio)
+            stemBassNonVocEnv += (if (absStemBass > stemBassNonVocEnv) excAtk else excRel) * (absStemBass - stemBassNonVocEnv)
             val cbDepth = frame.neuralBassDepth.coerceIn(0.0, 1.5)
             if (frame.stemBassClean > 1e-3 && cbDepth > 1e-3) {
                 val l10 = DspTuning.L10_Neural4Stem
@@ -481,10 +486,20 @@ class SubBass : DspStage {
                     DspTuning.L1_FloorAndVocal.VOC_NAT_CLEAN_BASS_GUARD * smoothStep(0.16, 0.42, frame.stemVoice),
                     0.65 * smoothStep(0.35, 0.75, acousticVoc)
                 )
+                val bassSpecBlend = (
+                    0.72 * smoothStep(0.14, 0.45, frame.stemVoice) * (1.0 - smoothStep(0.06, 0.16, frame.stemLowOverlap)) +
+                        0.45 * smoothStep(0.20, 0.55, frame.stemLowOverlap)
+                    ).coerceIn(0.0, 0.85)
+                val specBassRatio = if (cleanBassFundEnv > 1e-6) {
+                    (stemBassNonVocEnv / (cleanBassFundEnv + 1e-6)).coerceIn(0.0, 1.0)
+                } else {
+                    1.0
+                }
+                val specBassGain = (1.0 - bassSpecBlend) + bassSpecBlend * specBassRatio
                 val cbDynScale = 0.42 + 0.58 * smoothStep(0.036, 0.150, slowEnv)
                 val cbScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.35) * frame.quietFloorGate * cbDynScale
                 val cbGain = excSafe * ovSafe * nightSafe * widthSafe * vocSafe * frame.stemBassClean * cbDepth * cbScale
-                val cbSig = cbGain * (l10.CLEAN_BASS_FUND_GAIN * cbFund + l10.CLEAN_BASS_H2_GAIN * quadEff)
+                val cbSig = cbGain * (l10.CLEAN_BASS_FUND_GAIN * cbFund * specBassGain + l10.CLEAN_BASS_H2_GAIN * quadEff)
                 subTotalL += cbSig
                 subTotalR += cbSig
             }

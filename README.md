@@ -5,7 +5,7 @@ Lecteur cinéma Android (Jetpack Compose + Media3 + WebView AudioWorklet) optimi
 ## Architecture audio double moteur
 - **Moteur natif Kotlin** (`app/src/main/java/com/example/player/dsp/`) : chaîne temps réel zéro-allocation (`StftDialogueAnalyzer` → `VocalPlane` → `SidePlane` → `SubBass` → `Spatial` → `Limiter`), FDN 8×8 Sylvester-Hadamard modulée, XTC dual-band Hermite 4 points, égalisation analog-matched Vicanek, limiteur True-Peak 4× polyphase et dithering TPDF 16-bit.
 - **Moteur WebView** (`app/src/main/assets/aura/`) : `AudioWorklet` modulaire 5 fichiers en parité avec `dsp-constants.json`.
-- **Séparation neurale 4-stems (`AuraStemNet-v3`)** : noyau causal INT8 GRU-96 déterministe (`CausalStemNetInt8`, `IN=104, HID=96`, 71 424 MACs/hop sur worker lock-free triple-buffer) alimentant protection vocale, dé-masquage 1,65 kHz, anti-boue 225 Hz, basses propres 60–138 Hz et soft-gating d’ambiance FDN.
+- **Séparation neurale 4-stems (`AuraStemNet-v3`) + Palier 1A STFT** : noyau causal INT8 GRU-96 déterministe (`CausalStemNetInt8`, `IN=104, HID=96`, 71 424 MACs/hop sur worker lock-free triple-buffer) interpolé sur 16 bandes (cosinus surélevé + lissage 3-bins) et reconstruit en bus temporels séparés (`accAmb` ambiance pure pour le FDN 8×8, `accBass` grave non vocal 40–240 Hz pour les basses propres tablette, notch vocal `accS`) sans réentraînement.
 - **Suivi de tête & calibration** : `LiveHeadTracker` via détecteur visage matériel Camera2 (0 Mo ML embarqué) ; `AcousticRoomCalibrator` en mode micro interne mono symétrique (140–750 Hz, zéro décalage Haas G/D).
 
 ## Invariants stricts

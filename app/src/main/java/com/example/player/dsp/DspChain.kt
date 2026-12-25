@@ -131,6 +131,8 @@ class DspChain {
         frame.stemBassClean = 0.0
         frame.stemLowOverlap = 0.0
         frame.stemVoiceMasking = 0.0
+        frame.stemAmbAudio = 0.0
+        frame.stemBassNonVocAudio = 0.0
     }
 
     fun attachAndroidContext(context: android.content.Context) {
@@ -281,6 +283,8 @@ class DspChain {
             f.stemBassClean = ns.bassClean
             f.stemLowOverlap = ns.lowOverlap
             f.stemVoiceMasking = ns.voiceMasking
+            f.stemAmbAudio = stft.outStemAmb
+            f.stemBassNonVocAudio = stft.outStemBassNonVoc
             val absIn = kotlin.math.max(kotlin.math.abs(rawL), kotlin.math.abs(rawR))
             quietFloorEnv += (if (absIn > quietFloorEnv) quietFloorAtk else quietFloorRel) * (absIn - quietFloorEnv)
             val l1 = DspTuning.L1_FloorAndVocal
@@ -324,6 +328,8 @@ class DspChain {
             f.stemBassClean = 0.0
             f.stemLowOverlap = 0.0
             f.stemVoiceMasking = 0.0
+            f.stemAmbAudio = 0.0
+            f.stemBassNonVocAudio = 0.0
             f.quietFloorGate = 1.0
         }
 

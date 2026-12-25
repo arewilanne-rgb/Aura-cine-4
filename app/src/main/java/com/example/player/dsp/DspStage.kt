@@ -429,6 +429,9 @@ class DspFrame {
     var stemVoiceMasking: Double = 0.0
     var neuralBassDepth: Double = 1.0
     var neuralVoiceRemix: Double = 1.0
+    // [Palier 1A] Zero-alloc STFT spectral-mask separated audio sidechains (0.0 on V66/CURRENT)
+    var stemAmbAudio: Double = 0.0
+    var stemBassNonVocAudio: Double = 0.0
 
     // Spatial comfort & live head tracking state (Lot 11)
     var liveHeadActive: Boolean = false
