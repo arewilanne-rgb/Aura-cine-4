@@ -1486,7 +1486,7 @@ const dmBgCut=(nsDemaskSpk>1e-4&&wDemask1650[k]>1e-4)?(1-.52*nsDemaskSpk*(1-spK)
 if(isV66){
 const herBleed=(nsIrmOn&&irmV>0)?(1-.14*irmV*dlgAny):1;
 const herSfxCut=(nsIrmOn&&irmX>0)?(1-.06*irmX*(1-Math.min(1,spK*wVoc[k]*1.6))):1;
-const herSideSep=nsIrmOn?(herBleed*irmABoost):1;
+const herSideSep=nsIrmOn?((1+.16*irmX+.11*irmM)*herBleed*irmABoost):1;
 const gRem=(pf*gp+af*ga)*offPanLift,mRemR=.5*(rlr+rrr)*gRem*herBleed*herSfxCut*amMidKeep*dmBgCut,mRemI=.5*(rli+rri)*gRem*herBleed*herSfxCut*amMidKeep*dmBgCut,sRemR=.5*(rlr-rrr)*gRem*gSideD20*herSideSep*amSideKeep,sRemI=.5*(rli-rri)*gRem*gSideD20*herSideSep*amSideKeep;
 const cD20Trim=1-.14*d20Free*(1-spK*dlgAny);
 ylr=gc*cD20Trim*cr+mRemR+sRemR;yli=gc*cD20Trim*ci+mRemI+sRemI;yrr=gc*cD20Trim*cr+mRemR-sRemR;yri=gc*cD20Trim*ci+mRemI-sRemI;
