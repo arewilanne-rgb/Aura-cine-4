@@ -157,14 +157,6 @@ class Limiter : DspStage {
     // BS.1770 integrated energies & A/B gain state
     private val refKPowerByMode = DoubleArray(4) { 1e-6 }
     private val procKPowerByMode = DoubleArray(4) { 1e-6 }
-    private val abDeltaDbByMode = DoubleArray(4)
-    private val abDeltaInitByMode = IntArray(4)
-    private var abBlkSlowAlpha = 0.00121
-    private var abBlkRefPwr = 0.0
-    private var abBlkProcPwr = 0.0
-    private var abBlkValidCnt = 0
-    private var abBlkTotalCnt = 0
-    private var abBlkLastModeIdx = -1
     private var refInstPowerSmooth = 1e-6
     private var refPwrAlpha = 0.00007
     private var abQuietReliefSm = 0.0
@@ -282,7 +274,6 @@ class Limiter : DspStage {
         finLimRelSlow = 1.0 - exp(-1.0 / (sampleRateHz * l7.LIM_SLOW_REL_MS * 0.001))
         limHoldTransitionSamples = (sampleRateHz * l7.LIM_HOLD_TRANSITION_MS * 0.001).coerceAtLeast(16.0)
         kIntAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 2.2))
-        abBlkSlowAlpha = 1.0 - exp(-128.0 / (sampleRateHz * 2.2))
         refPwrAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.300))
         slowAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 0.700))
         pkDecayAlpha = 1.0 - exp(-1.0 / (sampleRateHz * 1.800))
@@ -358,13 +349,6 @@ class Limiter : DspStage {
         dqHead = 0; dqTail = 0; laSampleCounter = 0L
         refKPowerByMode.fill(1e-6)
         procKPowerByMode.fill(1e-6)
-        abDeltaDbByMode.fill(0.0)
-        abDeltaInitByMode.fill(0)
-        abBlkRefPwr = 0.0
-        abBlkProcPwr = 0.0
-        abBlkValidCnt = 0
-        abBlkTotalCnt = 0
-        abBlkLastModeIdx = -1
         refInstPowerSmooth = 1e-6
         abQuietReliefSm = 0.0
         abGainDbSmooth = 0.0; abGainLin = 1.0
@@ -816,45 +800,7 @@ class Limiter : DspStage {
 
         val modeIdx = frame.modeIdx
         val relGateThresh = max(1.0e-5, refKPowerByMode[modeIdx] * 0.10)
-        if (frame.isNextOrCustom) {
-            if (modeIdx != abBlkLastModeIdx) {
-                abBlkRefPwr = 0.0
-                abBlkProcPwr = 0.0
-                abBlkValidCnt = 0
-                abBlkTotalCnt = 0
-                abBlkLastModeIdx = modeIdx
-            }
-            if (frame.isBaselineLook && frame.quietFloorGate > 0.45 && finLimGain > 0.985 && !frame.isImpact && frame.impactBoost < 1.15) {
-                abBlkRefPwr += refInstPower
-                abBlkProcPwr += procInstPower
-                abBlkValidCnt++
-                if (refInstPower > relGateThresh && procInstPower > 1.0e-5) {
-                    refKPowerByMode[modeIdx] += kIntAlpha * (refInstPower - refKPowerByMode[modeIdx])
-                    procKPowerByMode[modeIdx] += kIntAlpha * (procInstPower - procKPowerByMode[modeIdx])
-                }
-            }
-            abBlkTotalCnt++
-            if (abBlkTotalCnt >= 128) {
-                if (abBlkValidCnt >= 96) {
-                    val inMean = abBlkRefPwr / abBlkValidCnt.toDouble()
-                    val outMean = abBlkProcPwr / abBlkValidCnt.toDouble()
-                    if (inMean > 2.0e-7 && outMean > 2.0e-7) {
-                        val cnt = ++abDeltaInitByMode[modeIdx]
-                        val aAdapt = max(abBlkSlowAlpha, 1.0 / (cnt.toDouble() + 44.0))
-                        val instDeltaDb = (10.0 * log10((outMean + 1e-12) / (inMean + 1e-12))).coerceIn(-4.0, 5.0)
-                        abDeltaDbByMode[modeIdx] = if (cnt == 1) {
-                            instDeltaDb * 0.25
-                        } else {
-                            (abDeltaDbByMode[modeIdx] + aAdapt * (instDeltaDb - abDeltaDbByMode[modeIdx])).coerceIn(-4.0, 5.5)
-                        }
-                    }
-                }
-                abBlkRefPwr = 0.0
-                abBlkProcPwr = 0.0
-                abBlkValidCnt = 0
-                abBlkTotalCnt = 0
-            }
-        } else if (frame.isBaselineLook && refInstPower > relGateThresh && procInstPower > 1.0e-5) {
+        if (frame.isBaselineLook && refInstPower > relGateThresh && procInstPower > 1.0e-5) {
             refKPowerByMode[modeIdx] += kIntAlpha * (refInstPower - refKPowerByMode[modeIdx])
             procKPowerByMode[modeIdx] += kIntAlpha * (procInstPower - procKPowerByMode[modeIdx])
         }
@@ -954,7 +900,8 @@ class Limiter : DspStage {
         if (frame.isNextOrCustom && frame.abMatchEnabled) {
             if (!frame.abMatchLocked) {
                 if (frame.isBaselineLook) {
-                    val targetDb = (-abDeltaDbByMode[modeIdx]).coerceIn(l6.TARGET_MIN_DB, l6.TARGET_MAX_DB)
+                    val targetDb = (10.0 * log10((refKPowerByMode[modeIdx] + 1e-12) / (procKPowerByMode[modeIdx] + 1e-12)))
+                        .coerceIn(l6.TARGET_MIN_DB, l6.TARGET_MAX_DB)
                     val diff = targetDb - abGainDbSmooth
                     if (abs(diff) > l6.DEADBAND_DB) {
                         abGainDbSmooth += diff.coerceIn(-maxAbStepDbPerCtrl, maxAbStepDbPerCtrl)
