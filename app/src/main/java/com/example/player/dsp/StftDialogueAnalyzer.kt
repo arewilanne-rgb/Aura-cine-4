@@ -92,6 +92,11 @@ class StftDialogueAnalyzer {
     private val nsPrevBandE = DoubleArray(AuraStemNetWeights.BANDS)
     private val nsBandEF = FloatArray(AuraStemNetWeights.BANDS)
     private val nsFeatures = FloatArray(AuraStemNetWeights.IN_DIM)
+    private val nsIsBroad = BooleanArray(AuraStemNetWeights.BANDS) { b ->
+        val edges = AuraStemNetWeights.BAND_EDGES_HZ
+        val fc = sqrt(edges[b] * edges[b + 1])
+        fc in 220.0..13000.0
+    }
     private var nsEnvFast = 0.0
     private var nsEnvSlow = 0.0
     private var nsEnvFastA = 0.40
@@ -787,7 +792,7 @@ class StftDialogueAnalyzer {
             barkDuckMid = max(max(barkDuck[2], barkDuck[3]), max(barkDuck[4], barkDuck[5])).coerceIn(0.0, 1.0)
             barkDuckHiMid = max(barkDuck[6], barkDuck[7]).coerceIn(0.0, 1.0)
 
-            // [LOOP 10] Extract 104 strictly level-invariant v5 features & run causal INT8 4-stem neural separator
+            // [LOOP 10] Extract strictly level-invariant v5/v4 features & run causal INT8 4-stem neural separator
             val nsTotE = eOrchTot + 1e-18
             val nsRms = sqrt(nsTotE * norm)
             val hadPrev = nsHasPrevBand
@@ -810,7 +815,7 @@ class StftDialogueAnalyzer {
                 val eb = nsBandE[b]
                 nsBandEF[b] = eb.toFloat()
                 val share = (eb + 1e-18) / nsTotE
-                if (b in 2..14 && share > 0.008) activeBroadBands++
+                if (nsIsBroad[b] && share > 0.008) activeBroadBands++
                 val logShare = ((ln(share) * invLn10 + 3.0) / 3.0).coerceIn(0.0, 1.0)
                 val bCoh = (nsBandInPhNum[b] / (eb + 1e-18)).coerceIn(-1.0, 1.0)
                 val flux = if (!hadPrev) {
@@ -850,14 +855,15 @@ class StftDialogueAnalyzer {
             val nsHfRatio = (nsEHi / nsTotE).coerceIn(0.0, 1.0)
             val nsTrCrest = ((nsEnvFast / (nsEnvSlow + 1e-5) - 1.05) / 1.4).coerceIn(0.0, 1.0)
 
-            nsFeatures[96] = nsHarm.toFloat()
-            nsFeatures[97] = syllModEnv.coerceIn(0.0, 1.0).toFloat()
-            nsFeatures[98] = nsFlatness.toFloat()
-            nsFeatures[99] = nsPanAsym.toFloat()
-            nsFeatures[100] = nsDiffRatio.toFloat()
-            nsFeatures[101] = nsSubRatio.toFloat()
-            nsFeatures[102] = nsHfRatio.toFloat()
-            nsFeatures[103] = nsTrCrest.toFloat()
+            val gOff = AuraStemNetWeights.BANDS * 6
+            nsFeatures[gOff + 0] = nsHarm.toFloat()
+            nsFeatures[gOff + 1] = syllModEnv.coerceIn(0.0, 1.0).toFloat()
+            nsFeatures[gOff + 2] = nsFlatness.toFloat()
+            nsFeatures[gOff + 3] = nsPanAsym.toFloat()
+            nsFeatures[gOff + 4] = nsDiffRatio.toFloat()
+            nsFeatures[gOff + 5] = nsSubRatio.toFloat()
+            nsFeatures[gOff + 6] = nsHfRatio.toFloat()
+            nsFeatures[gOff + 7] = nsTrCrest.toFloat()
 
             nsBroadbandGate = smoothStep(2.0, 4.0, activeBroadBands.toDouble())
             val nsFloorGate = smoothStep(0.0020, 0.0079, nsRms)

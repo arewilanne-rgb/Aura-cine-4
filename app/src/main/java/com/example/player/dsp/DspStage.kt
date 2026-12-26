@@ -306,6 +306,7 @@ class DspFrame {
 
     // Smoothed block/per-sample control parameters
     var voiceNorm: Double = 0.60
+    var fmContour: Double = 0.0
     var voiceChestSpanDb: Double = 2.20
     var vBassDelta: Double = 0.0
     var widthGainSm: Double = 1.0

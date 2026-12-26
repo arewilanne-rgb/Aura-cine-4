@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 import kotlin.math.exp
+import kotlin.math.sqrt
 
 /**
  * [LOOP 10] Real-Time On-Device AI 4-Stem Separator (Voice, SFX, Orchestra/Music, Ambience/Rain/Crowd).
@@ -124,6 +125,76 @@ class NeuralStemSeparator {
     private var aRel = 0.19
     private var aSfxAtk = 0.78
     private var aSfxRel = 0.22
+
+    // Precomputed frequency-based band-role flags & counts (band-count agnostic for 16/24/32 ERB bands)
+    private val bands = AuraStemNetWeights.BANDS
+    private val stems = AuraStemNetWeights.STEMS
+    private val globalFeatOffset = bands * 6
+    private val isMidV = BooleanArray(bands)
+    private val isSfxMH = BooleanArray(bands)
+    private val isMusF = BooleanArray(bands)
+    private val isDiffA = BooleanArray(bands)
+    private val isDomeA = BooleanArray(bands)
+    private val isVocPr = BooleanArray(bands)
+    private val isSfxCr = BooleanArray(bands)
+    private val isSfxBd = BooleanArray(bands)
+    private val isMusLo = BooleanArray(bands)
+    private val isMusHi = BooleanArray(bands)
+    private val isMidHi = BooleanArray(bands)
+    private val isLow = BooleanArray(bands)
+    private val isLowVoc = BooleanArray(bands)
+    private val isVm = BooleanArray(bands)
+    private val isSx = BooleanArray(bands)
+    private val isAd = BooleanArray(bands)
+    private val isAf = BooleanArray(bands)
+    private val isMs = BooleanArray(bands)
+    private val cntMidV: Double
+    private val cntSfxMH: Double
+    private val cntMusF: Double
+    private val cntDiffA: Double
+    private val cntDomeA: Double
+    private val cntVocPr: Double
+    private val cntSfxCr: Double
+    private val cntSfxBd: Double
+    private val cntMusLo: Double
+    private val cntMusHi: Double
+
+    init {
+        val edges = AuraStemNetWeights.BAND_EDGES_HZ
+        var cMidV = 0; var cSfxMH = 0; var cMusF = 0; var cDiffA = 0; var cDomeA = 0
+        var cVocPr = 0; var cSfxCr = 0; var cSfxBd = 0; var cMusLo = 0; var cMusHi = 0
+        for (b in 0 until bands) {
+            val fc = sqrt(edges[b] * edges[b + 1])
+            if (fc in 220.0..3600.0) { isMidV[b] = true; cMidV++ }
+            if (fc in 360.0..7900.0) { isSfxMH[b] = true; cSfxMH++ }
+            if (fc in 120.0..6100.0) { isMusF[b] = true; cMusF++ }
+            if (fc in 360.0..10200.0) { isDiffA[b] = true; cDiffA++ }
+            if (fc >= 3600.0) { isDomeA[b] = true; cDomeA++ }
+            if (fc in 1100.0..6100.0) { isVocPr[b] = true; cVocPr++ }
+            if (fc in 2750.0..13000.0) { isSfxCr[b] = true; cSfxCr++ }
+            if (fc in 220.0..1500.0) { isSfxBd[b] = true; cSfxBd++ }
+            if (fc in 120.0..1500.0) { isMusLo[b] = true; cMusLo++ }
+            if (fc in 1500.0..10200.0) { isMusHi[b] = true; cMusHi++ }
+            if (fc >= 120.0) isMidHi[b] = true
+            if (fc <= 220.0) isLow[b] = true
+            if (fc <= 360.0) isLowVoc[b] = true
+            if (fc in 520.0..3600.0) isVm[b] = true
+            if (fc in 360.0..13000.0) isSx[b] = true
+            if (fc >= 3600.0) isAd[b] = true
+            if (fc in 520.0..10200.0) isAf[b] = true
+            if (fc in 120.0..10200.0) isMs[b] = true
+        }
+        cntMidV = cMidV.coerceAtLeast(1).toDouble()
+        cntSfxMH = cSfxMH.coerceAtLeast(1).toDouble()
+        cntMusF = cMusF.coerceAtLeast(1).toDouble()
+        cntDiffA = cDiffA.coerceAtLeast(1).toDouble()
+        cntDomeA = cDomeA.coerceAtLeast(1).toDouble()
+        cntVocPr = cVocPr.coerceAtLeast(1).toDouble()
+        cntSfxCr = cSfxCr.coerceAtLeast(1).toDouble()
+        cntSfxBd = cSfxBd.coerceAtLeast(1).toDouble()
+        cntMusLo = cMusLo.coerceAtLeast(1).toDouble()
+        cntMusHi = cMusHi.coerceAtLeast(1).toDouble()
+    }
 
     fun prepare(hopDurationSec: Double) {
         val h = hopDurationSec.coerceIn(0.002, 0.050)
@@ -258,8 +329,8 @@ class NeuralStemSeparator {
 
     /**
      * Audio-thread entry point (called once per STFT hop, zero allocations, zero locks).
-     * @param features Length-104 level-invariant acoustic-spatial features (`AuraStemNetWeights.IN_DIM`).
-     * @param bandEnergy Length-16 Bark band energies for posterior weighting.
+     * @param features Length-IN_DIM level-invariant acoustic-spatial features (`AuraStemNetWeights.IN_DIM`).
+     * @param bandEnergy Length-BANDS ERB band energies for posterior weighting.
      * @param activeGate Smooth signal floor gate (0 in silence, 1 on active audio).
      */
     fun processHop(features: FloatArray, bandEnergy: FloatArray, activeGate: Double) {
@@ -314,128 +385,109 @@ class NeuralStemSeparator {
         stemMusic += (if (tM > stemMusic) aAtk else aRel) * (tM - stemMusic)
         stemAmb += (if (tA > stemAmb) aAtk else aRel) * (tA - stemAmb)
 
-        // Sub-band targeted routing masks:
-        // Voice mid core: bands 2..9 (220 Hz .. 3.6 kHz)
+        // Sub-band targeted routing masks & band-local simultaneous 3D excitations (band-count agnostic)
         var vSum = 0.0
-        for (b in 2..9) vSum += masks[b * 4 + 0].toDouble()
-        val vMid = (vSum / 8.0) * g
-        voiceMaskMid += (if (vMid > voiceMaskMid) aAtk else aRel) * (vMid - voiceMaskMid)
-
-        // SFX projection core: bands 3..12 (360 Hz .. 7.9 kHz)
         var xSum = 0.0
-        for (b in 3..12) xSum += masks[b * 4 + 1].toDouble()
-        val xHi = (xSum / 10.0) * g
-        sfxMaskMidHi += (if (xHi > sfxMaskMidHi) aSfxAtk else aSfxRel) * (xHi - sfxMaskMidHi)
-
-        // Orchestra full-band richness: bands 1..11 (120 Hz .. 6.1 kHz)
         var mSum = 0.0
-        for (b in 1..11) mSum += masks[b * 4 + 2].toDouble()
-        val mFull = (mSum / 11.0) * g
-        musicMaskFull += (if (mFull > musicMaskFull) aAtk else aRel) * (mFull - musicMaskFull)
-
-        // Ambience diffuse FDN: bands 3..13 (360 Hz .. 10.2 kHz)
         var aSum = 0.0
-        for (b in 3..13) aSum += masks[b * 4 + 3].toDouble()
-        val aDiff = (aSum / 11.0) * g
-        ambMaskDiffuse += (if (aDiff > ambMaskDiffuse) aAtk else aRel) * (aDiff - ambMaskDiffuse)
-
-        // Ambience vertical dome: bands 10..15 (3.6 kHz .. 16 kHz)
         var dSum = 0.0
-        for (b in 10..15) dSum += masks[b * 4 + 3].toDouble()
-        val aDome = (dSum / 6.0) * g
-        ambMaskDome += (if (aDome > ambMaskDome) aAtk else aRel) * (aDome - ambMaskDome)
-
-        // Spectral sub-band routing profiles for VocalPlane, SidePlane & Spatial:
         var vPresSum = 0.0
-        for (b in 6..11) vPresSum += masks[b * 4 + 0].toDouble()
-        val vPres = (vPresSum / 6.0) * g
-        voiceMaskPres += (if (vPres > voiceMaskPres) aAtk else aRel) * (vPres - voiceMaskPres)
-
         var xCrackSum = 0.0
-        for (b in 9..14) xCrackSum += masks[b * 4 + 1].toDouble()
-        val xCrack = (xCrackSum / 6.0) * g
-        sfxMaskCrack += (if (xCrack > sfxMaskCrack) aSfxAtk else aSfxRel) * (xCrack - sfxMaskCrack)
-
         var xBodySum = 0.0
-        for (b in 2..6) xBodySum += masks[b * 4 + 1].toDouble()
-        val xBody = (xBodySum / 5.0) * g
-        sfxMaskBody += (if (xBody > sfxMaskBody) aSfxAtk else aSfxRel) * (xBody - sfxMaskBody)
-
         var mLoSum = 0.0
-        for (b in 1..6) mLoSum += masks[b * 4 + 2].toDouble()
-        val mLo = (mLoSum / 6.0) * g
-        musicMaskLoMid += (if (mLo > musicMaskLoMid) aAtk else aRel) * (mLo - musicMaskLoMid)
-
         var mHiSum = 0.0
-        for (b in 7..13) mHiSum += masks[b * 4 + 2].toDouble()
-        val mHi = (mHiSum / 7.0) * g
-        musicMaskHi += (if (mHi > musicMaskHi) aAtk else aRel) * (mHi - musicMaskHi)
 
-        // Band-local simultaneous 3D excitations (strictly excludes Band 0 <120 Hz to protect sub-bass excursion)
-        // + Neural Engine v2 spectral-remix signals (bassClean, lowOverlap, voiceMasking)
-        val w0 = bandEnergy[0].toDouble().coerceAtLeast(0.0) + 1e-12
-        val p00 = masks[0].toDouble()
-        val p01 = masks[1].toDouble()
-        val p02 = masks[2].toDouble()
-        var lowE = w0
-        val bc0 = (p01 + p02) - 0.85 * p00
-        var bcNum = if (bc0 > 0.0) w0 * bc0 else 0.0
-        var lowVocDen = w0
-        var lowVocNum = w0 * p00
-        var lowBgNum = w0 * (p01 + p02)
+        var lowE = 0.0
+        var bcNum = 0.0
+        var lowVocDen = 0.0
+        var lowVocNum = 0.0
+        var lowBgNum = 0.0
         var vmDen = 1e-18
         var vmVoc = 0.0
         var vmBg = 0.0
 
+        var subLowE = 0.0
         var midHiE = 1e-18
         var sxNum = 0.0
         var adNum = 0.0
         var adDen = 0.0
         var afNum = 0.0
         var msNum = 0.0
-        for (b in 1 until AuraStemNetWeights.BANDS) {
+        for (b in 0 until bands) {
             val w = bandEnergy[b].toDouble().coerceAtLeast(0.0) + 1e-12
-            val o = b * AuraStemNetWeights.STEMS
+            val o = b * stems
             val p0 = masks[o].toDouble()
             val p1 = masks[o + 1].toDouble()
             val p2 = masks[o + 2].toDouble()
             val p3 = masks[o + 3].toDouble()
-            midHiE += w
-            if (b == 1) {
+            if (isMidV[b]) vSum += p0
+            if (isSfxMH[b]) xSum += p1
+            if (isMusF[b]) mSum += p2
+            if (isDiffA[b]) aSum += p3
+            if (isDomeA[b]) dSum += p3
+            if (isVocPr[b]) vPresSum += p0
+            if (isSfxCr[b]) xCrackSum += p1
+            if (isSfxBd[b]) xBodySum += p1
+            if (isMusLo[b]) mLoSum += p2
+            if (isMusHi[b]) mHiSum += p2
+            if (isMidHi[b]) midHiE += w else subLowE += w
+            if (isLow[b]) {
                 lowE += w
                 val bc = (p1 + p2) - 0.85 * p0
                 if (bc > 0.0) bcNum += w * bc
             }
-            if (b <= 2) {
+            if (isLowVoc[b]) {
                 lowVocDen += w
                 lowVocNum += w * p0
                 lowBgNum += w * (p1 + p2)
             }
-            if (b in 4..9) {
+            if (isVm[b]) {
                 vmDen += w
                 vmVoc += w * p0
                 vmBg += w * (p1 + p2 + p3)
             }
-            if (b in 3..14) {
+            if (isSx[b]) {
                 val dx = p1 - 0.45 * p0 - 0.40 * p2
                 if (dx > 0.0) sxNum += w * dx
             }
-            if (b in 10..15) {
+            if (isAd[b]) {
                 val dd = p3 - 0.40 * p0 - 0.45 * p2
                 if (dd > 0.0) adNum += w * dd
                 adDen += w
             }
-            if (b in 4..13) {
+            if (isAf[b]) {
                 val df = p3 - 0.58 * p0 - 0.50 * p2
                 if (df > 0.0) afNum += w * df
             }
-            if (b in 1..13) {
+            if (isMs[b]) {
                 val dm = p2 - 0.60 * p0
                 if (dm > 0.0) msNum += w * dm
             }
         }
-        val panA = features[51].toDouble()
-        val diffR = features[52].toDouble()
+
+        val vMid = (vSum / cntMidV) * g
+        voiceMaskMid += (if (vMid > voiceMaskMid) aAtk else aRel) * (vMid - voiceMaskMid)
+        val xHi = (xSum / cntSfxMH) * g
+        sfxMaskMidHi += (if (xHi > sfxMaskMidHi) aSfxAtk else aSfxRel) * (xHi - sfxMaskMidHi)
+        val mFull = (mSum / cntMusF) * g
+        musicMaskFull += (if (mFull > musicMaskFull) aAtk else aRel) * (mFull - musicMaskFull)
+        val aDiff = (aSum / cntDiffA) * g
+        ambMaskDiffuse += (if (aDiff > ambMaskDiffuse) aAtk else aRel) * (aDiff - ambMaskDiffuse)
+        val aDome = (dSum / cntDomeA) * g
+        ambMaskDome += (if (aDome > ambMaskDome) aAtk else aRel) * (aDome - ambMaskDome)
+        val vPres = (vPresSum / cntVocPr) * g
+        voiceMaskPres += (if (vPres > voiceMaskPres) aAtk else aRel) * (vPres - voiceMaskPres)
+        val xCrack = (xCrackSum / cntSfxCr) * g
+        sfxMaskCrack += (if (xCrack > sfxMaskCrack) aSfxAtk else aSfxRel) * (xCrack - sfxMaskCrack)
+        val xBody = (xBodySum / cntSfxBd) * g
+        sfxMaskBody += (if (xBody > sfxMaskBody) aSfxAtk else aSfxRel) * (xBody - sfxMaskBody)
+        val mLo = (mLoSum / cntMusLo) * g
+        musicMaskLoMid += (if (mLo > musicMaskLoMid) aAtk else aRel) * (mLo - musicMaskLoMid)
+        val mHi = (mHiSum / cntMusHi) * g
+        musicMaskHi += (if (mHi > musicMaskHi) aAtk else aRel) * (mHi - musicMaskHi)
+
+        val panA = features[globalFeatOffset + 3].toDouble()
+        val diffR = features[globalFeatOffset + 4].toDouble()
         val stereoSfxG = smoothStep(0.06, 0.22, if (panA > diffR) panA else diffR)
         val stereoAmbG = smoothStep(0.08, 0.28, diffR)
         val tSfxSim = (2.2 * (sxNum / midHiE)).coerceAtMost(1.0) * g * stereoSfxG
@@ -447,7 +499,7 @@ class NeuralStemSeparator {
         ambDiffSimult += (if (tAmbDiffSim > ambDiffSimult) aAtk else aRel) * (tAmbDiffSim - ambDiffSimult)
         musicSimult += (if (tMusSim > musicSimult) aAtk else aRel) * (tMusSim - musicSimult)
 
-        val totE = midHiE + w0
+        val totE = midHiE + subLowE
         val lowShare = smoothStep(0.035, 0.20, lowE / totE)
         val tBassClean = ((bcNum / (lowE + 1e-18)) * 1.15).coerceIn(0.0, 1.0) *
             lowShare * g * (1.0 - 0.75 * smoothStep(0.42, 0.78, stemVoice))
@@ -468,7 +520,7 @@ class NeuralStemSeparator {
         voiceMasking += (if (tVoiceMask > voiceMasking) aAtk else aRel) * (tVoiceMask - voiceMasking)
     }
 
-    /** Returns the latest soft mask [0..1] for [band] (0..15) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */
+    /** Returns the latest soft mask [0..1] for [band] (0 until BANDS) and [stem] (0=Voice,1=SFX,2=Music,3=Ambience). */
     fun maskAt(band: Int, stem: Int): Float {
         if (band !in 0 until AuraStemNetWeights.BANDS || stem !in 0 until AuraStemNetWeights.STEMS) return 0.25f
         return outMaskSlots[audioOutReadSlot][band * AuraStemNetWeights.STEMS + stem]

@@ -538,6 +538,12 @@ class AuraNativeDspProcessor(
         } else {
             0.0
         }
+        val fmContourNative = if (isNextOrCustom && !isExternalEffective) {
+            val t = ((cfg.volumeDb.toDouble() + 28.0) / 22.0).coerceIn(0.0, 1.0)
+            1.0 - t * t * (3.0 - 2.0 * t)
+        } else {
+            0.0
+        }
         val subBoost = (0.10 + 0.30 * cfg.bass.toDouble()) * effSubImpact * lk.subMul *
             (if (cfg.loud && cfg.volumeDb < -12f) 1.15 else 1.0) *
             (1.0 + 0.22 * deepLowVolNative) *
@@ -655,6 +661,7 @@ class AuraNativeDspProcessor(
         f.look = lk
         f.deviceProfile = devProfile
         f.voiceNorm = cfg.voice.toDouble().coerceIn(0.0, 1.0)
+        f.fmContour = fmContourNative
         f.voiceChestSpanDb = VocalPlane.chestSpanDb(f.voiceNorm, isV66)
         f.vBassDelta = cfg.calVoiceBody.toDouble().coerceIn(0.50, 1.80) - 1.0
         f.xtcTapF = xtcTapF

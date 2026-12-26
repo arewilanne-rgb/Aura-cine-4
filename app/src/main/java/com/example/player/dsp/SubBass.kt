@@ -40,6 +40,7 @@ class SubBass : DspStage {
     // at 78 Hz for constructive parallel summation with mid, while excSafe gates <48 Hz excursion to 0 dB)
     private val cleanBassHpf1 = MonoBiquad()
     private val cleanBassLpf = MonoBiquad()
+    private val cleanBassHarmBp = MonoBiquad()
 
     private var sampleRateHz = 48000.0
     private var fastAtk = 0.005; private var fastRel = 0.0003
@@ -57,6 +58,8 @@ class SubBass : DspStage {
     private var cpAtk = 0.008; private var cpDec = 0.9996
     private var cpSigAtk = 0.005; private var cpSigRel = 0.0004
     private var cinemaPunchEnv = 0.0; private var cpSigEnv = 0.0
+    private var sfxLoFast = 0.0; private var sfxLoSlow = 0.0
+    private var sfxLoFastAtk = 0.0; private var sfxLoFastRel = 0.0; private var sfxLoSlowA = 0.0
 
     private var fastEnv = 0.0
     private var medEnv = 0.0
@@ -121,10 +124,14 @@ class SubBass : DspStage {
         val l10 = DspTuning.L10_Neural4Stem
         cleanBassHpf1.setHighPass(sampleRateHz, l10.CLEAN_BASS_HPF_HZ, 0.7071)
         cleanBassLpf.setLowPass(sampleRateHz, l10.CLEAN_BASS_LPF_HZ, 0.7071)
+        cleanBassHarmBp.setBandPass(sampleRateHz, 165.0, 1.15)
         cpAtk = 1.0 - exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_ATK_MS * 0.001))
         cpDec = exp(-1.0 / (sampleRateHz * l4.CINEMA_PUNCH_DECAY_MS * 0.001))
         cpSigAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         cpSigRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.050))
+        sfxLoFastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.0015))
+        sfxLoFastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.018))
+        sfxLoSlowA = 1.0 - exp(-1.0 / (sampleRateHz * 0.065))
 
         fastAtk = 1.0 - exp(-1.0 / (sampleRateHz * 0.004))
         fastRel = 1.0 - exp(-1.0 / (sampleRateHz * 0.075))
@@ -175,7 +182,9 @@ class SubBass : DspStage {
         cinemaPunchH2Bp.resetState()
         cleanBassHpf1.resetState()
         cleanBassLpf.resetState()
+        cleanBassHarmBp.resetState()
         cinemaPunchEnv = 0.0; cpSigEnv = 0.0; lastCinemaPunchEnv = 0.0
+        sfxLoFast = 0.0; sfxLoSlow = 0.0
         fastEnv = 0.0; medEnv = 0.0; slowEnv = 0.0; riserRamp = 0.0
         hfFastEnv = 0.0; hfSlowEnv = 0.0; hfFrontHold = 0.0; lastHfFrontConf = 0.0
         impactAtkEnv = 0.0; impactBodyEnv = 0.0
@@ -416,8 +425,11 @@ class SubBass : DspStage {
             postImpactPeak *= 0.98
             subBreathDuck *= 0.98
         }
+        val fmHeadroom = (1.0 - 0.78 * smoothStep(0.38, 0.78, slowEnv)) *
+            (1.0 - smoothStep(10.5, 15.0, frame.inCrestDbLive))
+        val fmEff = if (spkNext) frame.fmContour * fmHeadroom else 0.0
         val crescSubMul = if (isNextOrCustom) (1.0 + 0.16 * frame.sceneCrescendo) else 1.0
-        val subDriveMul = frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim * (1.0 - subBreathDuck) * crescSubMul + impactTransientExtra
+        val subDriveMul = (frame.subBoostSm * impactBoost * subSustDuck * spkSubTrim * (1.0 - subBreathDuck) * crescSubMul + impactTransientExtra) * (1.0 + 0.14 * fmEff)
         val subEffL = subCleanL * subDriveMul
         val subEffR = subCleanR * subDriveMul
         var quadEff = quadHarm
@@ -432,9 +444,18 @@ class SubBass : DspStage {
         // [BOOST+ Piste 2] Psychoacoustic Cinema Punch (40-70 ms around 65-130 Hz + H2 peak on real anti-riser impacts, 0 <40 Hz excursion)
         if (isNextOrCustom) {
             val cpBp = cinemaPunchBp.process(frame.mid)
+            val absCp = abs(cpBp)
             val nightScale = if (frame.nightModeActive) 0.35 else 1.0
-            val cpTrig = smoothStep(0.18, 0.60, impactSurge) *
+            sfxLoFast += (if (absCp > sfxLoFast) sfxLoFastAtk else sfxLoFastRel) * (absCp - sfxLoFast)
+            sfxLoSlow += sfxLoSlowA * (absCp - sfxLoSlow)
+            val sfxTrRatio = ((sfxLoFast / (max(sfxLoSlow, 0.0025) + 0.0015) - 1.32) / 1.45).coerceIn(0.0, 1.0)
+            val nsVoicePure = frame.stemVoice * (1.0 - 0.85 * frame.stemSfx)
+            val sfxNeuralGate = smoothStep(0.18, 0.55, max(frame.stemSfx, frame.stemSfxSimult)) * (1.0 - 0.82 * nsVoicePure)
+            val sfxLoTrig = sfxTrRatio * smoothStep(0.0025, 0.014, sfxLoFast) * sfxNeuralGate *
+                riserVeto * (1.0 - l4.CINEMA_PUNCH_DLG_DUCK * vocGate) * nightScale * frame.quietFloorGate
+            val tdTrig = smoothStep(0.18, 0.60, impactSurge) *
                 riserVeto * hfFrontGate * (1.0 - l4.CINEMA_PUNCH_DLG_DUCK * vocGate) * nightScale * frame.quietFloorGate
+            val cpTrig = max(tdTrig, 0.92 * sfxLoTrig)
             cinemaPunchEnv = if (cpTrig > cinemaPunchEnv) {
                 cinemaPunchEnv + cpAtk * (cpTrig - cinemaPunchEnv)
             } else {
@@ -442,14 +463,14 @@ class SubBass : DspStage {
             }
             lastCinemaPunchEnv = cinemaPunchEnv
             if (cinemaPunchEnv > 1e-4) {
-                val absCp = abs(cpBp)
                 cpSigEnv += (if (absCp > cpSigEnv) cpSigAtk else cpSigRel) * (absCp - cpSigEnv)
                 val uCp = (cpBp / (cpSigEnv + 1e-4)).coerceIn(-2.0, 2.0)
                 val cpH2 = cinemaPunchH2Bp.process((uCp * uCp - 0.5) * 0.5 * cpSigEnv)
                 val cpScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.45) *
                     (frame.punchScale / 0.20).coerceIn(0.45, 1.50) *
                     (if (!frame.isExternalEffective) 1.0 else l4.CINEMA_PUNCH_HP_SCALE)
-                val cpSig = cinemaPunchEnv * (l4.CINEMA_PUNCH_FUND_MIX * cpBp + l4.CINEMA_PUNCH_H2_MIX * cpH2) * cpScale
+                val cpH2Mul = 1.0 + 0.45 * sfxNeuralGate
+                val cpSig = cinemaPunchEnv * (l4.CINEMA_PUNCH_FUND_MIX * cpBp + l4.CINEMA_PUNCH_H2_MIX * cpH2Mul * cpH2) * cpScale
                 subTotalL += cpSig
                 subTotalR += cpSig
             } else {
@@ -461,6 +482,8 @@ class SubBass : DspStage {
         } else {
             cinemaPunchEnv = 0.0
             cpSigEnv = 0.0
+            sfxLoFast = 0.0
+            sfxLoSlow = 0.0
             lastCinemaPunchEnv = 0.0
         }
         // [LOOP 10 v2] Clean Deep Tablet Bass (60-138 Hz phase-coherent; strictly non-vocal Music/SFX, zero <48 Hz excursion)
@@ -481,27 +504,45 @@ class SubBass : DspStage {
                 val ovSafe = 1.0 - 0.55 * frame.stemLowOverlap
                 val nightSafe = if (frame.nightModeActive) 0.55 else 1.0
                 val widthSafe = 1.0 - 0.72 * frame.sfWidthBoost
-                val acousticVoc = frame.vocGateSmooth * smoothStep(0.45, 0.78, frame.stftCenterPurity) * smoothStep(0.35, 0.70, frame.stftCoherence) * (1.0 - smoothStep(0.04, 0.11, frame.stemLowOverlap))
+                val acousticVoc = frame.vocGateSmooth * smoothStep(0.45, 0.78, frame.stftCenterPurity) * smoothStep(0.35, 0.70, frame.stftCoherence) * (1.0 - smoothStep(0.04, 0.11, frame.stemLowOverlap)) * (1.0 - smoothStep(0.45, 0.80, frame.stemMusic))
                 val vocSafe = 1.0 - max(
                     DspTuning.L1_FloorAndVocal.VOC_NAT_CLEAN_BASS_GUARD * smoothStep(0.16, 0.42, frame.stemVoice),
                     0.65 * smoothStep(0.35, 0.75, acousticVoc)
                 )
                 val bassSpecBlend = (
-                    0.72 * smoothStep(0.14, 0.45, frame.stemVoice) * (1.0 - smoothStep(0.06, 0.16, frame.stemLowOverlap)) +
-                        0.45 * smoothStep(0.20, 0.55, frame.stemLowOverlap)
-                    ).coerceIn(0.0, 0.85)
+                    0.85 * smoothStep(0.12, 0.40, frame.stemVoice) * (1.0 - smoothStep(0.06, 0.16, frame.stemLowOverlap)) +
+                        0.58 * smoothStep(0.18, 0.52, frame.stemLowOverlap)
+                    ).coerceIn(0.0, 0.88)
                 val specBassRatio = if (cleanBassFundEnv > 1e-6) {
                     (stemBassNonVocEnv / (cleanBassFundEnv + 1e-6)).coerceIn(0.0, 1.0)
                 } else {
                     1.0
                 }
                 val specBassGain = (1.0 - bassSpecBlend) + bassSpecBlend * specBassRatio
-                val cbDynScale = 0.42 + 0.58 * smoothStep(0.036, 0.150, slowEnv)
+                val cbDynScale = 0.55 + 0.45 * smoothStep(0.036, 0.150, slowEnv)
                 val cbScale = (frame.subBoostSm / 0.24).coerceIn(0.35, 1.35) * frame.quietFloorGate * cbDynScale
                 val cbGain = excSafe * ovSafe * nightSafe * widthSafe * vocSafe * frame.stemBassClean * cbDepth * cbScale
-                val cbSig = cbGain * (l10.CLEAN_BASS_FUND_GAIN * cbFund * specBassGain + l10.CLEAN_BASS_H2_GAIN * quadEff)
+                val cbFundClean = cbFund * specBassGain
+                val cbEnvRef = cleanBassFundEnv + 1e-4
+                val uCb = (cbFundClean / cbEnvRef).coerceIn(-2.0, 2.0)
+                val cbH2Raw = (uCb * uCb - 0.5) * 0.5 * cleanBassFundEnv
+                val cbH3Raw = (uCb * uCb * uCb - 0.75 * uCb) * 0.30 * cleanBassFundEnv *
+                    (1.0 - 0.62 * doubleBassW) * (0.42 + 0.58 * max(impactBodyEnv, frame.stemSfx))
+                val cbNonVocHarm = cleanBassHarmBp.process(cbH2Raw + cbH3Raw)
+                val cbNonVocPurity = (1.0 - smoothStep(0.10, 0.30, frame.stemVoice)) *
+                    smoothStep(0.18, 0.52, max(frame.stemMusic, frame.stemSfx))
+                val cbHarmGate = smoothStep(0.0015, 0.006, cleanBassFundEnv)
+                val cbHarmBoost = 0.30 * (0.55 + 0.45 * cbNonVocPurity) * harmSelfBackoff * cbHarmGate * (1.0 + 0.30 * fmEff)
+                val cbFundExtra = 0.03 * cbNonVocPurity * cbFundClean
+                val cbSig = cbGain * (
+                    (l10.CLEAN_BASS_FUND_GAIN * cbFundClean + cbFundExtra) +
+                        l10.CLEAN_BASS_H2_GAIN * quadEff +
+                        cbHarmBoost * cbNonVocHarm
+                    )
                 subTotalL += cbSig
                 subTotalR += cbSig
+            } else {
+                cleanBassHarmBp.process(0.0)
             }
         }
         // Tablet-speaker 235 Hz de-muddy strictly on brickwalled low-crest streams or heavy cone excursion (0.00 dB at 82 Hz)

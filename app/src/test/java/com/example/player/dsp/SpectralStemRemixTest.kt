@@ -145,7 +145,7 @@ class SpectralStemRemixTest {
                 val wHi = stft.nsBandWHi[k]
                 assertTrue("Weights must be in [0,1] at k=$k fs=$fs", wLo in 0.0..1.0 && wHi in 0.0..1.0)
                 if (f in edges[0]..edges[AuraStemNetWeights.BANDS]) {
-                    assertTrue("Active band lo must be in 0..15 at f=$f fs=$fs (got $lo)", lo in 0 until AuraStemNetWeights.BANDS)
+                    assertTrue("Active band lo must be in 0..${AuraStemNetWeights.BANDS - 1} at f=$f fs=$fs (got $lo)", lo in 0 until AuraStemNetWeights.BANDS)
                     if (hi >= 0) {
                         assertEquals("Adjacent band indices required at f=$f fs=$fs", lo + 1, hi)
                     }

@@ -4,17 +4,17 @@ import kotlin.math.exp
 import kotlin.math.tanh
 
 /**
- * Zero-allocation, causal INT8 neural 4-stem separator kernel (`AuraStemNet-v1`).
+ * Zero-allocation, causal INT8 neural 4-stem separator kernel (`AuraStemNet`).
  *
  * Bit-identical math to `assets/aura/aura_stem4_int8.onnx`:
- *   x1     = tanh(features @ W_in + b_in)                       [32]
- *   z      = sigmoid(x1 @ W_z + h @ U_z + b_z)                  [32]
- *   r      = sigmoid(x1 @ W_r + h @ U_r + b_r)                  [32]
- *   n      = tanh(x1 @ W_n + (r * h) @ U_n + b_n)               [32]
- *   h_next = (1 - z) * h + z * n                                [32]
- *   masks  = softmax_4(h_next @ W_out + b_out)                  [16 x 4]
+ *   x1     = tanh(features @ W_in + b_in)                       [HID_DIM]
+ *   z      = sigmoid(x1 @ W_z + h @ U_z + b_z)                  [HID_DIM]
+ *   r      = sigmoid(x1 @ W_r + h @ U_r + b_r)                  [HID_DIM]
+ *   n      = tanh(x1 @ W_n + (r * h) @ U_n + b_n)               [HID_DIM]
+ *   h_next = (1 - z) * h + z * n                                [HID_DIM]
+ *   masks  = softmax_4(h_next @ W_out + b_out)                  [BANDS x STEMS]
  *
- * Executes ~10,000 MACs in < 0.06 ms per STFT hop with zero heap allocations.
+ * Executes with zero heap allocations per STFT hop.
  */
 class CausalStemNetInt8 {
     private val inDim = AuraStemNetWeights.IN_DIM
@@ -110,8 +110,8 @@ class CausalStemNetInt8 {
 
     /**
      * Runs one causal forward step with strictly zero heap allocations.
-     * @param features Length-56 level-invariant acoustic-spatial feature vector.
-     * @param outMasks Length-64 output array receiving 16 bands x 4 stems soft masks (sum == 1 per band).
+     * @param features Length-IN_DIM level-invariant acoustic-spatial feature vector.
+     * @param outMasks Length-OUT_DIM output array receiving BANDS x STEMS soft masks (sum == 1 per band).
      */
     fun infer(features: FloatArray, outMasks: FloatArray) {
         val h = hidDim

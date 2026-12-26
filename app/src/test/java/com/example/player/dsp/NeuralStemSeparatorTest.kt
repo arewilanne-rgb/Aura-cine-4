@@ -254,7 +254,7 @@ class NeuralStemSeparatorTest {
 
         // Check expected ONNX graph signature strings inside the protobuf binary
         val ascii = String(bytes, Charsets.ISO_8859_1)
-        assertTrue("ONNX protobuf must declare AuraStemNetV2_CausalInt8 graph", ascii.contains("AuraStemNetV2_CausalInt8"))
+        assertTrue("ONNX protobuf must declare AuraStemNetV4_CausalInt8 graph", ascii.contains("AuraStemNetV4_CausalInt8"))
         assertTrue("ONNX protobuf must contain DequantizeLinear INT8 nodes", ascii.contains("DequantizeLinear"))
         assertTrue("ONNX protobuf must contain MatMul nodes", ascii.contains("MatMul"))
         assertTrue("ONNX protobuf must contain Softmax output node", ascii.contains("Softmax"))

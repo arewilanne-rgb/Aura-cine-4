@@ -45,12 +45,15 @@ class StreamAndMusicAnalyzer {
     private var aMusicDn = 0.0053
 
     private var aRngRel = 0.000074
+    private var aSfNsVocAtk = 0.0074
+    private var aSfNsVocRel = 0.00095
     private var ctrlDtSec = 64.0 / 48000.0
 
     // StreamAdapt slow internal state
     private var sfConf = 0.0
     private var sfActiveSec = 0.0
     private var sfVocObs = 0.0
+    private var sfNsVocSlow = 0.0
     private var sfWidthObs = 0.0
     private var sfLufsSlow = -18.0
     private var sfLufsMin = -18.0
@@ -90,6 +93,8 @@ class StreamAndMusicAnalyzer {
         aPkRel = 1.0 - exp(-dt / 12.0)
         ctrlDtSec = dt
         aRngRel = 1.0 - exp(-dt / 18.0)
+        aSfNsVocAtk = 1.0 - exp(-dt / 0.18)
+        aSfNsVocRel = 1.0 - exp(-dt / 1.40)
         aMusicUp = 1.0 - exp(-dt / l9.RISE_TC_SEC)
         aMusicDn = 1.0 - exp(-dt / l9.FALL_TC_SEC)
         reset()
@@ -110,6 +115,7 @@ class StreamAndMusicAnalyzer {
         sfConf = 0.0
         sfActiveSec = 0.0
         sfVocObs = 0.0
+        sfNsVocSlow = 0.0
         sfWidthObs = 0.0
         sfLufsSlow = -18.0
         sfLufsMin = -18.0
@@ -284,7 +290,11 @@ class StreamAndMusicAnalyzer {
         val sfDynSpanDb = max(0.0, sfLufsMax - sfLufsMin)
         val macroTimeW = smoothStep(3.0, 4.8, sfActiveSec)
         val macroDynScale = 1.0 - smoothStep(4.0, 8.0, sfDynSpanDb)
-        val tMacro = cW * macroTimeW * macroDynScale * l8.MACRO_MAX_DB * (quietNeed * headroomGuard - loudNeed)
+        val nsVocNow = frame.stemVoice
+        sfNsVocSlow += (if (nsVocNow > sfNsVocSlow) aSfNsVocAtk else aSfNsVocRel) * (nsVocNow - sfNsVocSlow)
+        val musCrescGuard = 1.0 - 0.85 * smoothStep(0.20, 0.55, max(musicPureEnv, neuralMusicCue)) *
+            (1.0 - smoothStep(0.10, 0.26, max(nsVocNow, sfNsVocSlow)))
+        val tMacro = cW * macroTimeW * macroDynScale * l8.MACRO_MAX_DB * (quietNeed * headroomGuard * musCrescGuard - loudNeed)
         val tHarsh = cW * smoothStep(0.18, 0.36, sfHarshSlow)
         val vocObsW = smoothStep(0.08, 0.55, sfVocObs)
         val tVoc = cW * vocObsW * (1.0 - smoothStep(0.16, 0.48, sfVocBrightSlow)) *

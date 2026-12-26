@@ -3,11 +3,11 @@ package com.example.player.dsp
 import android.content.Context
 
 /**
- * Deterministic zero-allocation INT8 causal GRU backend for `AuraStemNet-v2` (33 KB weights).
+ * Deterministic zero-allocation INT8 causal GRU backend for `AuraStemNet`.
  *
- * Replaces ONNX Runtime + NNAPI for this tiny 64-unit recurrent kernel so that:
+ * Replaces ONNX Runtime + NNAPI for this compact recurrent kernel so that:
  * - Zero JNI / NNAPI driver drift (exact bit-identical parity with the WebView AudioWorklet).
- * - < 0.06 ms per STFT hop on the dedicated lock-free `Aura-NPU-Stem4` worker thread.
+ * - Sub-millisecond execution per STFT hop on the dedicated lock-free `Aura-NPU-Stem4` worker thread.
  * - Zero native `.so` bloat (~12-15 MB APK size reduction) and zero R8 reflection hazards.
  */
 class OnnxNpuStemBackend {

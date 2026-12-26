@@ -444,7 +444,13 @@ class VocalPlane : DspStage {
         // 2) Surgical 6.7 kHz vocal de-esser (0.38 ratio threshold, 32 ms fast release preserves post-consonant breath)
         // 3) Intimate 7.5-11.5 kHz breath air lift ducked smoothly during sibilance
         if (effNextOrCustom && !frame.isExternalEffective) {
-            val grainAdd = if (!frame.heritageActive) {
+            val nsVoicePure = frame.stemVoice * (1.0 - 0.85 * frame.stemMusic)
+            val gMixBase = if (frame.heritageActive) {
+                max(l1.GRAIN_MIX_HERITAGE, 0.018 * smoothStep(0.22, 0.58, nsVoicePure))
+            } else {
+                l1.GRAIN_MIX
+            }
+            val grainAdd = if (gMixBase > 1e-5) {
                 val grainSig = midGrainBp.process(mid)
                 val absG = abs(grainSig)
                 grainEnv += (if (absG > grainEnv) grainAtk else grainRel) * (absG - grainEnv)
@@ -458,7 +464,9 @@ class VocalPlane : DspStage {
                     (l1.GRAIN_WHISPER_SCALE - l1.GRAIN_SHOUT_SCALE) *
                     smoothStep(l1.GRAIN_ENV_LO, l1.GRAIN_ENV_HI, grainEnv)
                 val grainGate = max(vocGate, 0.38 * frame.musicPureScore)
-                l1.GRAIN_MIX * grainDynScale * grainGate * grainFloor * evenGrain
+                val intVocWarmMul = 1.0 + 0.55 * smoothStep(0.22, 0.60, nsVoicePure) *
+                    (1.0 - smoothStep(0.08, 0.24, midEnvSlow)) * (1.0 - 0.70 * (sibDuckSm / l1.SIB_DUCK_MAX).coerceIn(0.0, 1.0))
+                gMixBase * intVocWarmMul * grainDynScale * grainGate * grainFloor * evenGrain
             } else {
                 grainEnv *= 0.98
                 0.0
@@ -476,7 +484,8 @@ class VocalPlane : DspStage {
             val tensionSafe = 1.0 - (tensionDuckSm / (l1.TENSION_GUARD_MAX_CUT + 1e-6)).coerceIn(0.0, 1.0) * 0.70
             val airBridgeSyll = smoothStep(0.06, 0.22, frame.stftSyllabicMod) * (1.0 - 0.85 * frame.musicPureScore) * frame.quietFloorGate
             val airBridgeMix = (10.0.pow(l1.VOC_NAT_AIR_MAX_DB / 20.0) - 1.0) * 0.42 * airBridgeSyll
-            val intimateBreath = (l1.INTIMATE_BREATH_MIX + airBridgeMix) * vocGate * (1.0 - 0.85 * sibGate) * tensionSafe * breathSig
+            val fmAirAdd = 0.055 * frame.fmContour * (1.0 - 0.78 * smoothStep(0.38, 0.78, midEnvSlow))
+            val intimateBreath = (l1.INTIMATE_BREATH_MIX + airBridgeMix + fmAirAdd) * vocGate * (1.0 - 0.85 * sibGate) * tensionSafe * breathSig
 
             midOut = midOut + grainAdd - (sibDuckSm * sibSig) + intimateBreath
         } else {
@@ -508,22 +517,32 @@ class VocalPlane : DspStage {
             val absRawSide = abs(frame.side)
             orchGrainEnv += (if (absOrch > orchGrainEnv) grainAtk else grainRel) * (absOrch - orchGrainEnv)
             orchSideEnv += (if (absRawSide > orchSideEnv) grainAtk else grainRel) * (absRawSide - orchSideEnv)
+            val neuralMusicPure = frame.stemMusic * (1.0 - 0.85 * frame.stemVoice)
             val orchMix = when {
                 frame.isExternalEffective -> l1.ORCH_GRAIN_MIX_HP
-                frame.heritageActive -> l1.ORCH_GRAIN_MIX_HERITAGE
+                frame.heritageActive -> max(l1.ORCH_GRAIN_MIX_HERITAGE, 0.024 * smoothStep(0.25, 0.60, neuralMusicPure))
                 else -> l1.ORCH_GRAIN_MIX
             }
-            if (orchMix > 0.0 && frame.stftOrchComplex > 1e-3 && orchGrainEnv > 1e-4) {
+            val effOrchDrive = max(
+                frame.stftOrchComplex,
+                if (!frame.isExternalEffective) {
+                    0.72 * neuralMusicPure * smoothStep(0.0015, 0.0060, orchSideEnv) *
+                        smoothStep(0.18, 0.45, orchGrainEnv / (midEnvSlow + 0.004))
+                } else {
+                    0.0
+                },
+            )
+            if (orchMix > 0.0 && effOrchDrive > 1e-3 && orchGrainEnv > 1e-4) {
                 val uOrch = (orchSig / (orchGrainEnv + 1e-6)).coerceIn(-2.0, 2.0)
                 val evOrch = orchGrainDcHp.process((uOrch * uOrch - 0.5) * 0.5 * orchGrainEnv)
                 val orchSideG = smoothStep(0.0004, 0.0040, orchSideEnv)
-                val neuralMusicPure = frame.stemMusic * (1.0 - 0.85 * frame.stemVoice)
                 val effMusicForGrain = max(frame.musicPureScore, neuralMusicPure)
                 val orchDlgBlock = vocGate * (1.0 - 0.85 * effMusicForGrain)
                 val orchNotDlg = 1.0 - smoothStep(0.22, 0.58, orchDlgBlock)
                 val orchFloor = smoothStep(0.0012, 0.0045, orchGrainEnv) * frame.quietFloorGate
-                val neuralGrainFree = 1.0 + DspTuning.L10_Neural4Stem.MUSIC_GRAIN_FREE_BOOST * neuralMusicPure * frame.stemMusicMaskFull
-                midOut += orchMix * neuralGrainFree * frame.stftOrchComplex * orchSideG * orchNotDlg * orchFloor * evOrch
+                val neuralGrainFree = 1.0 + (DspTuning.L10_Neural4Stem.MUSIC_GRAIN_FREE_BOOST + 0.42 * (1.0 - smoothStep(0.30, 0.70, midEnvSlow))) *
+                    neuralMusicPure * max(frame.stemMusicMaskFull, 0.65)
+                midOut += orchMix * neuralGrainFree * effOrchDrive * orchSideG * orchNotDlg * orchFloor * evOrch
             } else {
                 orchGrainDcHp.process(0.0)
             }
@@ -548,7 +567,10 @@ class VocalPlane : DspStage {
                 } else {
                     1.0
                 }
-                val effMicroGain = (l1.MICRO_ATT_MAX_GAIN * microAttEnv * vocConsBoost).coerceAtMost(l1.MICRO_ATT_MAX_GAIN)
+                val sfxCrackMul = 1.0 + 0.48 * smoothStep(0.20, 0.60, max(frame.stemSfx, frame.stemSfxSimult)) *
+                    (1.0 - 0.70 * frame.stemVoice * (1.0 - 0.85 * frame.stemSfx))
+                val effMicroGain = (l1.MICRO_ATT_MAX_GAIN * microAttEnv * vocConsBoost * sfxCrackMul)
+                    .coerceAtMost(l1.MICRO_ATT_MAX_GAIN * 1.45)
                 midOut += effMicroGain * attSig
             }
 
@@ -660,7 +682,13 @@ class VocalPlane : DspStage {
             frame.voiceChestSpanDb
         }
         val morphDeltaDb = if (frame.isNextOrCustom) vocMorphChestDeltaDb else 0.0
-        val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * l1.CHAR_CHEST_SLOPE_DB * frame.vocGateSmooth + morphDeltaDb)
+        val fmChestDb = if (frame.isNextOrCustom && !frame.isExternalEffective && vocMorphChestDeltaDb >= -0.15) {
+            0.48 * frame.fmContour * frame.vocGateSmooth * (1.0 - 0.85 * frame.musicPureScore) *
+                (1.0 - 0.78 * smoothStep(0.38, 0.78, midEnvSlow))
+        } else {
+            0.0
+        }
+        val chestDb = (chestVoicePortion + frame.look.chestExtraDb + frame.vBassDelta * l1.CHAR_CHEST_SLOPE_DB * frame.vocGateSmooth + morphDeltaDb + fmChestDb)
             .coerceIn(-3.0, 7.8)
         val natWarmSpkDb = if (frame.isNextOrCustom && !frame.isExternalEffective) {
             val baseWarm = when {

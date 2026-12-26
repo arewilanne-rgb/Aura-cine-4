@@ -34,11 +34,6 @@ const FS = 48000;
 const BLK = 128;
 const CORPUS_DIR = process.env.AURA_CORPUS_DIR || "/tmp/aura_cinema_corpus";
 
-const BAND_EDGES = [
-  40, 120, 220, 360, 540, 780, 1100, 1500, 2050, 2750, 3600, 4700, 6100, 7900, 10200, 13000, 16000,
-];
-const INTERNAL_EDGES = BAND_EDGES.slice(1, -1); // 120..13000 Hz (15 internal boundaries)
-
 function loadWorkletClass() {
   const src = fs
     .readFileSync(path.join(ROOT, "app/src/main/assets/aura/03-worklet-immersion.js"), "utf8")
@@ -58,6 +53,9 @@ function loadWorkletClass() {
 }
 
 const WorkletClass = loadWorkletClass();
+const BAND_EDGES = Array.from(WorkletClass.NEURAL4STEM_MODEL.bandEdges);
+const INTERNAL_EDGES = BAND_EDGES.slice(1, -1); // internal band boundaries
+const NUM_BANDS = BAND_EDGES.length - 1;
 
 // Exact cinema production profile presets matching bench-12epreuves-cinema.mjs & bench-voice-audit.mjs
 const PROFILES = {
@@ -831,6 +829,7 @@ console.log("[1] FDN Voice Bleed Rejection vs Diffuse Ambience");
     trackSafety(rvN); trackSafety(rrN);
     realSec = {
       accAmbRejDb: HAS_PALIER_1A_BUSES ? +toDb(rrN.accAmbRms / Math.max(1e-12, rvN.accAmbRms)).toFixed(2) : null,
+      accAmbVoiceExactZero: HAS_PALIER_1A_BUSES ? rvN.accAmbRms < 1e-12 : false,
       fdnPreRejDb: +toDb(rrN.fdnPreRms / Math.max(1e-12, rvN.fdnPreRms)).toFixed(2),
       outSideRejDb: +toDb(sideRms(rrN.outL, rrN.outR, ST_REAL) / Math.max(1e-12, sideRms(rvN.outL, rvN.outR, ST_REAL))).toFixed(2),
       voiceStemA: +rvN.stems.amb.toFixed(3),
@@ -854,12 +853,12 @@ console.log("[1] FDN Voice Bleed Rejection vs Diffuse Ambience");
     check(
       "1a. accAmb bus present & Voice-to-Ambience rejection (Aura Next)",
       rRainN.accAmbRms > 1e-4 && accAmbRejNextDb >= 18.0,
-      `rej=+${accAmbRejNextDb.toFixed(2)}dB (rain=${rRainN.accAmbRms.toExponential(2)} voice=${rVocN.accAmbRms.toExponential(2)})`,
+      `rej=+${accAmbRejNextDb.toFixed(2)}dB${rVocN.accAmbRms < 1e-12 ? " (exact-zero)" : ""} (rain=${rRainN.accAmbRms.toExponential(2)} voice=${rVocN.accAmbRms.toExponential(2)})`,
     );
     check(
       "1b. accAmb bus Voice-to-Ambience rejection (Heritage HP)",
       rRainH.accAmbRms > 1e-4 && accAmbRejHerDb >= 18.0,
-      `rej=+${accAmbRejHerDb.toFixed(2)}dB (rain=${rRainH.accAmbRms.toExponential(2)} voice=${rVocH.accAmbRms.toExponential(2)})`,
+      `rej=+${accAmbRejHerDb.toFixed(2)}dB${rVocH.accAmbRms < 1e-12 ? " (exact-zero)" : ""} (rain=${rRainH.accAmbRms.toExponential(2)} voice=${rVocH.accAmbRms.toExponential(2)})`,
     );
   } else {
     check(
@@ -878,7 +877,7 @@ console.log("[1] FDN Voice Bleed Rejection vs Diffuse Ambience");
     check(
       "1d. Real-audio EARS voice vs ESC-50 decorrelated rain rejection",
       (HAS_PALIER_1A_BUSES ? realSec.accAmbRejDb >= 15.0 : true) && realSec.outSideRejDb >= 8.0,
-      `accAmbRej=${realSec.accAmbRejDb === null ? "N/A" : `+${realSec.accAmbRejDb}dB`} fdnPreRej=+${realSec.fdnPreRejDb}dB outSideRej=+${realSec.outSideRejDb}dB (stemA voice=${realSec.voiceStemA} rain=${realSec.rainStemA})`,
+      `accAmbRej=${realSec.accAmbRejDb === null ? "N/A" : `+${realSec.accAmbRejDb}dB${realSec.accAmbVoiceExactZero ? " (exact-zero)" : ""}`} fdnPreRej=+${realSec.fdnPreRejDb}dB outSideRej=+${realSec.outSideRejDb}dB (stemA voice=${realSec.voiceStemA} rain=${realSec.rainStemA})`,
       { strictWhenBaseline: true },
     );
   }
@@ -1038,7 +1037,7 @@ console.log("\n[3] Deep Male Voice (85 Hz Baritone) vs 82 Hz Double Bass (+Dialo
     check(
       "3c. accBass bus separates 82 Hz Double Bass from 85 Hz Baritone",
       rBassSolo.accBassRms > 1e-4 && accBassSepDb >= 6.0,
-      `sep=+${accBassSepDb.toFixed(2)}dB (bass=${rBassSolo.accBassRms.toExponential(2)} baritone=${rBarOn.accBassRms.toExponential(2)})`,
+      `sep=+${accBassSepDb.toFixed(2)}dB${rBarOn.accBassRms < 1e-12 ? " (exact-zero)" : ""} (bass=${rBassSolo.accBassRms.toExponential(2)} baritone=${rBarOn.accBassRms.toExponential(2)})`,
     );
   } else {
     check(
@@ -1051,9 +1050,9 @@ console.log("\n[3] Deep Male Voice (85 Hz Baritone) vs 82 Hz Double Bass (+Dialo
 }
 
 // ---------- 4. Inter-Band Continuity & Zero Musical Noise ----------
-console.log("\n[4] Inter-Band Continuity (16 Bark Edges) & Zero Musical Noise");
+console.log(`\n[4] Inter-Band Continuity (${NUM_BANDS} ERB Edges) & Zero Musical Noise`);
 {
-  // Build stepped sinusoid crossing all 15 internal Bark edges (120..13000 Hz): ±6% around each edge
+  // Build stepped sinusoid crossing all internal band edges: ±6% around each edge
   const stepSec = 0.11;
   const stepLen = Math.round(FS * stepSec);
   const settleLen = Math.round(FS * 0.045);
@@ -1151,7 +1150,7 @@ console.log("\n[4] Inter-Band Continuity (16 Bark Edges) & Zero Musical Noise");
   };
 
   check(
-    "4a. 16 Bark band edge continuity (120..13000 Hz, differential vs v66 <= 1.2 dB)",
+    `4a. ${NUM_BANDS} ERB band edge continuity (${INTERNAL_EDGES[0]}..${INTERNAL_EDGES[INTERNAL_EDGES.length - 1]} Hz, differential vs v66 <= 1.2 dB)`,
     maxDiffStepDb <= 1.2 && (tableMaxPartErr === null || tableMaxPartErr < 1e-5),
     `maxDiffStep=${maxDiffStepDb.toFixed(3)}dB@${maxDiffStepEdge} maxRawStep=${maxRawStepDb.toFixed(3)}dB@${maxRawStepEdge} smoothTables=${HAS_SMOOTH_TABLES}${tableMaxPartErr === null ? "" : ` partErr=${tableMaxPartErr.toExponential(1)}`}`,
     { strictWhenBaseline: false },

@@ -6,6 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.log10
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -164,5 +167,83 @@ class SpatialAndHrirTest {
             "Asymmetric head offset must generate active, distinct L/R XTC compensation (sumSq=$sumSq, asymRatio=$asymRatio)",
             sumSq > 1e-3 && asymRatio > 0.10,
         )
+    }
+
+    @Test
+    fun causalFir2x2XtcAchievesRealCrosstalkCancellationWithZeroMonoLeak() {
+        val spatial = Spatial().apply { prepare(sampleRate) }
+        val tau = 0.000137
+        val gContra = 0.82
+        val fc = DspTuning.L5_SideAndSpatial.XTC_HI_SHADOW_LANDSCAPE_HZ
+        spatial.rebuildXtcFir2x2(tau, tau, gContra, gContra, fc)
+
+        // 1. Evaluate acoustic crosstalk cancellation improvement at 1.8 kHz (symmetric Tab S8U plant)
+        val f = 1800.0
+        var dRe = 1.0
+        var dIm = 0.0
+        var cRe = 0.0
+        var cIm = 0.0
+        val kTaps = spatial.firTapCount()
+        for (n in 0 until kTaps) {
+            val a = -2.0 * PI * f * n / sampleRate
+            val ca = cos(a)
+            val sa = sin(a)
+            dRe += spatial.firDiagTap(n) * ca
+            dIm += spatial.firDiagTap(n) * sa
+            cRe += spatial.firCrossLTap(n) * ca
+            cIm += spatial.firCrossLTap(n) * sa
+        }
+        val wl = f / fc
+        val lpDen = 1.0 + wl * wl
+        val lpRe = 1.0 / lpDen
+        val lpIm = -wl / lpDen
+        val ph = -2.0 * PI * f * tau
+        val pRe = gContra * (lpRe * cos(ph) - lpIm * sin(ph))
+        val pIm = gContra * (lpRe * sin(ph) + lpIm * cos(ph))
+        val eLRe = dRe + (pRe * cRe - pIm * cIm)
+        val eLIm = dIm + (pRe * cIm + pIm * cRe)
+        val eRRe = (pRe * dRe - pIm * dIm) + cRe
+        val eRIm = (pRe * dIm + pIm * dRe) + cIm
+        val drySepDb = 20.0 * log10(1.0 / (hypot(pRe, pIm) + 1e-12))
+        val firSepDb = 20.0 * log10((hypot(eLRe, eLIm) + 1e-12) / (hypot(eRRe, eRIm) + 1e-12))
+        val improvementDb = firSepDb - drySepDb
+        val sideGainDb = 20.0 * log10(hypot(dRe - cRe, dIm - cIm))
+
+        assertTrue(
+            "2x2 FIR XTC must deliver >6 dB crosstalk cancellation at 1.8 kHz (got ${improvementDb} dB, firSep=${firSepDb} dB)",
+            improvementDb > 6.0,
+        )
+        assertTrue(
+            "2x2 FIR XTC side gain must stay bounded (<+8 dB, got ${sideGainDb} dB)",
+            sideGainDb < 8.0,
+        )
+
+        // 2. Verify exact zero output on centered mono voice & bypass on V66
+        val fMono = DspFrame().apply {
+            sampleRateHz = sampleRate
+            calMode = AuraCalMode.NEXT
+            isNextOrCustom = true
+            isExternalEffective = false
+            xtcMixSm = 0.68
+            xtcCpuFade = 1.0
+            xtcTapFL = tau * sampleRate
+            xtcTapFR = tau * sampleRate
+            xtcIldL = 1.0
+            xtcIldR = 1.0
+            xtcIldLoL = 1.0
+            xtcIldLoR = 1.0
+            xtcIldHiL = 1.0
+            xtcIldHiR = 1.0
+        }
+        var maxMonoLeak = 0.0
+        for (n in 0 until 512) {
+            fMono.midOut = 0.28 * sin(2.0 * PI * 750.0 * n / sampleRate)
+            fMono.side = 0.0
+            fMono.sideBase = 0.0
+            fMono.sideOut = 0.0
+            spatial.process(fMono)
+            maxMonoLeak = maxOf(maxMonoLeak, abs(fMono.xtcAddL), abs(fMono.xtcAddR))
+        }
+        assertEquals("2x2 FIR XTC must have zero leak on centered mono voice", 0.0, maxMonoLeak, 1e-12)
     }
 }

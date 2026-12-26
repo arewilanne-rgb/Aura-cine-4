@@ -795,7 +795,14 @@ class Limiter : DspStage {
         } else {
             0.0
         }
-        val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp)
+        val spComp = if (frame.isNextOrCustom) {
+            0.015 * max(frame.sceneCrescendo, frame.stageBloom) *
+                frame.immersionNorm.coerceIn(0.0, 1.0) * (1.0 - 0.50 * smoothStep(12.5, 16.5, frame.inCrestDbLive))
+        } else {
+            0.0
+        }
+        val nsBComp = 0.0
+        val vBoostPwrComp = 1.0 / (1.0 + vManComp + vAutoComp + spComp + nsBComp)
         val procInstPower = 0.5 * (kProcL * kProcL + kProcR * kProcR) * vBoostPwrComp
 
         val modeIdx = frame.modeIdx
@@ -923,7 +930,13 @@ class Limiter : DspStage {
                     smoothStep(0.04, 0.14, frame.stftSyllabicMod) *
                     (1.0 - 0.85 * frame.musicPureScore) *
                     (1.0 - 0.70 * smoothStep(13.0, 17.5, frame.inCrestDbLive))
-                l6.QUIET_RELIEF_MAX * dlgQuietCue
+                val crescCrestGuard = (1.0 - smoothStep(10.5, 14.5, frame.inCrestDbLive)) *
+                    (1.0 - smoothStep(-10.5, -4.0, refInstDb)) * (if (frame.isBaselineLook) 1.0 else 0.30)
+                val crescImpCue = max(
+                    smoothStep(0.32, 0.72, frame.sceneCrescendo) * smoothStep(0.25, 0.65, max(frame.musicPureScore, frame.stemMusic)),
+                    smoothStep(0.24, 0.60, max(frame.impactBoost - 1.0, frame.stemSfxSimult)) * smoothStep(0.20, 0.55, frame.stemSfx),
+                ) * crescCrestGuard
+                l6.QUIET_RELIEF_MAX * max(dlgQuietCue, 0.28 * crescImpCue)
             } else {
                 0.0
             }
